@@ -18,14 +18,17 @@ permissions:
   contents: write
 
 jobs:
-  resolve-version:
-    name: Resolve Release Version
+  prepare-release:
+    name: Prepare GitHub Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+
       - id: ver
         shell: bash
         run: |
@@ -41,10 +44,40 @@ jobs:
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: ${VERSION} (tag: v${VERSION})"
 
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "ASTROVOX ${{ steps.ver.outputs.tag }}"
+          make_latest: true
+          body: |
+            ## ASTROVOX ${{ steps.ver.outputs.tag }} — Instaladores Desktop
+
+            Instaladores gerados automaticamente a partir da versão Web oficial do ASTROVOX (com Auto-Save local, Masmorras Subterrâneas e Alertas Sonoros de O₂, Fome e Sede).
+
+            ### Downloads
+            - **Debian 13 (Trixie · amd64):** `ASTROVOX-${{ steps.ver.outputs.tag }}-debian13-amd64.deb`
+            - **Ubuntu 26.04 LTS (Resolute · amd64):** `ASTROVOX-${{ steps.ver.outputs.tag }}-ubuntu26.04-amd64.deb`
+            - **Windows (x64 · Instalador NSIS):** `ASTROVOX-${{ steps.ver.outputs.tag }}-windows-x64-setup.exe`
+            - **Verificação de integridade:** `SHA256SUMS-linux.txt` e `SHA256SUMS-windows.txt`
+
+            ### Como Instalar
+            - **Debian 13 / Ubuntu 26.04:**
+              ```bash
+              sudo apt install ./ASTROVOX-${{ steps.ver.outputs.tag }}-debian13-amd64.deb
+              # ou no Ubuntu 26.04:
+              sudo apt install ./ASTROVOX-${{ steps.ver.outputs.tag }}-ubuntu26.04-amd64.deb
+              ```
+              Depois abra **ASTROVOX** pelo menu de aplicativos ou execute `astrovox` no terminal (`F11` alterna tela cheia).
+            - **Windows:** Execute `ASTROVOX-${{ steps.ver.outputs.tag }}-windows-x64-setup.exe` e siga o assistente de instalação.
+
   build-linux:
-    name: Build Debian 13 & Ubuntu 26.04 (.deb)
-    needs: resolve-version
+    name: Build & Publish Debian 13 & Ubuntu 26.04 (.deb)
+    needs: prepare-release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -72,8 +105,9 @@ jobs:
 
       - name: Prepare Electron app & build unpacked Linux x64 binary
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
+          set -euo pipefail
           rm -rf electron/dist electron/release
           cp -r dist electron/dist
           cd electron
@@ -83,7 +117,7 @@ jobs:
 
       - name: Package Debian 13 (Trixie) & Ubuntu 26.04 (Resolute) .deb installers
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -184,19 +218,29 @@ jobs:
           build_deb "debian13" "Debian 13 Trixie" "$COMMON_T64_DEPS"
           build_deb "ubuntu26.04" "Ubuntu 26.04 LTS Resolute" "$COMMON_T64_DEPS"
 
+          (cd out-deb && sha256sum *.deb > SHA256SUMS-linux.txt)
           ls -lh out-deb/
 
-      - name: Upload Linux .deb installers
-        uses: actions/upload-artifact@v4
-        with:
-          name: installers-linux
-          path: out-deb/*.deb
-          if-no-files-found: error
+      - name: Upload Linux .deb installers directly to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" \
+            "out-deb/ASTROVOX-v${APP_VERSION}-debian13-amd64.deb" \
+            "out-deb/ASTROVOX-v${APP_VERSION}-ubuntu26.04-amd64.deb" \
+            "out-deb/SHA256SUMS-linux.txt" \
+            --clobber
 
   build-windows:
-    name: Build Windows x64 Installer (.exe)
-    needs: resolve-version
+    name: Build & Publish Windows x64 Installer (.exe)
+    needs: prepare-release
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -233,7 +277,7 @@ jobs:
 
       - name: Build Windows NSIS Setup Installer (.exe)
         env:
-          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         shell: pwsh
         run: |
@@ -252,65 +296,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path out-win | Out-Null
           $exe = Get-ChildItem -Path electron/release -Filter "*.exe" | Where-Object { $_.Name -notlike "*blockmap*" } | Select-Object -First 1
           if (-not $exe) { throw "Windows installer .exe not found!" }
-          Copy-Item -Force $exe.FullName "out-win/ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe"
+          $outName = "ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe"
+          $outPath = "out-win/$outName"
+          Copy-Item -Force $exe.FullName $outPath
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLower()
+          "$hash  $outName" | Set-Content -Encoding utf8 -Path "out-win/SHA256SUMS-windows.txt"
           Get-ChildItem out-win
 
-      - name: Upload Windows .exe installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: installers-windows
-          path: out-win/*.exe
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish Installers to GitHub Release
-    needs: [resolve-version, build-linux, build-windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download Linux & Windows installers
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate SHA-256 Checksums
-        shell: bash
+      - name: Upload Windows .exe installer directly to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: pwsh
         run: |
-          cd release-assets
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
-          cat SHA256SUMS.txt
-
-      - name: Create / Update GitHub Release with Installers
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: "ASTROVOX ${{ needs.resolve-version.outputs.tag }}"
-          make_latest: true
-          files: |
-            release-assets/*.deb
-            release-assets/*.exe
-            release-assets/SHA256SUMS.txt
-          body: |
-            ## ASTROVOX ${{ needs.resolve-version.outputs.tag }} — Instaladores Desktop
-
-            Instaladores gerados automaticamente a partir da versão Web oficial do ASTROVOX (com Auto-Save local, Masmorras Subterrâneas e Alertas Sonoros de O₂, Fome e Sede).
-
-            ### Downloads
-            - **Debian 13 (Trixie · amd64):** `ASTROVOX-${{ needs.resolve-version.outputs.tag }}-debian13-amd64.deb`
-            - **Ubuntu 26.04 LTS (Resolute · amd64):** `ASTROVOX-${{ needs.resolve-version.outputs.tag }}-ubuntu26.04-amd64.deb`
-            - **Windows (x64 · Instalador NSIS):** `ASTROVOX-${{ needs.resolve-version.outputs.tag }}-windows-x64-setup.exe`
-            - **Verificação de integridade:** `SHA256SUMS.txt`
-
-            ### Como Instalar
-            - **Debian 13 / Ubuntu 26.04:**
-              ```bash
-              sudo apt install ./ASTROVOX-${{ needs.resolve-version.outputs.tag }}-debian13-amd64.deb
-              # ou no Ubuntu 26.04:
-              sudo apt install ./ASTROVOX-${{ needs.resolve-version.outputs.tag }}-ubuntu26.04-amd64.deb
-              ```
-              Depois abra **ASTROVOX** pelo menu de aplicativos ou execute `astrovox` no terminal (`F11` alterna tela cheia).
-            - **Windows:** Execute `ASTROVOX-${{ needs.resolve-version.outputs.tag }}-windows-x64-setup.exe` e siga o assistente de instalação.
+          $ErrorActionPreference = 'Stop'
+          gh release upload "$env:RELEASE_TAG" `
+            "out-win/ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe" `
+            "out-win/SHA256SUMS-windows.txt" `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
