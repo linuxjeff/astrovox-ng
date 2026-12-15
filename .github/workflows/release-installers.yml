@@ -55,10 +55,11 @@ jobs:
       - name: Install web dependencies & build production bundle
         shell: bash
         run: |
+          set -euo pipefail
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --legacy-peer-deps
           else
-            npm install --no-audit --no-fund
+            npm install --legacy-peer-deps --no-audit --no-fund
           fi
           npm run build
 
@@ -206,22 +207,29 @@ jobs:
       - name: Install web dependencies & build production bundle
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           if (Test-Path package-lock.json) {
-            npm ci
+            npm ci --legacy-peer-deps
           } else {
-            npm install --no-audit --no-fund
+            npm install --legacy-peer-deps --no-audit --no-fund
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate Windows ICO & PNG icons from SVG
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
             choco install imagemagick -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
           }
           magick -background none electron/icon.svg -resize 512x512 electron/icon.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           magick -background none electron/icon.svg -define icon:auto-resize=256,128,64,48,32,16 electron/icon.ico
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows NSIS Setup Installer (.exe)
         env:
@@ -229,13 +237,17 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           if (Test-Path electron/dist) { Remove-Item -Recurse -Force electron/dist }
           if (Test-Path electron/release) { Remove-Item -Recurse -Force electron/release }
           Copy-Item -Recurse -Force dist electron/dist
           Push-Location electron
           npm version "$env:APP_VERSION" --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx electron-builder --win nsis --x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           New-Item -ItemType Directory -Force -Path out-win | Out-Null
           $exe = Get-ChildItem -Path electron/release -Filter "*.exe" | Where-Object { $_.Name -notlike "*blockmap*" } | Select-Object -First 1
