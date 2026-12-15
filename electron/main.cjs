@@ -34,7 +34,7 @@ function createMainWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 600,
-    title: 'ASTROVOX — Sobrevivência e Construção Espacial em Voxel',
+    title: 'ASTROVOX NG — Sobrevivência e Construção Espacial em Voxel',
     backgroundColor: '#060913',
     autoHideMenuBar: true,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
