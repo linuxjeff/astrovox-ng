@@ -1,0 +1,6 @@
+{
+  "name": "ASTROVOX",
+  "description": "Jogo 3D espacial em voxel de exploração de planetas desconhecidos, sobrevivência, mineração de asteroides, construção de bases e naves com multiplayer cooperativo online.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

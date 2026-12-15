@@ -1,0 +1,853 @@
+import React, { useState } from 'react';
+import {
+  X,
+  Hammer,
+  Layers,
+  Rocket,
+  Users,
+  Copy,
+  Check,
+  Send,
+  RotateCcw,
+  Play,
+  Gamepad2,
+  Droplets,
+  Utensils,
+  Pickaxe,
+  Crosshair,
+  BatteryCharging,
+  Wind,
+  Flame,
+  Sparkles,
+  Trash2,
+  Home,
+  Lock,
+  Backpack,
+  Save,
+} from 'lucide-react';
+import {
+  BLOCK_DEFS,
+  BlockIdValue,
+  BLUEPRINTS,
+  ChatMessage,
+  CustomBlueprint,
+  GameMode,
+  GamePhase,
+  PLANETS,
+  QUALITY_SETTINGS,
+  QualityPreset,
+  RECIPES,
+  RemotePlayerInfo,
+} from '../game/types';
+
+interface CraftModalProps {
+  gameMode: GameMode;
+  nearCraftingBench: boolean;
+  customBlueprints: CustomBlueprint[];
+  inventory: Record<number, number>;
+  waterCount: number;
+  foodCount: number;
+  ammoCount: number;
+  energyCellCount: number;
+  orbitalFuelCells: number;
+  jumpFuelCells: number;
+  miningTier: number;
+  weaponTier: number;
+  o2TankTier: number;
+  hasBuiltShip: boolean;
+  tilePreviews: Record<number, string>;
+  onCraft: (recipeId: string) => void;
+  onDeployBlueprint: (blueprintId: string) => void;
+  onDeleteBlueprint: (blueprintId: string) => void;
+  onOpenBlueprintStudio: () => void;
+  onOpenInventory: () => void;
+  onEquipBlock: (blockId: BlockIdValue) => void;
+  onClose: () => void;
+}
+
+export const CraftModal: React.FC<CraftModalProps> = ({
+  gameMode,
+  nearCraftingBench,
+  customBlueprints,
+  inventory,
+  waterCount,
+  foodCount,
+  ammoCount,
+  energyCellCount,
+  orbitalFuelCells,
+  jumpFuelCells,
+  miningTier,
+  weaponTier,
+  o2TankTier,
+  hasBuiltShip,
+  tilePreviews,
+  onCraft,
+  onDeployBlueprint,
+  onDeleteBlueprint,
+  onOpenBlueprintStudio,
+  onOpenInventory,
+  onEquipBlock,
+  onClose,
+}) => {
+  const isCreative = gameMode === 'creative';
+  const [tab, setTab] = useState<'gear' | 'recipes' | 'ship' | 'blueprints' | 'bag'>(
+    isCreative ? 'bag' : nearCraftingBench ? 'gear' : 'recipes',
+  );
+
+  const ownedBlocks = Object.values(BLOCK_DEFS).filter(
+    (b) => b.id !== 0 && (isCreative || (inventory[b.id] || 0) > 0),
+  );
+  const allBlueprints = [...customBlueprints, ...BLUEPRINTS];
+
+  const visibleRecipes =
+    tab === 'gear'
+      ? RECIPES.filter((r) => r.category === 'gear')
+      : tab === 'ship'
+        ? RECIPES.filter((r) => r.category === 'ship')
+        : RECIPES.filter((r) => r.category === 'survival' || r.category === 'base');
+
+  const renderRecipeIcon = (recipe: (typeof RECIPES)[number]) => {
+    if (recipe.outputUpgrade?.type === 'mining') {
+      return (
+        <div className="w-10 h-10 rounded bg-sky-950 border border-sky-500/40 flex items-center justify-center shrink-0">
+          <Pickaxe className="w-5 h-5 text-sky-400" />
+        </div>
+      );
+    }
+    if (recipe.outputUpgrade?.type === 'weapon' || recipe.outputConsumable === 'ammo') {
+      return (
+        <div className="w-10 h-10 rounded bg-orange-950 border border-orange-500/40 flex items-center justify-center shrink-0">
+          <Crosshair className="w-5 h-5 text-orange-400" />
+        </div>
+      );
+    }
+    if (recipe.outputUpgrade?.type === 'o2_tank') {
+      return (
+        <div className="w-10 h-10 rounded bg-cyan-950 border border-cyan-500/40 flex items-center justify-center shrink-0">
+          <Wind className="w-5 h-5 text-cyan-300" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'energy_cell') {
+      return (
+        <div className="w-10 h-10 rounded bg-emerald-950 border border-emerald-500/40 flex items-center justify-center shrink-0">
+          <BatteryCharging className="w-5 h-5 text-emerald-400" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'water') {
+      return (
+        <div className="w-10 h-10 rounded bg-cyan-950 border border-cyan-500/40 flex items-center justify-center shrink-0">
+          <Droplets className="w-5 h-5 text-cyan-400" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'food') {
+      return (
+        <div className="w-10 h-10 rounded bg-emerald-950 border border-emerald-500/40 flex items-center justify-center shrink-0">
+          <Utensils className="w-5 h-5 text-emerald-400" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'orbital_fuel') {
+      return (
+        <div className="w-10 h-10 rounded bg-sky-950 border border-sky-500/50 flex items-center justify-center shrink-0">
+          <Flame className="w-5 h-5 text-sky-400" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'jump_fuel') {
+      return (
+        <div className="w-10 h-10 rounded bg-purple-950 border border-purple-500/50 flex items-center justify-center shrink-0">
+          <Sparkles className="w-5 h-5 text-purple-400" />
+        </div>
+      );
+    }
+    if (recipe.outputBlock && tilePreviews[recipe.outputBlock]) {
+      return (
+        <img
+          src={tilePreviews[recipe.outputBlock]}
+          alt={recipe.name}
+          className="w-10 h-10 rounded bg-slate-950 p-1 [image-rendering:pixelated] shrink-0"
+        />
+      );
+    }
+    return null;
+  };
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/70">
+      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Hammer className="w-5 h-5 text-amber-400 shrink-0" />
+            <h2 className="font-display font-bold text-base text-slate-100 truncate">
+              {nearCraftingBench || isCreative
+                ? 'Bancada de Fabricação — Todas as Receitas'
+                : 'Fabricação Manual — Sobrevivência Essencial'}
+            </h2>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenInventory}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Backpack className="w-3.5 h-3.5" />
+              Inventário (I)
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Crafting Bench Proximity Status Banner */}
+        <div
+          className={`mx-5 mt-3 px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+            isCreative
+              ? 'bg-purple-950/40 border-purple-500/40 text-purple-200'
+              : nearCraftingBench
+                ? 'bg-emerald-950/40 border-emerald-500/45 text-emerald-200'
+                : 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+          }`}
+        >
+          <span>
+            {isCreative
+              ? 'Modo Criativo ativo: todas as receitas e blocos estão liberados sem bancada.'
+              : nearCraftingBench
+                ? 'Bancada de Fabricação conectada! Melhorias, Baús de Armazenamento, módulos de base e peças de nave liberados.'
+                : 'Sem Bancada próxima: você pode fabricar manualmente apenas itens essenciais (Água, Ração, Célula, Munição) e a Bancada de Fabricação. Coloque uma Bancada no chão para liberar todo o restante.'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTab('gear')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'gear'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              Ferramentas e Arma
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('recipes')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'recipes'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              Sobrevivência e Base
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('ship')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'ship'
+                  ? 'bg-purple-500 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              Naves e Combustíveis
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('blueprints')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'blueprints'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              Projetos ({allBlueprints.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('bag')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'bag'
+                  ? 'bg-slate-200 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              {isCreative ? `Todos Blocos (${ownedBlocks.length})` : `Mochila (${ownedBlocks.length})`}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num text-slate-300">
+            <span className="text-cyan-300">Água ×{waterCount}</span>
+            <span className="text-emerald-300">Ração ×{foodCount}</span>
+            <span className="text-amber-300">Mun ×{ammoCount}</span>
+            <span className="text-sky-300">Cél ×{energyCellCount}</span>
+            <span className="text-sky-400">Orb ×{orbitalFuelCells}</span>
+            <span className="text-purple-300">Salto ×{jumpFuelCells}</span>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-3">
+          {(tab === 'gear' || tab === 'recipes' || tab === 'ship') &&
+            visibleRecipes.map((recipe) => {
+              const hasIngredients =
+                isCreative ||
+                recipe.ingredients.every((ing) => (inventory[ing.block] || 0) >= ing.count);
+              const benchLocked = recipe.requiresBench && !isCreative && !nearCraftingBench;
+
+              let upgradeStatus: 'ready' | 'installed' | 'prereq' = 'ready';
+              if (recipe.outputUpgrade) {
+                const { type, targetTier } = recipe.outputUpgrade;
+                const current =
+                  type === 'mining' ? miningTier : type === 'weapon' ? weaponTier : o2TankTier;
+                if (current >= targetTier) upgradeStatus = 'installed';
+                else if (targetTier > current + 1) upgradeStatus = 'prereq';
+              }
+
+              const canCraft = !benchLocked && hasIngredients && upgradeStatus === 'ready';
+
+              return (
+                <div
+                  key={recipe.id}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border ${
+                    benchLocked
+                      ? 'bg-[#0b1020] border-slate-800/80 opacity-80'
+                      : !recipe.requiresBench
+                        ? 'bg-[#0f172a] border-emerald-500/30'
+                        : 'bg-[#0f172a] border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    {renderRecipeIcon(recipe)}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-slate-100">
+                        <span>{recipe.name}</span>
+                        {!recipe.outputUpgrade && (
+                          <span className="font-mono-num text-xs text-sky-400">
+                            ×{recipe.outputCount}
+                          </span>
+                        )}
+                        {!recipe.requiresBench ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                            Manual
+                          </span>
+                        ) : (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold flex items-center gap-0.5 ${
+                              benchLocked
+                                ? 'bg-amber-950/80 border-amber-500/45 text-amber-300'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {benchLocked && <Lock className="w-2.5 h-2.5" />}
+                            Bancada
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">{recipe.description}</p>
+                      <div className="flex flex-wrap gap-3 mt-1.5 text-xs font-mono-num">
+                        {recipe.ingredients.map((ing) => {
+                          const have = inventory[ing.block] || 0;
+                          const ok = isCreative || have >= ing.count;
+                          return (
+                            <span
+                              key={ing.block}
+                              className={ok ? 'text-emerald-400' : 'text-rose-400'}
+                            >
+                              {BLOCK_DEFS[ing.block]?.shortName}: {have}/{ing.count}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!canCraft}
+                    onClick={() => onCraft(recipe.id)}
+                    className={`px-4 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap ${
+                      upgradeStatus === 'installed'
+                        ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/60 cursor-default'
+                        : benchLocked
+                          ? 'bg-amber-950/60 text-amber-300/80 border border-amber-500/30 cursor-not-allowed'
+                          : canCraft
+                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {upgradeStatus === 'installed'
+                      ? 'Instalado'
+                      : benchLocked
+                        ? 'Requer Bancada'
+                        : upgradeStatus === 'prereq'
+                          ? 'Requer Nv. anterior'
+                          : recipe.outputUpgrade
+                            ? 'Melhorar'
+                            : 'Fabricar'}
+                  </button>
+                </div>
+              );
+            })}
+
+          {tab === 'blueprints' && (
+            <>
+              <div className="p-3 rounded-lg bg-sky-950/35 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-sky-100">
+                  Crie e salve suas próprias naves ou bases no <strong>Estúdio de Blueprints (N)</strong>.
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenBlueprintStudio}
+                  className="px-3 py-1.5 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Abrir Estúdio (N)
+                </button>
+              </div>
+              {allBlueprints.map((bp) => {
+                const canBuild =
+                  isCreative || bp.cost.every((c) => (inventory[c.block] || 0) >= c.count);
+                const isShipBp = Boolean(bp.shipClass);
+                const isCustom = Boolean(bp.isCustom);
+                return (
+                  <div
+                    key={bp.id}
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-lg border ${
+                      isCustom
+                        ? 'bg-sky-950/20 border-sky-500/45'
+                        : isShipBp && !hasBuiltShip
+                          ? 'bg-amber-950/20 border-amber-500/50'
+                          : 'bg-[#0f172a] border-slate-800'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-100">
+                        {isShipBp ? (
+                          <Rocket
+                            className={`w-4 h-4 ${
+                              bp.shipClass === 'large' ? 'text-amber-400' : 'text-sky-400'
+                            }`}
+                          />
+                        ) : (
+                          <Layers className="w-4 h-4 text-sky-400" />
+                        )}
+                        {bp.name}
+                        {isCustom && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] text-sky-200 font-bold">
+                            Meu Blueprint
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">{bp.description}</p>
+                      <div className="flex flex-wrap gap-3 mt-2 text-xs font-mono-num">
+                        {bp.cost.slice(0, 8).map((c) => {
+                          const have = inventory[c.block] || 0;
+                          const ok = isCreative || have >= c.count;
+                          return (
+                            <span
+                              key={c.block}
+                              className={ok ? 'text-emerald-400' : 'text-rose-400'}
+                            >
+                              {BLOCK_DEFS[c.block]?.shortName}:{' '}
+                              {isCreative ? `×${c.count}` : `${have}/${c.count}`}
+                            </span>
+                          );
+                        })}
+                        {bp.cost.length > 8 && (
+                          <span className="text-slate-500">+{bp.cost.length - 8} tipos</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={!canBuild}
+                        onClick={() => {
+                          onDeployBlueprint(bp.id);
+                          onClose();
+                        }}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap ${
+                          canBuild
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isCreative
+                          ? 'Posicionar Grátis'
+                          : isShipBp
+                            ? 'Posicionar Chassi Editável'
+                            : 'Construir à Frente'}
+                      </button>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          aria-label="Excluir Blueprint"
+                          onClick={() => onDeleteBlueprint(bp.id)}
+                          className="p-2 rounded-lg bg-slate-900 hover:bg-rose-950 text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
+
+          {tab === 'bag' && (
+            <>
+              {ownedBlocks.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">
+                  Sua mochila de blocos está vazia. Minere Basalto/Regolito/Gelo ou saqueie
+                  localidades no Mapa (M) para coletar materiais.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {ownedBlocks.map((def) => (
+                    <button
+                      key={def.id}
+                      type="button"
+                      onClick={() => {
+                        onEquipBlock(def.id);
+                        onClose();
+                      }}
+                      className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-800 text-left cursor-pointer"
+                    >
+                      {tilePreviews[def.id] && (
+                        <img
+                          src={tilePreviews[def.id]}
+                          alt={def.name}
+                          className="w-8 h-8 [image-rendering:pixelated] shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 truncate">
+                          {def.shortName}
+                        </div>
+                        <div className="font-mono-num text-[11px] text-sky-400">
+                          {isCreative ? '∞ Criativo' : `Qtd: ${inventory[def.id] || 0}`}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface CoopModalProps {
+  connected: boolean;
+  roomCode: string;
+  players: RemotePlayerInfo[];
+  chat: ChatMessage[];
+  onSwitchRoom: (code: string, online: boolean) => void;
+  onSendChat: (text: string) => void;
+  onClose: () => void;
+}
+
+export const CoopModal: React.FC<CoopModalProps> = ({
+  connected,
+  roomCode,
+  players,
+  chat,
+  onSwitchRoom,
+  onSendChat,
+  onClose,
+}) => {
+  const [inputRoom, setInputRoom] = useState(roomCode);
+  const [chatText, setChatText] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const copyInvite = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', roomCode);
+    navigator.clipboard?.writeText(url.toString()).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatText.trim()) return;
+    onSendChat(chatText);
+    setChatText('');
+  };
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/70">
+      <div className="w-full max-w-xl max-h-[85vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Users className="w-5 h-5 text-emerald-400" />
+            <h2 className="font-display font-bold text-base text-slate-100">
+              Multiplayer Cooperativo Online
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              maxLength={14}
+              value={inputRoom}
+              onChange={(e) => setInputRoom(e.target.value.toUpperCase())}
+              className="flex-1 px-3 py-2 text-sm font-mono-num uppercase bg-[#0f172a] border border-slate-700 rounded-lg text-sky-300"
+              placeholder="Código da Sala"
+            />
+            <button
+              type="button"
+              onClick={() => onSwitchRoom(inputRoom, true)}
+              className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Entrar na Sala
+            </button>
+            <button
+              type="button"
+              onClick={copyInvite}
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              {copied ? 'Link Copiado' : 'Convidar'}
+            </button>
+          </div>
+
+          <div className="text-xs text-slate-400 flex items-center justify-between">
+            <span>
+              Estado: {connected ? `Conectado à sala ${roomCode}` : 'Desconectado / Modo Solo'}
+            </span>
+            <span className="font-mono-num text-slate-300">
+              {players.length + 1} astronauta(s) na sala
+            </span>
+          </div>
+
+          {players.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-300">Companheiros Conectados</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {players.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#0f172a] border border-slate-800 text-xs"
+                  >
+                    <span className="font-semibold text-slate-100 truncate">{p.name}</span>
+                    <span className="text-slate-400 shrink-0">
+                      {PLANETS[p.planetId]?.name || p.planetId}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="border-t border-slate-800 pt-3">
+            <div className="text-xs font-semibold text-slate-300 mb-2">Rádio da Tripulação</div>
+            <div className="h-36 overflow-y-auto p-3 rounded-lg bg-[#050811] border border-slate-800 space-y-1.5 text-xs">
+              {chat.length === 0 ? (
+                <p className="text-slate-500">
+                  Compartilhe o link de convite para sobreviver, explorar localidades e construir naves com amigos.
+                </p>
+              ) : (
+                chat.map((m) => (
+                  <div key={m.id} className="leading-snug">
+                    <span className="font-semibold" style={{ color: m.color }}>
+                      {m.sender}:{' '}
+                    </span>
+                    <span className="text-slate-200">{m.text}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleSend} className="mt-2 flex gap-2">
+              <input
+                type="text"
+                maxLength={140}
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                placeholder="Enviar mensagem para a tripulação..."
+                className="flex-1 px-3 py-2 text-xs bg-[#0f172a] border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Enviar
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface PauseModalProps {
+  phase: GamePhase;
+  gameMode: GameMode;
+  difficulty: 'light' | 'balanced' | 'hard';
+  dayCycleMinutes: number;
+  quality: QualityPreset;
+  showTouchControls: boolean;
+  lastAutoSaveAt: number | null;
+  onChangeQuality: (q: QualityPreset) => void;
+  onToggleTouchControls: () => void;
+  onManualSave: () => void;
+  onResume: () => void;
+  onRespawn: () => void;
+  onReturnToTitle: () => void;
+}
+
+function formatSaveTimestamp(ts: number): string {
+  const d = new Date(ts);
+  const hh = d.getHours().toString().padStart(2, '0');
+  const mm = d.getMinutes().toString().padStart(2, '0');
+  const ss = d.getSeconds().toString().padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+export const PauseModal: React.FC<PauseModalProps> = ({
+  phase,
+  gameMode,
+  difficulty,
+  dayCycleMinutes,
+  quality,
+  showTouchControls,
+  lastAutoSaveAt,
+  onChangeQuality,
+  onToggleTouchControls,
+  onManualSave,
+  onResume,
+  onRespawn,
+  onReturnToTitle,
+}) => {
+  const isGameOver = phase === 'gameover';
+  const diffLabel = difficulty === 'light' ? 'Leve' : difficulty === 'hard' ? 'Alto' : 'Equilibrado';
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/75">
+      <div className="w-full max-w-sm bg-[#080d1a] border border-slate-700 rounded-xl p-6 shadow-2xl space-y-5">
+        <div>
+          <h2 className="font-display font-bold text-xl text-slate-100">
+            {isGameOver
+              ? 'Traje Crítico — Túmulo Tecnológico Criado'
+              : gameMode === 'creative'
+                ? 'Modo Criativo Pausado'
+                : 'Expedição Pausada'}
+          </h2>
+          <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+            {isGameOver
+              ? difficulty === 'hard'
+                ? 'Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Na dificuldade Alto, você tem 24 minutos para recuperá-lo!'
+                : `Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Na dificuldade ${diffLabel}, seu túmulo permanece para sempre até você recuperá-lo.`
+              : `Dificuldade: ${diffLabel} · Ciclo Dia/Noite: ${dayCycleMinutes} min.${
+                  lastAutoSaveAt ? ` · Auto-save: ${formatSaveTimestamp(lastAutoSaveAt)}` : ''
+                }`}
+          </p>
+        </div>
+
+        {!isGameOver && (
+          <div className="space-y-3">
+            <div>
+              <div className="text-xs font-medium text-slate-300 mb-1.5">Qualidade Gráfica</div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#0f172a] border border-slate-800 rounded-lg">
+                {(['low', 'medium', 'high'] as QualityPreset[]).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => onChangeQuality(q)}
+                    className={`py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                      quality === q ? 'bg-slate-200 text-slate-950' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {QUALITY_SETTINGS[q].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleTouchControls}
+              className="w-full py-2 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Gamepad2 className="w-4 h-4 text-sky-400" />
+                Controles de Toque na Tela
+              </span>
+              <span className="font-mono-num text-sky-300">
+                {showTouchControls ? 'Ativado' : 'Desativado'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          {isGameOver ? (
+            <button
+              type="button"
+              onClick={onRespawn}
+              className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Retornar à Cápsula
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onResume}
+                className="w-full py-3 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Continuar Exploração
+              </button>
+              <button
+                type="button"
+                onClick={onManualSave}
+                className="w-full py-2.5 px-4 rounded-lg bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/45 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5 text-emerald-400" />
+                Salvar Progresso Agora
+              </button>
+              <button
+                type="button"
+                onClick={onRespawn}
+                className="w-full py-2.5 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Teleportar para Cratera Inicial
+              </button>
+              <button
+                type="button"
+                onClick={onReturnToTitle}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                Voltar ao Menu (Trocar Modo)
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

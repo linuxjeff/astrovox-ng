@@ -1,0 +1,64 @@
+{
+  "name": "astrovox-desktop",
+  "version": "1.0.0",
+  "description": "ASTROVOX — Sobrevivência e Construção Espacial em Voxel (Desktop)",
+  "author": "ASTROVOX",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "pack:linux-dir": "electron-builder --linux dir --x64",
+    "pack:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.astrovox.game",
+    "productName": "ASTROVOX",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "icon.png",
+      "dist/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ASTROVOX",
+      "uninstallDisplayName": "ASTROVOX",
+      "artifactName": "ASTROVOX-v${version}-windows-x64-setup.${ext}"
+    },
+    "linux": {
+      "executableName": "astrovox",
+      "category": "Game",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

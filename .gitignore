@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+electron/node_modules/
+electron/dist/
+electron/release/
+electron/icon.png
+electron/icon-256.png
+electron/icon.ico
+out-deb/
+out-win/
+
