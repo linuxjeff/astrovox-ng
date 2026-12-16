@@ -64,6 +64,7 @@ interface GameHudProps {
   onReloadCell: () => void;
   onCollectPoi: () => void;
   onCollectDungeonVault: () => void;
+  onCollectOrbitalSite: () => void;
   onRecoverTomb: () => void;
   onOpenTrade: (hub: VendorHubKind) => void;
   onOpenLevelBench: () => void;
@@ -158,6 +159,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReloadCell,
   onCollectPoi,
   onCollectDungeonVault,
+  onCollectOrbitalSite,
   onRecoverTomb,
   onOpenTrade,
   onOpenLevelBench,
@@ -195,8 +197,17 @@ export const GameHud: React.FC<GameHudProps> = ({
   const xpPct = Math.min(100, Math.round((hud.playerXp / Math.max(1, hud.xpToNextLevel)) * 100));
   const tankShort = O2_TANK_TIERS[hud.o2TankTier]?.shortLabel || 'Tanque Peq.';
 
-  // Compass guidance priority: in Orbit -> Polaris Station; on Planet -> Tomb > Tracked Marker > Nearest POI
+  // Compass guidance priority: in Orbit -> Nearest Unexplored Orbital Site (if closer) or Polaris Station; on Planet -> Tomb > Tracked Marker > Nearest POI
   const stationWp = isOrbit ? hud.orbitalWaypoints.find((w) => w.kind === 'station') || null : null;
+  const nearestOrbitalSiteWp = isOrbit
+    ? hud.orbitalWaypoints
+        .filter((w) => w.kind === 'orbital_site' && !w.explored)
+        .sort((a, b) => a.distance - b.distance)[0] || null
+    : null;
+  const orbitalNavWp =
+    nearestOrbitalSiteWp && (!stationWp || nearestOrbitalSiteWp.distance < stationWp.distance)
+      ? nearestOrbitalSiteWp
+      : stationWp || nearestOrbitalSiteWp;
   const activeTomb =
     !isOrbit && hud.tombs.length > 0
       ? [...hud.tombs].sort((a, b) => a.distance - b.distance)[0]
@@ -206,13 +217,13 @@ export const GameHud: React.FC<GameHudProps> = ({
     !isOrbit
       ? hud.pois.filter((p) => !p.looted).sort((a, b) => a.distance - b.distance)[0] || null
       : null;
-  const navTarget = stationWp
+  const navTarget = orbitalNavWp
     ? {
-        label: stationWp.label,
-        x: stationWp.x,
-        z: stationWp.z,
-        color: stationWp.color,
-        dist: stationWp.distance,
+        label: orbitalNavWp.label,
+        x: orbitalNavWp.x,
+        z: orbitalNavWp.z,
+        color: orbitalNavWp.color,
+        dist: orbitalNavWp.distance,
       }
     : activeTomb
       ? {
@@ -356,6 +367,23 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </span>
           </div>
+
+          {!isOrbit && (
+            <div className="flex items-center justify-between gap-1.5 mb-1.5 text-[10px] text-slate-300">
+              <span className="flex items-center gap-1.5 truncate">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: hud.currentBiomeColor }}
+                />
+                <span className="truncate font-medium text-slate-200">{hud.currentBiomeName}</span>
+              </span>
+              {hud.isUnderground && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-400/50 text-indigo-200 font-semibold shrink-0">
+                  Caverna
+                </span>
+              )}
+            </div>
+          )}
 
           {isCreative ? (
             <div className="space-y-2">
@@ -987,18 +1015,30 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               onClick={onOpenLevelBench}
               className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.angelitas > 0
-                  ? 'bg-purple-950/85 hover:bg-purple-900/90 border-purple-400/70 text-purple-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-100'
+                hud.skillPointsAvailable > 0
+                  ? 'bg-emerald-950/85 hover:bg-emerald-900/90 border-emerald-400/75 text-emerald-100'
+                  : hud.angelitas > 0
+                    ? 'bg-purple-950/85 hover:bg-purple-900/90 border-purple-400/70 text-purple-100'
+                    : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-100'
               }`}
             >
-              <Award className="w-4 h-4 text-purple-400" />
-              <span className="hidden sm:inline">Leveis</span>
-              {hud.angelitas > 0 ? (
+              <Award
+                className={`w-4 h-4 ${
+                  hud.skillPointsAvailable > 0 ? 'text-emerald-400' : 'text-purple-400'
+                }`}
+              />
+              <span className="hidden sm:inline">Habilidades</span>
+              {hud.skillPointsAvailable > 0 && (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 font-bold">
+                  +{hud.skillPointsAvailable} pt
+                </span>
+              )}
+              {hud.angelitas > 0 && (
                 <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-purple-500/30 text-purple-200">
                   {hud.angelitas}
                 </span>
-              ) : (
+              )}
+              {hud.skillPointsAvailable === 0 && hud.angelitas === 0 && (
                 <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">L</span>
               )}
             </button>
@@ -1269,6 +1309,32 @@ export const GameHud: React.FC<GameHudProps> = ({
             Comerciar: {hud.nearVendor.name} (E)
           </button>
         )}
+
+        {hud.nearOrbitalSite && (
+          <button
+            type="button"
+            onClick={onCollectOrbitalSite}
+            className={`pointer-events-auto ${
+              hud.inShip ? 'mt-20' : 'mt-4'
+            } px-4 py-2 rounded-lg font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer ${
+              hud.nearOrbitalSite.locked
+                ? 'bg-[#17091e]/92 border border-rose-500/70 text-rose-200'
+                : 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+            }`}
+          >
+            {hud.nearOrbitalSite.locked ? (
+              <>
+                <Lock className="w-4 h-4 text-rose-400" />
+                {hud.nearOrbitalSite.name} — Derrote {hud.nearOrbitalSite.guardiansAlive} Guarda(s) Zirax
+              </>
+            ) : (
+              <>
+                <Orbit className="w-4 h-4" />
+                Explorar {hud.nearOrbitalSite.name} (E)
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       {/* BOTTOM AREA: Touch Controls + Classic 9-Slot Voxel Hotbar */}
@@ -1350,6 +1416,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <>
                     <Award className="w-5 h-5 mb-0.5" />
                     Leveis
+                  </>
+                ) : hud.nearOrbitalSite ? (
+                  <>
+                    <Orbit className="w-5 h-5 mb-0.5" />
+                    Explorar
                   </>
                 ) : hud.nearLootPoi ? (
                   <>

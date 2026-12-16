@@ -3,7 +3,7 @@ import { SkipForward } from 'lucide-react';
 import { BlueprintStudioModal } from './components/BlueprintStudioModal';
 import { GameHud } from './components/GameHud';
 import { InventoryModal } from './components/InventoryModal';
-import { LevelBenchModal } from './components/LevelBenchModal';
+import { LevelBenchModal, ProgressionTab } from './components/LevelBenchModal';
 import { CoopModal, CraftModal, PauseModal } from './components/Modals';
 import { PlanetaryMapModal } from './components/PlanetaryMapModal';
 import { ShipModal } from './components/ShipModal';
@@ -15,11 +15,13 @@ import {
   ChatMessage,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_HOTBAR,
+  DEFAULT_MODULAR_DIFFICULTY,
   GamePhase,
   HudSnapshot,
   INVENTORY_SIZE,
   ORBITAL_STATION_POS,
   PLANET_VILLAGES,
+  PLANETS,
   QualityPreset,
   RemotePlayerInfo,
   VendorHubKind,
@@ -46,12 +48,17 @@ function getInitialRoomCode(): string {
 const INITIAL_HUD: HudSnapshot = {
   gameMode: 'survival',
   difficulty: 'balanced',
+  modularDifficulty: { ...DEFAULT_MODULAR_DIFFICULTY },
   dayCycleMinutes: DEFAULT_DAY_CYCLE_MINUTES,
   creativeFly: false,
   customBlueprints: [],
   playerLevel: 1,
   playerXp: 0,
   xpToNextLevel: 100,
+  skillPointsAvailable: 0,
+  unlockedSkills: [],
+  unlockedTechs: [],
+  lastDeathLevelLoss: null,
   angelitas: 0,
   credits: 50,
   maxHealth: 100,
@@ -93,8 +100,11 @@ const INITIAL_HUD: HudSnapshot = {
   introCaption: null,
   nearLootPoi: null,
   nearDungeonVault: null,
+  nearOrbitalSite: null,
   activeDungeon: null,
   dungeons: [],
+  villages: [],
+  orbitalSites: [],
   lastAutoSaveAt: null,
   vitalAlerts: { oxygen: 'ok', thirst: 'ok', hunger: 'ok' },
   nearTomb: null,
@@ -117,6 +127,9 @@ const INITIAL_HUD: HudSnapshot = {
   nearHydroponics: false,
   nearSolar: false,
   planetId: 'kepler',
+  currentBiomeName: 'Planícies Minerais',
+  currentBiomeColor: '#38bdf8',
+  isUnderground: false,
   timeOfDay: 0.35,
   isNight: false,
   altitude: 2,
@@ -163,6 +176,7 @@ export default function App() {
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerInfo[]>([]);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [activeModal, setActiveModal] = useState<ActiveModalType>('none');
+  const [progressionTab, setProgressionTab] = useState<ProgressionTab>('skills');
   const [tradeHub, setTradeHub] = useState<VendorHubKind>('village');
 
   useEffect(() => {
@@ -189,6 +203,7 @@ export default function App() {
           setActiveModal('trade');
         },
         onOpenLevelBench: () => {
+          setProgressionTab('xp');
           setActiveModal('levels');
         },
         onOpenCraft: () => {
@@ -232,7 +247,10 @@ export default function App() {
       else if (e.code === 'KeyM') toggleModal('map');
       else if (e.code === 'KeyB') toggleModal('ship');
       else if (e.code === 'KeyN') toggleModal('blueprints');
-      else if (e.code === 'KeyL') toggleModal('levels');
+      else if (e.code === 'KeyL') {
+        setProgressionTab('skills');
+        toggleModal('levels');
+      }
       else if (e.code === 'KeyT') toggleModal('coop');
     };
     window.addEventListener('keydown', onKeyDown);
@@ -323,9 +341,13 @@ export default function App() {
           onReloadCell={() => engineRef.current?.reloadMiningCell()}
           onCollectPoi={() => engineRef.current?.collectNearestPoi()}
           onCollectDungeonVault={() => engineRef.current?.collectNearestDungeonVault()}
+          onCollectOrbitalSite={() => engineRef.current?.collectNearestOrbitalSite()}
           onRecoverTomb={() => engineRef.current?.recoverNearestTomb()}
           onOpenTrade={(hub) => openTrade(hub)}
-          onOpenLevelBench={() => openModal('levels')}
+          onOpenLevelBench={() => {
+            setProgressionTab('skills');
+            openModal('levels');
+          }}
           onDrinkWater={() => engineRef.current?.drinkWater()}
           onEatFood={() => engineRef.current?.eatFood()}
           onOpenInventory={() => openModal('inventory')}
@@ -385,11 +407,19 @@ export default function App() {
 
       {phase === 'playing' && activeModal === 'levels' && (
         <LevelBenchModal
+          gameMode={hud.gameMode}
           playerLevel={hud.playerLevel}
           playerXp={hud.playerXp}
           xpToNextLevel={hud.xpToNextLevel}
+          skillPointsAvailable={hud.skillPointsAvailable}
+          unlockedSkills={hud.unlockedSkills}
+          unlockedTechs={hud.unlockedTechs}
           angelitas={hud.angelitas}
+          initialTab={progressionTab}
           onConvertAngelitas={(count) => engineRef.current?.convertAngelitasToXp(count)}
+          onUnlockSkill={(skillId) => engineRef.current?.unlockSkill(skillId)}
+          onResetSkills={() => engineRef.current?.resetSkills()}
+          onUnlockTech={(techId) => engineRef.current?.unlockTech(techId)}
           onClose={closeModal}
         />
       )}
@@ -404,7 +434,10 @@ export default function App() {
           tilePreviews={tilePreviews}
           onBuyOffer={(id) => engineRef.current?.buyShopOffer(id)}
           onSellRaw={(blockId, amount) => engineRef.current?.sellRawResource(blockId, amount)}
-          onOpenLevelBench={() => setActiveModal('levels')}
+          onOpenLevelBench={() => {
+            setProgressionTab('tech');
+            setActiveModal('levels');
+          }}
           onClose={closeModal}
         />
       )}
@@ -425,8 +458,15 @@ export default function App() {
           weaponTier={hud.weaponTier}
           o2TankTier={hud.o2TankTier}
           hasBuiltShip={hud.hasBuiltShip}
+          angelitas={hud.angelitas}
+          unlockedTechs={hud.unlockedTechs}
           tilePreviews={tilePreviews}
           onCraft={(id) => engineRef.current?.craftRecipe(id)}
+          onUnlockTech={(techId) => engineRef.current?.unlockTech(techId)}
+          onOpenTechTree={() => {
+            setProgressionTab('tech');
+            setActiveModal('levels');
+          }}
           onDeployBlueprint={(id) => engineRef.current?.deployBlueprint(id)}
           onDeleteBlueprint={(id) => engineRef.current?.deleteCustomBlueprint(id)}
           onOpenBlueprintStudio={() => setActiveModal('blueprints')}
@@ -476,6 +516,7 @@ export default function App() {
           gameMode={hud.gameMode}
           playfield={hud.playfield}
           orbitalWaypoints={hud.orbitalWaypoints}
+          orbitalSites={hud.orbitalSites}
           currentPlanet={hud.planetId}
           playerCoords={hud.coords}
           playerYaw={hud.yaw}
@@ -484,6 +525,7 @@ export default function App() {
           shipCoords={hud.shipCoords}
           tombs={hud.tombs}
           villageCoords={hud.villageCoords}
+          villages={hud.villages}
           orbitalStationCoords={hud.orbitalStationCoords}
           pois={hud.pois}
           dungeons={hud.dungeons}
@@ -491,6 +533,9 @@ export default function App() {
           trackedMarkerId={hud.trackedMarkerId}
           remotePlayers={remotePlayers}
           sampleTerrainHeight={(wx, wz) => engineRef.current?.sampleTerrainHeight(wx, wz) ?? 11}
+          sampleBiomeTint={(wx, wz) =>
+            engineRef.current?.sampleBiomeSurfaceTint(wx, wz) ?? PLANETS[hud.planetId].surfaceTint
+          }
           onAddMarker={(label, x, z, color, icon) =>
             engineRef.current?.addMarker(label, x, z, color, icon)
           }
@@ -521,11 +566,14 @@ export default function App() {
           phase={phase}
           gameMode={hud.gameMode}
           difficulty={hud.difficulty}
+          modularDifficulty={hud.modularDifficulty}
           dayCycleMinutes={hud.dayCycleMinutes}
           quality={quality}
           showTouchControls={showTouchControls}
           lastAutoSaveAt={hud.lastAutoSaveAt}
+          lastDeathLevelLoss={hud.lastDeathLevelLoss}
           onChangeQuality={handleQualityChange}
+          onChangeModularDifficulty={(patch) => engineRef.current?.setModularDifficulty(patch)}
           onToggleTouchControls={() => setShowTouchControls((v) => !v)}
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}
           onResume={() => engineRef.current?.resumeGame()}

@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { ATLAS_COLS, ATLAS_ROWS } from './textures';
-import { BLOCK_DEFS, BlockId, BlockIdValue, DungeonDefinition, EnemyArchetype, PlanetConfig, ShipVoxel } from './types';
+import {
+  BLOCK_DEFS,
+  BlockId,
+  BlockIdValue,
+  DungeonDefinition,
+  EnemyArchetype,
+  OrbitalSiteDefinition,
+  PlanetConfig,
+  ShipVoxel,
+} from './types';
 import { DungeonLayout } from './world';
 
 /**
@@ -426,6 +435,7 @@ export interface SentinelDrone {
   patrolCenter: THREE.Vector3;
   dungeonId?: string;
   dungeonFloorY?: number;
+  orbitalSiteId?: string;
 }
 
 export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_drone'): SentinelDrone {
@@ -1829,6 +1839,8 @@ function createLevelBenchGroup(): { group: THREE.Group; crystal: THREE.Mesh; rin
  * Composite 3D Planetary Village Hub (Vila Colonial com Vendedores e Bancada de Leveis)
  */
 export interface VillageHubEntity {
+  id: string;
+  name: string;
   group: THREE.Group;
   centerPos: THREE.Vector3;
   vendorSpot: THREE.Vector3;
@@ -1843,6 +1855,7 @@ export function createPlanetaryVillageModel(
   centerX: number,
   centerZ: number,
   sampleHeight: (wx: number, wz: number) => number,
+  villageId?: string,
 ): VillageHubEntity {
   const group = new THREE.Group();
   const baseY = sampleHeight(centerX, centerZ) + 1;
@@ -1967,6 +1980,8 @@ export function createPlanetaryVillageModel(
   group.add(villageSign);
 
   return {
+    id: villageId || `city_${centerX}_${centerZ}`,
+    name: villageName,
     group,
     centerPos: new THREE.Vector3(centerX, baseY + 1, centerZ),
     vendorSpot: new THREE.Vector3(centerX, baseY + 1, centerZ - 1.5),
@@ -2662,6 +2677,333 @@ export function createDungeonVisualModel(
     },
   };
 }
+
+/**
+ * Composite 3D Explorable Orbital Sites floating in True Orbital Space.
+ * 5 distinct architectural silhouettes: wreckage, relay, mining_rig, monolith, fuel_depot.
+ */
+export interface OrbitalSiteEntity {
+  id: string;
+  def: OrbitalSiteDefinition;
+  group: THREE.Group;
+  rotator: THREE.Group;
+  coreMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  beaconLight: THREE.PointLight;
+  worldPos: THREE.Vector3;
+  interactRadius: number;
+  setSiteState: (locked: boolean, explored: boolean) => void;
+  dispose: () => void;
+}
+
+export function createOrbitalSiteModel(def: OrbitalSiteDefinition, explored: boolean): OrbitalSiteEntity {
+  const group = new THREE.Group();
+  group.position.set(def.x, def.y, def.z);
+  const rotator = new THREE.Group();
+  group.add(rotator);
+
+  const accentColor = new THREE.Color(def.accentColor);
+  const hullLightMat = new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
+    roughness: 0.42,
+    metalness: 0.46,
+  });
+  const hullDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.54,
+    metalness: 0.72,
+  });
+  const rustedTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xb45309,
+    roughness: 0.68,
+    metalness: 0.42,
+  });
+  const solarMat = new THREE.MeshStandardMaterial({
+    color: 0x0ea5e9,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.55,
+    roughness: 0.16,
+    metalness: 0.82,
+  });
+  const obsidianMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.24,
+    metalness: 0.85,
+  });
+  const asteroidMat = new THREE.MeshStandardMaterial({
+    color: 0x57534e,
+    roughness: 0.88,
+    metalness: 0.14,
+  });
+
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: explored ? 0x64748b : accentColor.getHex(),
+    emissive: explored ? 0x1e293b : accentColor.getHex(),
+    emissiveIntensity: explored ? 0.25 : 2.3,
+    roughness: 0.18,
+    metalness: 0.28,
+  });
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: explored ? 0x475569 : accentColor.getHex(),
+    emissive: explored ? 0x1e293b : accentColor.getHex(),
+    emissiveIntensity: explored ? 0.2 : 1.7,
+    roughness: 0.28,
+    metalness: 0.65,
+  });
+
+  let coreMesh: THREE.Mesh;
+  let ringMesh: THREE.Mesh;
+
+  if (def.kind === 'wreckage') {
+    // Broken star freighter hull sections angled in zero-G + exposed rib trusses + salvage pods
+    const bowHull = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.2, 11.5), hullLightMat);
+    bowHull.position.set(-2.2, 0.4, -2.5);
+    bowHull.rotation.set(0.18, 0.24, -0.22);
+    group.add(bowHull);
+
+    const sternHull = new THREE.Mesh(new THREE.BoxGeometry(4.8, 3.4, 8.2), hullDarkMat);
+    sternHull.position.set(3.4, -1.2, 5.2);
+    sternHull.rotation.set(-0.24, -0.32, 0.34);
+    group.add(sternHull);
+
+    // Structural spine trusses connecting the fracture
+    for (let i = -2; i <= 2; i++) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.8, 0.45), rustedTrimMat);
+      rib.position.set(i * 1.1, -0.3 + i * 0.2, i * 1.4);
+      rib.rotation.z = 0.4 * i;
+      group.add(rib);
+    }
+
+    // Drifting cargo containers
+    for (const [cx, cy, cz] of [
+      [-6.5, 2.2, 3.1],
+      [6.8, 2.5, -3.4],
+      [-2.8, -3.5, 6.0],
+    ]) {
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.5, 2.8), rustedTrimMat);
+      pod.position.set(cx, cy, cz);
+      pod.rotation.set(cx * 0.1, cy * 0.2, cz * 0.15);
+      rotator.add(pod);
+    }
+
+    coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), coreMat);
+    coreMesh.position.set(0.5, 2.8, 0.5);
+    rotator.add(coreMesh);
+
+    ringMesh = new THREE.Mesh(new THREE.TorusGeometry(2.4, 0.16, 8, 24), ringMat);
+    ringMesh.position.set(0.5, 2.8, 0.5);
+    rotator.add(ringMesh);
+  } else if (def.kind === 'relay') {
+    // Deep-space research satellite with dual solar wings & rotating telemetry dish
+    const bus = new THREE.Mesh(new THREE.OctahedronGeometry(2.6, 1), hullDarkMat);
+    group.add(bus);
+
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.1, 4.6, 8), hullLightMat);
+    group.add(collar);
+
+    // Dual large solar wing arrays
+    for (const side of [-1, 1]) {
+      const boom = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.35, 0.35), hullDarkMat);
+      boom.position.set(side * 6.8, 0, 0);
+      group.add(boom);
+
+      const panelA = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.16, 3.6), solarMat);
+      panelA.position.set(side * 7.2, 0.15, 0);
+      panelA.rotation.x = 0.28;
+      group.add(panelA);
+    }
+
+    // Parabolic dish on rotating mount
+    const dish = new THREE.Mesh(new THREE.ConeGeometry(3.2, 1.4, 16, 1, true), hullLightMat);
+    dish.position.set(0, 3.5, 0);
+    dish.rotation.x = Math.PI;
+    rotator.add(dish);
+
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 3.6, 6), hullDarkMat);
+    spire.position.set(0, 4.6, 0);
+    rotator.add(spire);
+
+    coreMesh = new THREE.Mesh(new THREE.SphereGeometry(0.95, 14, 12), coreMat);
+    coreMesh.position.set(0, 6.4, 0);
+    rotator.add(coreMesh);
+
+    ringMesh = new THREE.Mesh(new THREE.TorusGeometry(3.6, 0.16, 8, 28), ringMat);
+    ringMesh.rotation.x = Math.PI / 2;
+    rotator.add(ringMesh);
+  } else if (def.kind === 'mining_rig') {
+    // Industrial orbital extractor clamping a crystal-veined asteroid core
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(4.2, 1), asteroidMat);
+    rock.scale.set(1.1, 0.85, 1.0);
+    group.add(rock);
+
+    // 4 industrial clamping arms around the asteroid
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const arm = new THREE.Group();
+      arm.rotation.y = a;
+
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.85, 7.6, 0.85), rustedTrimMat);
+      strut.position.set(5.2, 0.4, 0);
+      arm.add(strut);
+
+      const clampTop = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.75, 1.1), hullDarkMat);
+      clampTop.position.set(3.8, 3.8, 0);
+      arm.add(clampTop);
+
+      const clampBot = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.75, 1.1), hullDarkMat);
+      clampBot.position.set(3.8, -3.2, 0);
+      arm.add(clampBot);
+
+      group.add(arm);
+    }
+
+    const drillTower = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.9, 5.2, 8), hullLightMat);
+    drillTower.position.set(0, 5.6, 0);
+    group.add(drillTower);
+
+    coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.35, 0), coreMat);
+    coreMesh.position.set(0, 8.8, 0);
+    rotator.add(coreMesh);
+
+    ringMesh = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.24, 8, 28), ringMat);
+    ringMesh.rotation.x = Math.PI / 2;
+    ringMesh.position.set(0, 4.1, 0);
+    rotator.add(ringMesh);
+  } else if (def.kind === 'monolith') {
+    // Enigmatic ancient orbital relic with obsidian obelisk shards & nested quantum rings
+    const monolithCore = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), coreMat);
+    rotator.add(monolithCore);
+    coreMesh = monolithCore;
+
+    ringMesh = new THREE.Mesh(new THREE.TorusGeometry(6.4, 0.34, 8, 32), ringMat);
+    rotator.add(ringMesh);
+
+    const outerHalo = new THREE.Mesh(new THREE.TorusGeometry(8.2, 0.22, 6, 36), obsidianMat);
+    outerHalo.rotation.x = Math.PI / 3;
+    outerHalo.rotation.y = Math.PI / 4;
+    rotator.add(outerHalo);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const obelisk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 7.2, 1.4), obsidianMat);
+      obelisk.position.set(Math.cos(a) * 5.2, (i % 2 === 0 ? 1 : -1) * 1.4, Math.sin(a) * 5.2);
+      obelisk.rotation.z = (i % 2 === 0 ? -1 : 1) * 0.22;
+      group.add(obelisk);
+    }
+  } else {
+    // fuel_depot: Pressurized orbital fuel tanks + central docking cross + beacon
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 5.6, 10), hullDarkMat);
+    group.add(hub);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 6.2, 10), hullLightMat);
+      tank.position.set(Math.cos(a) * 4.4, 0, Math.sin(a) * 4.4);
+      group.add(tank);
+
+      const capTop = new THREE.Mesh(new THREE.SphereGeometry(1.35, 10, 8), rustedTrimMat);
+      capTop.position.set(Math.cos(a) * 4.4, 3.1, Math.sin(a) * 4.4);
+      group.add(capTop);
+
+      const capBot = new THREE.Mesh(new THREE.SphereGeometry(1.35, 10, 8), rustedTrimMat);
+      capBot.position.set(Math.cos(a) * 4.4, -3.1, Math.sin(a) * 4.4);
+      group.add(capBot);
+
+      const pipe = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.55, 0.55), hullDarkMat);
+      pipe.position.set(Math.cos(a) * 2.4, 0, Math.sin(a) * 2.4);
+      pipe.rotation.y = -a;
+      group.add(pipe);
+    }
+
+    coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), coreMat);
+    coreMesh.position.set(0, 4.4, 0);
+    rotator.add(coreMesh);
+
+    ringMesh = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.2, 8, 28), ringMat);
+    ringMesh.rotation.x = Math.PI / 2;
+    ringMesh.position.set(0, 4.4, 0);
+    rotator.add(ringMesh);
+  }
+
+  // Holographic site label floating above the structure
+  const sign = createHoloSignSprite(
+    def.name.split('·')[0].trim(),
+    def.guardians.length > 0 ? 'Local Orbital · Guardado · E' : 'Local Orbital · Explorar (E)',
+    def.accentColor,
+    360,
+  );
+  sign.position.set(0, 10.5, 0);
+  sign.scale.set(9.5, 2.2, 1);
+  group.add(sign);
+
+  const beaconLight = new THREE.PointLight(
+    explored ? 0x64748b : accentColor.getHex(),
+    explored ? 0.6 : 3.2,
+    46,
+    1.2,
+  );
+  beaconLight.position.set(0, 6.2, 0);
+  group.add(beaconLight);
+
+  const setSiteState = (locked: boolean, isExplored: boolean) => {
+    if (isExplored) {
+      coreMat.color.setHex(0x64748b);
+      coreMat.emissive.setHex(0x1e293b);
+      coreMat.emissiveIntensity = 0.25;
+      ringMat.color.setHex(0x475569);
+      ringMat.emissive.setHex(0x1e293b);
+      ringMat.emissiveIntensity = 0.2;
+      beaconLight.intensity = 0.5;
+      beaconLight.color.setHex(0x94a3b8);
+    } else if (locked) {
+      coreMat.color.setHex(0xf43f5e);
+      coreMat.emissive.setHex(0xe11d48);
+      coreMat.emissiveIntensity = 2.4;
+      ringMat.color.setHex(0xfb7185);
+      ringMat.emissive.setHex(0xe11d48);
+      ringMat.emissiveIntensity = 1.9;
+      beaconLight.intensity = 3.2;
+      beaconLight.color.setHex(0xf43f5e);
+    } else {
+      coreMat.color.copy(accentColor);
+      coreMat.emissive.copy(accentColor);
+      coreMat.emissiveIntensity = 2.3;
+      ringMat.color.copy(accentColor);
+      ringMat.emissive.copy(accentColor);
+      ringMat.emissiveIntensity = 1.7;
+      beaconLight.intensity = 3.2;
+      beaconLight.color.copy(accentColor);
+    }
+  };
+
+  setSiteState(def.guardians.length > 0 && !explored, explored);
+
+  return {
+    id: def.id,
+    def,
+    group,
+    rotator,
+    coreMesh,
+    ringMesh,
+    beaconLight,
+    worldPos: new THREE.Vector3(def.x, def.y, def.z),
+    interactRadius: 19.5,
+    setSiteState,
+    dispose: () => {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        } else if (obj instanceof THREE.Sprite) {
+          (obj.material as THREE.SpriteMaterial).map?.dispose();
+          obj.material.dispose();
+        }
+      });
+    },
+  };
+}
+
 
 
 

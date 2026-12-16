@@ -10,6 +10,7 @@ import {
   createDungeonVisualModel,
   createHeldToolsModel,
   createModularShipMesh,
+  createOrbitalSiteModel,
   createOrbitalSpaceScene,
   createOrbitalStationModel,
   createPlanetaryVillageModel,
@@ -21,6 +22,7 @@ import {
   DungeonVisualEntity,
   HeldToolsEntity,
   ModularShipEntity,
+  OrbitalSiteEntity,
   OrbitalSpaceScene,
   OrbitalStationEntity,
   ParticlePool,
@@ -59,31 +61,42 @@ import {
   CustomBlueprint,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_HOTBAR,
-  DIFFICULTY_SETTINGS,
+  DEFAULT_MODULAR_DIFFICULTY,
+  detectDifficultyPreset,
+  DIFFICULTY_PRESETS,
   DifficultyLevel,
   DungeonStatusInfo,
   EnemyArchetype,
   GameMode,
   GamePhase,
+  getAvailableSkillPoints,
   getInventoryItemMeta,
   getLevelBonuses,
   getLevelRankTitle,
-  getPlanetDungeons,
+  getPlanetDungeonsAround,
+  getPlanetOrbitalSites,
   getPlanetPoisAround,
+  getPlanetVillagesAround,
+  getSkillBonuses,
+  getTechForRecipe,
   HOTBAR_SIZE,
   HudSnapshot,
   INVENTORY_SIZE,
   InventoryItemId,
+  isRecipeTechUnlocked,
   itemIdToBlock,
   itemIdToSpecial,
   MapMarker,
   MarkerIconType,
   MaybeInventorySlot,
   MINING_TIERS,
+  ModularDifficultyConfig,
   ModularShipData,
   NearbyBuildableShip,
+  normalizeModularDifficulty,
   O2_TANK_TIERS,
   ORBITAL_STATION_POS,
+  OrbitalSiteStatusInfo,
   PLANET_ORDER,
   PLANET_VILLAGES,
   PLANETS,
@@ -100,13 +113,16 @@ import {
   SHIP_PART_BLOCKS,
   ShipSummaryHud,
   SHOP_OFFERS,
+  SKILL_TREE,
   specialToItemId,
   STAR_SYSTEMS,
   STORAGE_SLOT_COUNT,
   StorageContainerData,
+  TECH_TREE,
   TechTombData,
   TechTombHud,
   VendorHubKind,
+  VillageStatusInfo,
   WANTED_LEVEL_LABELS,
   WantedState,
   WEAPON_TIERS,
@@ -118,6 +134,7 @@ const STORAGE_PREFIX = 'astrovox_save_v3_';
 const MARKERS_STORAGE_KEY = 'astrovox_markers_v1';
 const LOOTED_POIS_STORAGE_KEY = 'astrovox_looted_pois_v1';
 const CLEARED_DUNGEONS_STORAGE_KEY = 'astrovox_cleared_dungeons_v1';
+const EXPLORED_ORBITAL_SITES_KEY = 'astrovox_explored_orbital_sites_v1';
 const AUTOSAVE_STORAGE_KEY = 'astrovox_autosave_v1';
 const SHIP_STORAGE_KEY = 'astrovox_modular_ship_v1';
 const CUSTOM_BLUEPRINTS_STORAGE_KEY = 'astrovox_custom_blueprints_v1';
@@ -138,6 +155,7 @@ interface AutoSavePayload {
   playfield: PlayfieldType;
   gameMode: GameMode;
   difficulty: DifficultyLevel;
+  modularDifficulty?: ModularDifficultyConfig;
   dayCycleMinutes: number;
   creativeFly: boolean;
   playerPos: [number, number, number];
@@ -163,6 +181,8 @@ interface AutoSavePayload {
   playerLevel: number;
   playerXp: number;
   credits: number;
+  unlockedSkills?: string[];
+  unlockedTechs?: string[];
 }
 
 export function getAutoSaveSummary(): AutoSaveSummary | null {
@@ -178,13 +198,20 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
     ) {
       return null;
     }
+    const diffLevel: DifficultyLevel =
+      parsed.difficulty === 'light' ||
+      parsed.difficulty === 'hard' ||
+      parsed.difficulty === 'custom'
+        ? parsed.difficulty
+        : 'balanced';
+    const modularDifficulty = normalizeModularDifficulty(parsed.modularDifficulty, diffLevel);
     return {
       savedAt: parsed.savedAt,
       planetId: parsed.planetId,
       playerName: typeof parsed.playerName === 'string' && parsed.playerName.trim() ? parsed.playerName : 'Explorador',
       gameMode: parsed.gameMode === 'creative' ? 'creative' : 'survival',
-      difficulty:
-        parsed.difficulty === 'light' || parsed.difficulty === 'hard' ? parsed.difficulty : 'balanced',
+      difficulty: detectDifficultyPreset(modularDifficulty),
+      modularDifficulty,
       playerLevel: typeof parsed.playerLevel === 'number' && parsed.playerLevel >= 1 ? parsed.playerLevel : 1,
       credits: typeof parsed.credits === 'number' && parsed.credits >= 0 ? parsed.credits : 50,
     };
@@ -271,18 +298,23 @@ export class AstroVoxEngine {
   private phase: GamePhase = 'title';
   private gameMode: GameMode = 'survival';
   private difficulty: DifficultyLevel = 'balanced';
+  private modularDifficulty: ModularDifficultyConfig = { ...DEFAULT_MODULAR_DIFFICULTY };
   private dayCycleMinutes = DEFAULT_DAY_CYCLE_MINUTES;
   private creativeFly = false;
   private lastSpaceTapMs = 0;
   private customBlueprints: CustomBlueprint[] = [];
   private lastPoiSectorKey = '';
+  private lastDynamicStructPos = new THREE.Vector2(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
   private planetId: PlanetId = 'kepler';
 
-  // Level progression, Angelitas & Galactic Economy
+  // Level progression, Skill Tree, Angelita Tech Unlocks & Galactic Economy
   private playerLevel = 1;
   private playerXp = 0;
   private angelitas = 0;
   private credits = 50;
+  private unlockedSkills = new Set<string>();
+  private unlockedTechs = new Set<string>();
+  private lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null = null;
 
   // Tech Tombs (inventory recovery on death) & Trading Hubs (Village + True Orbital Space Station)
   private playfield: PlayfieldType = 'planet';
@@ -303,8 +335,12 @@ export class AstroVoxEngine {
   private techTombs: TechTombData[] = [];
   private tombEntities = new Map<string, TechTombEntity>();
   private nearTomb: TechTombHud | null = null;
-  private villageHub: VillageHubEntity | null = null;
+  private villageHubs = new Map<string, VillageHubEntity>();
   private orbitalStation: OrbitalStationEntity | null = null;
+  private orbitalSiteVisuals: OrbitalSiteEntity[] = [];
+  private exploredOrbitalSiteIds = new Set<string>();
+  private spawnedOrbitalSiteGuards = new Set<string>();
+  private nearOrbitalSite: HudSnapshot['nearOrbitalSite'] = null;
   private nearVendor: { kind: VendorHubKind; name: string; vendorTitle: string } | null = null;
   private nearLevelBench = false;
   private nearCraftingBench = false;
@@ -697,9 +733,56 @@ export class AstroVoxEngine {
   }
 
   public setDifficulty(difficulty: DifficultyLevel) {
-    this.difficulty = difficulty;
+    if (difficulty === 'light' || difficulty === 'balanced' || difficulty === 'hard') {
+      this.modularDifficulty = { ...DIFFICULTY_PRESETS[difficulty] };
+    }
+    this.difficulty = detectDifficultyPreset(this.modularDifficulty);
+    if (!this.modularDifficulty.wantedEnabled && this.wantedLevel > 0) {
+      this.resetWantedLevel();
+    }
     this.saveSettingsPersistence();
     this.emitHud();
+  }
+
+  public setModularDifficulty(config: Partial<ModularDifficultyConfig>) {
+    this.modularDifficulty = normalizeModularDifficulty(
+      { ...this.modularDifficulty, ...config },
+      this.difficulty,
+    );
+    this.difficulty = detectDifficultyPreset(this.modularDifficulty);
+    if (!this.modularDifficulty.wantedEnabled && this.wantedLevel > 0) {
+      this.resetWantedLevel('Sistema de Procurado Zirax desativado nas regras modulares.');
+    }
+    if (this.modularDifficulty.enemyAggression === 'passive') {
+      for (const d of this.drones) {
+        if (!d.dungeonId && !d.orbitalSiteId) d.provoked = false;
+      }
+    }
+    this.saveSettingsPersistence();
+    this.emitHud();
+  }
+
+  private getActiveSkillBonuses() {
+    return getSkillBonuses(Array.from(this.unlockedSkills));
+  }
+
+  private scaleLootCount(base: number, isCredits = false): number {
+    const sb = this.getActiveSkillBonuses();
+    const skillMult = isCredits ? sb.lootBonusMult * sb.creditBonusMult : sb.lootBonusMult;
+    return Math.max(1, Math.round(base * this.modularDifficulty.lootMult * skillMult));
+  }
+
+  private applyEnemyDifficultyScaling(unit: SentinelDrone) {
+    const scaled = Math.max(12, Math.round(unit.maxHp * this.modularDifficulty.enemyHealthMult));
+    unit.maxHp = scaled;
+    unit.hp = scaled;
+  }
+
+  private isInsideAnyVillageSafeZone(radius = 16): boolean {
+    for (const hub of this.villageHubs.values()) {
+      if (this.playerPos.distanceTo(hub.centerPos) <= radius) return true;
+    }
+    return false;
   }
 
   /** Start expedition in Survival (with crash-landing cutscene) or Creative Blueprint Mode */
@@ -709,6 +792,7 @@ export class AstroVoxEngine {
     online: boolean;
     gameMode?: GameMode;
     difficulty?: DifficultyLevel;
+    modularDifficulty?: Partial<ModularDifficultyConfig>;
     dayCycleMinutes?: number;
   }) {
     this.audio.unlock();
@@ -716,7 +800,18 @@ export class AstroVoxEngine {
     this.roomCode = options.roomCode.trim().toUpperCase() || 'ALPHA-01';
     this.isOnlineRoom = options.online;
     this.gameMode = options.gameMode ?? 'survival';
-    if (options.difficulty) this.difficulty = options.difficulty;
+    if (options.modularDifficulty) {
+      this.modularDifficulty = normalizeModularDifficulty(
+        options.modularDifficulty,
+        options.difficulty ?? this.difficulty,
+      );
+      this.difficulty = detectDifficultyPreset(this.modularDifficulty);
+    } else if (options.difficulty) {
+      if (options.difficulty === 'light' || options.difficulty === 'balanced' || options.difficulty === 'hard') {
+        this.modularDifficulty = { ...DIFFICULTY_PRESETS[options.difficulty] };
+      }
+      this.difficulty = detectDifficultyPreset(this.modularDifficulty);
+    }
     if (typeof options.dayCycleMinutes === 'number') {
       this.dayCycleMinutes = Math.max(2, Math.min(60, Math.round(options.dayCycleMinutes)));
       // Start fresh expedition in morning daylight (~08:10)
@@ -785,6 +880,8 @@ export class AstroVoxEngine {
     this.slots[1] = { itemId: specialToItemId('food'), count: 2 };
     this.slots[2] = { itemId: specialToItemId('energy_cell'), count: 1 };
     this.slots[3] = { itemId: specialToItemId('ammo'), count: 24 };
+    this.slots[4] = { itemId: specialToItemId('angelita'), count: 2 };
+    this.lastDeathLevelLoss = null;
     this.syncDerivedCountsFromSlots();
     this.selectedSlot = 0;
 
@@ -819,6 +916,7 @@ export class AstroVoxEngine {
         playfield: this.playfield,
         gameMode: this.gameMode,
         difficulty: this.difficulty,
+        modularDifficulty: { ...this.modularDifficulty },
         dayCycleMinutes: this.dayCycleMinutes,
         creativeFly: this.creativeFly,
         playerPos: [this.playerPos.x, this.playerPos.y, this.playerPos.z],
@@ -844,6 +942,8 @@ export class AstroVoxEngine {
         playerLevel: this.playerLevel,
         playerXp: this.playerXp,
         credits: this.credits,
+        unlockedSkills: Array.from(this.unlockedSkills),
+        unlockedTechs: Array.from(this.unlockedTechs),
       };
       localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
       this.lastAutoSaveAt = savedAt;
@@ -880,8 +980,12 @@ export class AstroVoxEngine {
         (options?.roomCode ?? saved.roomCode ?? 'ALPHA-01').trim().toUpperCase() || 'ALPHA-01';
       this.isOnlineRoom = options?.online ?? Boolean(saved.isOnlineRoom);
       this.gameMode = saved.gameMode === 'creative' ? 'creative' : 'survival';
-      this.difficulty =
-        saved.difficulty === 'light' || saved.difficulty === 'hard' ? saved.difficulty : 'balanced';
+      const savedDiff: DifficultyLevel =
+        saved.difficulty === 'light' || saved.difficulty === 'hard' || saved.difficulty === 'custom'
+          ? saved.difficulty
+          : 'balanced';
+      this.modularDifficulty = normalizeModularDifficulty(saved.modularDifficulty, savedDiff);
+      this.difficulty = detectDifficultyPreset(this.modularDifficulty);
       if (typeof saved.dayCycleMinutes === 'number' && saved.dayCycleMinutes >= 2 && saved.dayCycleMinutes <= 60) {
         this.dayCycleMinutes = Math.round(saved.dayCycleMinutes);
       }
@@ -891,6 +995,17 @@ export class AstroVoxEngine {
       if (typeof saved.playerLevel === 'number' && saved.playerLevel >= 1) this.playerLevel = saved.playerLevel;
       if (typeof saved.playerXp === 'number' && saved.playerXp >= 0) this.playerXp = saved.playerXp;
       if (typeof saved.credits === 'number' && saved.credits >= 0) this.credits = saved.credits;
+      if (Array.isArray(saved.unlockedSkills)) {
+        this.unlockedSkills = new Set(
+          saved.unlockedSkills.filter((id): id is string => typeof id === 'string'),
+        );
+      }
+      if (Array.isArray(saved.unlockedTechs)) {
+        this.unlockedTechs = new Set(
+          saved.unlockedTechs.filter((id): id is string => typeof id === 'string'),
+        );
+      }
+      this.lastDeathLevelLoss = null;
 
       this.creativeFly = this.gameMode === 'creative' ? Boolean(saved.creativeFly) : false;
       this.o2TankTier = Math.max(1, Math.min(3, Number(saved.o2TankTier) || 1));
@@ -1210,6 +1325,7 @@ export class AstroVoxEngine {
     const spawnY = this.world.getTerrainHeight(8, 6) + 2.2;
     this.playerPos.set(8.2, spawnY, 6.2);
     this.playerVel.set(0, 0, 0);
+    this.lastDeathLevelLoss = null;
     this.phase = 'playing';
     this.callbacks.onPhaseChange('playing');
     this.requestPointerLock();
@@ -1219,15 +1335,20 @@ export class AstroVoxEngine {
         ? 'Traje restaurado! Seu Túmulo Tecnológico está marcado no Mapa (M) para recuperar seus itens.'
         : 'Traje restaurado próximo à cápsula de emergência.',
     );
+    this.saveFullAutoSave(true);
     this.emitHud();
   }
 
   private getMaxHealth(): number {
-    return getLevelBonuses(this.playerLevel).maxHealth;
+    return getLevelBonuses(this.playerLevel).maxHealth + this.getActiveSkillBonuses().bonusHealth;
   }
 
   private getMaxOxygen(): number {
-    return (O2_TANK_TIERS[this.o2TankTier]?.maxOxygen ?? 60) + getLevelBonuses(this.playerLevel).bonusOxygen;
+    return (
+      (O2_TANK_TIERS[this.o2TankTier]?.maxOxygen ?? 60) +
+      getLevelBonuses(this.playerLevel).bonusOxygen +
+      this.getActiveSkillBonuses().bonusOxygen
+    );
   }
 
   private syncDerivedCountsFromSlots() {
@@ -1280,7 +1401,7 @@ export class AstroVoxEngine {
     ) {
       return true;
     }
-    if (this.villageHub && this.playerPos.distanceTo(this.villageHub.centerPos) <= 16) return true;
+    if (this.isInsideAnyVillageSafeZone(16)) return true;
     return false;
   }
 
@@ -1459,6 +1580,100 @@ export class AstroVoxEngine {
     }
 
     this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  /** Skill Tree: Unlock a skill node using available Skill Points earned by leveling up */
+  public unlockSkill(skillId: string): boolean {
+    if (this.phase !== 'playing') return false;
+    const node = SKILL_TREE.find((s) => s.id === skillId);
+    if (!node) return false;
+    if (this.unlockedSkills.has(node.id)) return false;
+
+    if (node.requiresSkillId && !this.unlockedSkills.has(node.requiresSkillId)) {
+      const req = SKILL_TREE.find((s) => s.id === node.requiresSkillId);
+      this.audio.playTierDeny();
+      this.showBanner(`Desbloqueie primeiro a habilidade "${req?.name ?? node.requiresSkillId}".`);
+      return false;
+    }
+
+    const isCreative = this.gameMode === 'creative';
+    if (!isCreative && this.playerLevel < node.minLevel) {
+      this.audio.playTierDeny();
+      this.showBanner(`Habilidade "${node.name}" exige Nível ${node.minLevel}.`);
+      return false;
+    }
+
+    const availablePts = getAvailableSkillPoints(this.playerLevel, Array.from(this.unlockedSkills));
+    if (!isCreative && availablePts < node.pointCost) {
+      this.audio.playTierDeny();
+      this.showBanner('Sem Pontos de Habilidade! Converta Angelitas em XP para subir de nível.');
+      return false;
+    }
+
+    this.unlockedSkills.add(node.id);
+    this.health = Math.min(this.getMaxHealth(), this.health + (node.id === 'surv_exosuit' ? 35 : 0));
+    this.oxygen = Math.min(this.getMaxOxygen(), this.oxygen + (node.id === 'surv_lungs' ? 20 : 0));
+    this.audio.playShipComplete();
+    this.particles.burst(this.playerPos.x, this.playerPos.y + 1.3, this.playerPos.z, '#38bdf8', 22);
+    this.showBanner(`Habilidade desbloqueada: ${node.name} (${node.effectSummary})!`);
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  /** Skill Tree: Reset unlocked skills and refund all spent skill points */
+  public resetSkills(): boolean {
+    if (this.phase !== 'playing' || this.unlockedSkills.size === 0) return false;
+    this.unlockedSkills.clear();
+    this.health = Math.min(this.health, this.getMaxHealth());
+    this.oxygen = Math.min(this.oxygen, this.getMaxOxygen());
+    this.audio.playLootOpen();
+    this.showBanner('Árvore de Habilidades resetada! Todos os seus pontos voltaram a ficar disponíveis.');
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  /** Tech Tree: Research and unlock a crafting technology using Angelitas */
+  public unlockTech(techId: string): boolean {
+    if (this.phase !== 'playing') return false;
+    const node = TECH_TREE.find((t) => t.id === techId);
+    if (!node) return false;
+    if (this.unlockedTechs.has(node.id)) return false;
+
+    for (const reqId of node.requiresTechIds) {
+      if (!this.unlockedTechs.has(reqId)) {
+        const req = TECH_TREE.find((t) => t.id === reqId);
+        this.audio.playTierDeny();
+        this.showBanner(`Pesquise primeiro a tecnologia "${req?.name ?? reqId}".`);
+        return false;
+      }
+    }
+
+    const isCreative = this.gameMode === 'creative';
+    if (!isCreative) {
+      const available = countItemInSlots(this.slots, specialToItemId('angelita'));
+      if (available < node.angelitaCost) {
+        this.audio.playTierDeny();
+        this.showBanner(
+          `Angelitas insuficientes para "${node.name}"! Precisa de ${node.angelitaCost} Angelitas (você tem ${available}).`,
+        );
+        return false;
+      }
+      this.removeItem(specialToItemId('angelita'), node.angelitaCost);
+    }
+
+    this.unlockedTechs.add(node.id);
+    this.audio.playShipComplete();
+    this.particles.burst(this.playerPos.x, this.playerPos.y + 1.3, this.playerPos.z, '#e879f9', 26);
+    this.showBanner(`Tecnologia pesquisada: ${node.name}! Receitas liberadas na Bancada de Fabricação (C).`);
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
     this.emitHud();
     return true;
   }
@@ -1622,6 +1837,11 @@ export class AstroVoxEngine {
   }
 
   private createTechTombAtDeath() {
+    if (this.modularDifficulty.deathPenalty === 'keep') {
+      this.showBanner('Regra Modular: Você manteve todos os itens e créditos ao ser abatido!');
+      return;
+    }
+
     const carriedStacks = this.slots.filter((s): s is NonNullable<MaybeInventorySlot> => Boolean(s && s.count > 0));
     const totalSlotItems = carriedStacks.reduce((sum, s) => sum + s.count, 0);
     if (totalSlotItems + this.credits <= 0) return;
@@ -1630,7 +1850,8 @@ export class AstroVoxEngine {
     const tz = this.playfield === 'orbit' ? Math.round(this.lastSurfacePos.z) : Math.round(this.playerPos.z);
     const ty = this.world.getTerrainHeight(tx, tz) + 1;
 
-    const diffCfg = DIFFICULTY_SETTINGS[this.difficulty];
+    const tombDurationMs =
+      this.modularDifficulty.deathPenalty === 'tomb_timed' ? 24 * 60 * 1000 : null;
     const now = Date.now();
     const derived = deriveInventorySnapshot(this.slots);
     const tomb: TechTombData = {
@@ -1640,7 +1861,7 @@ export class AstroVoxEngine {
       y: ty,
       z: tz,
       createdAt: now,
-      expiresAt: diffCfg.tombDurationMs !== null ? now + diffCfg.tombDurationMs : null,
+      expiresAt: tombDurationMs !== null ? now + tombDurationMs : null,
       slots: carriedStacks.map((s) => ({ itemId: s.itemId, count: s.count })),
       inventory: derived.inventory,
       waterCount: derived.waterCount,
@@ -1739,7 +1960,10 @@ export class AstroVoxEngine {
 
     const wCfg = WEAPON_TIERS[this.weaponTier] || WEAPON_TIERS[1];
     if (this.gameMode !== 'creative') {
-      this.removeItem(specialToItemId('ammo'), 1);
+      const saveChance = this.getActiveSkillBonuses().ammoSaveChance;
+      if (saveChance <= 0 || Math.random() >= saveChance) {
+        this.removeItem(specialToItemId('ammo'), 1);
+      }
     }
     this.fireCooldown = wCfg.fireCooldown;
     this.weaponRecoil = 0.12;
@@ -1839,39 +2063,46 @@ export class AstroVoxEngine {
 
     const rewardSummary: string[] = [];
     if (poiDef.rewards.water) {
-      this.addItem(specialToItemId('water'), poiDef.rewards.water);
-      rewardSummary.push(`+${poiDef.rewards.water} Água`);
+      const n = this.scaleLootCount(poiDef.rewards.water);
+      this.addItem(specialToItemId('water'), n);
+      rewardSummary.push(`+${n} Água`);
     }
     if (poiDef.rewards.food) {
-      this.addItem(specialToItemId('food'), poiDef.rewards.food);
-      rewardSummary.push(`+${poiDef.rewards.food} Ração`);
+      const n = this.scaleLootCount(poiDef.rewards.food);
+      this.addItem(specialToItemId('food'), n);
+      rewardSummary.push(`+${n} Ração`);
     }
     if (poiDef.rewards.ammo) {
-      this.addItem(specialToItemId('ammo'), poiDef.rewards.ammo);
-      rewardSummary.push(`+${poiDef.rewards.ammo} Munição`);
+      const n = this.scaleLootCount(poiDef.rewards.ammo);
+      this.addItem(specialToItemId('ammo'), n);
+      rewardSummary.push(`+${n} Munição`);
     }
     if (poiDef.rewards.energyCells) {
-      this.addItem(specialToItemId('energy_cell'), poiDef.rewards.energyCells);
-      rewardSummary.push(`+${poiDef.rewards.energyCells} Célula`);
+      const n = this.scaleLootCount(poiDef.rewards.energyCells);
+      this.addItem(specialToItemId('energy_cell'), n);
+      rewardSummary.push(`+${n} Célula`);
     }
     if (poiDef.rewards.orbitalFuelCells) {
-      this.addItem(specialToItemId('orbital_fuel'), poiDef.rewards.orbitalFuelCells);
-      rewardSummary.push(`+${poiDef.rewards.orbitalFuelCells} Comb. Orbital`);
+      const n = this.scaleLootCount(poiDef.rewards.orbitalFuelCells);
+      this.addItem(specialToItemId('orbital_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Orbital`);
     }
     if (poiDef.rewards.jumpFuelCells) {
-      this.addItem(specialToItemId('jump_fuel'), poiDef.rewards.jumpFuelCells);
-      rewardSummary.push(`+${poiDef.rewards.jumpFuelCells} Comb. Salto`);
+      const n = this.scaleLootCount(poiDef.rewards.jumpFuelCells);
+      this.addItem(specialToItemId('jump_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Salto`);
     }
     if (poiDef.rewards.blocks) {
       for (const b of poiDef.rewards.blocks) {
-        this.addBlock(b.block, b.count);
-        rewardSummary.push(`+${b.count} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
+        const n = this.scaleLootCount(b.count);
+        this.addBlock(b.block, n);
+        rewardSummary.push(`+${n} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
       }
     }
 
     // Every loot crate drops Angelita items into the player's inventory & Galactic Credits!
-    const angelitaGain = poiDef.guarded ? 5 : 3;
-    const creditGain = poiDef.guarded ? 45 : 25;
+    const angelitaGain = this.scaleLootCount(poiDef.guarded ? 5 : 3);
+    const creditGain = this.scaleLootCount(poiDef.guarded ? 45 : 25);
     this.addItem(specialToItemId('angelita'), angelitaGain);
     this.credits += creditGain;
     rewardSummary.push(`+${angelitaGain} Angelitas`, `+${creditGain} CR`);
@@ -1908,41 +2139,50 @@ export class AstroVoxEngine {
     const rew = vis.def.rewards;
     const rewardSummary: string[] = [];
     if (rew.angelitas > 0) {
-      this.addItem(specialToItemId('angelita'), rew.angelitas);
-      rewardSummary.push(`+${rew.angelitas} Angelitas`);
+      const n = this.scaleLootCount(rew.angelitas);
+      this.addItem(specialToItemId('angelita'), n);
+      rewardSummary.push(`+${n} Angelitas`);
     }
     if (rew.credits > 0) {
-      this.credits += rew.credits;
-      rewardSummary.push(`+${rew.credits} CR`);
+      const n = this.scaleLootCount(rew.credits);
+      this.credits += n;
+      rewardSummary.push(`+${n} CR`);
     }
     if (rew.water) {
-      this.addItem(specialToItemId('water'), rew.water);
-      rewardSummary.push(`+${rew.water} Água`);
+      const n = this.scaleLootCount(rew.water);
+      this.addItem(specialToItemId('water'), n);
+      rewardSummary.push(`+${n} Água`);
     }
     if (rew.food) {
-      this.addItem(specialToItemId('food'), rew.food);
-      rewardSummary.push(`+${rew.food} Ração`);
+      const n = this.scaleLootCount(rew.food);
+      this.addItem(specialToItemId('food'), n);
+      rewardSummary.push(`+${n} Ração`);
     }
     if (rew.ammo) {
-      this.addItem(specialToItemId('ammo'), rew.ammo);
-      rewardSummary.push(`+${rew.ammo} Munição`);
+      const n = this.scaleLootCount(rew.ammo);
+      this.addItem(specialToItemId('ammo'), n);
+      rewardSummary.push(`+${n} Munição`);
     }
     if (rew.energyCells) {
-      this.addItem(specialToItemId('energy_cell'), rew.energyCells);
-      rewardSummary.push(`+${rew.energyCells} Célula`);
+      const n = this.scaleLootCount(rew.energyCells);
+      this.addItem(specialToItemId('energy_cell'), n);
+      rewardSummary.push(`+${n} Célula`);
     }
     if (rew.orbitalFuelCells) {
-      this.addItem(specialToItemId('orbital_fuel'), rew.orbitalFuelCells);
-      rewardSummary.push(`+${rew.orbitalFuelCells} Comb. Orbital`);
+      const n = this.scaleLootCount(rew.orbitalFuelCells);
+      this.addItem(specialToItemId('orbital_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Orbital`);
     }
     if (rew.jumpFuelCells) {
-      this.addItem(specialToItemId('jump_fuel'), rew.jumpFuelCells);
-      rewardSummary.push(`+${rew.jumpFuelCells} Comb. Salto`);
+      const n = this.scaleLootCount(rew.jumpFuelCells);
+      this.addItem(specialToItemId('jump_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Salto`);
     }
     if (rew.blocks) {
       for (const b of rew.blocks) {
-        this.addBlock(b.block, b.count);
-        rewardSummary.push(`+${b.count} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
+        const n = this.scaleLootCount(b.count);
+        this.addBlock(b.block, n);
+        rewardSummary.push(`+${n} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
       }
     }
 
@@ -1955,6 +2195,86 @@ export class AstroVoxEngine {
     this.audio.playDungeonUnlock();
     this.nearDungeonVault = null;
     this.showBanner(`Masmorra "${vis.def.name}" concluída! ${rewardSummary.join(' · ')}`);
+    this.emitHud();
+    return true;
+  }
+
+  public collectNearestOrbitalSite(): boolean {
+    if (this.phase !== 'playing' || this.playfield !== 'orbit' || !this.nearOrbitalSite) return false;
+    const site = this.orbitalSiteVisuals.find((s) => s.id === this.nearOrbitalSite?.id);
+    if (!site || this.exploredOrbitalSiteIds.has(site.id)) return false;
+
+    const alive = this.drones.filter((d) => d.orbitalSiteId === site.id).length;
+    if (site.def.guardians.length > 0 && (!this.spawnedOrbitalSiteGuards.has(site.id) || alive > 0)) {
+      this.audio.playTierDeny();
+      this.showBanner(
+        `Local orbital sob guarda! Derrote os ${Math.max(1, alive)} drone(s) Zirax perto de "${site.def.name}".`,
+      );
+      return false;
+    }
+
+    this.exploredOrbitalSiteIds.add(site.id);
+    site.setSiteState(false, true);
+    this.saveExplorationPersistence();
+
+    const rew = site.def.rewards;
+    const rewardSummary: string[] = [];
+    if (rew.angelitas > 0) {
+      const n = this.scaleLootCount(rew.angelitas);
+      this.addItem(specialToItemId('angelita'), n);
+      rewardSummary.push(`+${n} Angelitas`);
+    }
+    if (rew.credits > 0) {
+      const n = this.scaleLootCount(rew.credits);
+      this.credits += n;
+      rewardSummary.push(`+${n} CR`);
+    }
+    if (rew.water) {
+      const n = this.scaleLootCount(rew.water);
+      this.addItem(specialToItemId('water'), n);
+      rewardSummary.push(`+${n} Água`);
+    }
+    if (rew.food) {
+      const n = this.scaleLootCount(rew.food);
+      this.addItem(specialToItemId('food'), n);
+      rewardSummary.push(`+${n} Ração`);
+    }
+    if (rew.ammo) {
+      const n = this.scaleLootCount(rew.ammo);
+      this.addItem(specialToItemId('ammo'), n);
+      rewardSummary.push(`+${n} Munição`);
+    }
+    if (rew.energyCells) {
+      const n = this.scaleLootCount(rew.energyCells);
+      this.addItem(specialToItemId('energy_cell'), n);
+      rewardSummary.push(`+${n} Célula`);
+    }
+    if (rew.orbitalFuelCells) {
+      const n = this.scaleLootCount(rew.orbitalFuelCells);
+      this.addItem(specialToItemId('orbital_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Orbital`);
+    }
+    if (rew.jumpFuelCells) {
+      const n = this.scaleLootCount(rew.jumpFuelCells);
+      this.addItem(specialToItemId('jump_fuel'), n);
+      rewardSummary.push(`+${n} Comb. Salto`);
+    }
+    if (rew.blocks) {
+      for (const b of rew.blocks) {
+        const n = this.scaleLootCount(b.count);
+        this.addBlock(b.block, n);
+        rewardSummary.push(`+${n} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
+      }
+    }
+
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+
+    this.particles.burst(site.worldPos.x, site.worldPos.y + 2, site.worldPos.z, site.def.accentColor, 34);
+    this.particles.burst(site.worldPos.x, site.worldPos.y + 4, site.worldPos.z, '#facc15', 22);
+    this.audio.playDungeonUnlock();
+    this.nearOrbitalSite = null;
+    this.showBanner(`Local Orbital explorado: "${site.def.name}"! ${rewardSummary.join(' · ')}`);
     this.emitHud();
     return true;
   }
@@ -1991,6 +2311,10 @@ export class AstroVoxEngine {
 
   public sampleTerrainHeight(wx: number, wz: number): number {
     return this.world.getTerrainHeight(wx, wz);
+  }
+
+  public sampleBiomeSurfaceTint(wx: number, wz: number): [number, number, number] {
+    return this.world.getBiomeSurfaceTint(wx, wz);
   }
 
   public selectHotbarSlot(index: number) {
@@ -2033,6 +2357,18 @@ export class AstroVoxEngine {
   public craftRecipe(recipeId: string): boolean {
     const recipe = RECIPES.find((r) => r.id === recipeId);
     if (!recipe) return false;
+
+    // Enforce Angelita Tech unlock for advanced technologies!
+    if (!isRecipeTechUnlocked(recipe.id, Array.from(this.unlockedTechs), this.gameMode)) {
+      const reqTech = getTechForRecipe(recipe.id);
+      this.audio.playTierDeny();
+      this.showBanner(
+        reqTech
+          ? `Tecnologia bloqueada! Desbloqueie "${reqTech.name}" (${reqTech.angelitaCost} Angelitas) em Leveis e Tecnologias (L).`
+          : 'Tecnologia bloqueada! Pesquise-a com Angelitas em Leveis e Tecnologias (L).',
+      );
+      return false;
+    }
 
     // Enforce Workbench requirement for all non-essential recipes!
     if (recipe.requiresBench && this.gameMode !== 'creative' && !this.isNearCraftingBench()) {
@@ -2681,7 +3017,9 @@ export class AstroVoxEngine {
   private applyPlayfieldVisibility() {
     const isOrbit = this.playfield === 'orbit';
     if (this.world) this.world.group.visible = !isOrbit;
-    if (this.villageHub) this.villageHub.group.visible = !isOrbit;
+    for (const hub of this.villageHubs.values()) {
+      hub.group.visible = !isOrbit;
+    }
     if (this.wreckage) this.wreckage.group.visible = !isOrbit && this.planetId === 'kepler';
     for (const b of this.poiBeacons) {
       b.group.visible = !isOrbit;
@@ -2694,6 +3032,9 @@ export class AstroVoxEngine {
     }
     if (this.orbitalSpace) this.orbitalSpace.group.visible = isOrbit;
     if (this.orbitalStation) this.orbitalStation.group.visible = isOrbit;
+    for (const site of this.orbitalSiteVisuals) {
+      site.group.visible = isOrbit;
+    }
   }
 
   private spawnOrbitalPatrols() {
@@ -2705,6 +3046,7 @@ export class AstroVoxEngine {
     ];
     for (const pos of spots) {
       const drone = createDroneModel(this.nextDroneId++, 'zirax_space_drone');
+      this.applyEnemyDifficultyScaling(drone);
       drone.group.position.copy(pos);
       drone.patrolCenter.copy(pos);
       drone.provoked = false;
@@ -3109,7 +3451,9 @@ export class AstroVoxEngine {
   public triggerPlaceBlock() {
     if (this.phase === 'playing') {
       if (this.tryInteractTargetBlock()) return;
-      if (this.nearTomb) {
+      if (this.nearOrbitalSite) {
+        this.collectNearestOrbitalSite();
+      } else if (this.nearTomb) {
         this.recoverNearestTomb();
       } else if (this.nearDungeonVault) {
         this.collectNearestDungeonVault();
@@ -3270,13 +3614,83 @@ export class AstroVoxEngine {
     }
   }
 
-  /** Build / refresh Planetary Village, True Orbital Space Scene, Polaris Orbital Station & Tech Tombs */
-  private rebuildWorldHubsAndTombs() {
-    if (this.villageHub) {
-      this.scene.remove(this.villageHub.group);
-      this.villageHub.dispose();
-      this.villageHub = null;
+  /** Dynamically stream procedural Cities & Underground Dungeons around the player on infinite terrain */
+  private syncDynamicWorldStructures(force = false) {
+    if (this.playfield !== 'planet') return;
+    if (
+      !force &&
+      Math.hypot(
+        this.playerPos.x - this.lastDynamicStructPos.x,
+        this.playerPos.z - this.lastDynamicStructPos.y,
+      ) < 36
+    ) {
+      return;
     }
+    this.lastDynamicStructPos.set(this.playerPos.x, this.playerPos.z);
+
+    // 1. Procedural Planetary Cities (unlimited across sectors)
+    const desiredVillages = getPlanetVillagesAround(this.planetId, this.playerPos.x, this.playerPos.z, 1).filter(
+      (v) => Math.hypot(v.x - this.playerPos.x, v.z - this.playerPos.z) <= 280,
+    );
+    const desiredVillageIds = new Set(desiredVillages.map((v) => v.id));
+
+    for (const [id, hub] of this.villageHubs.entries()) {
+      if (!desiredVillageIds.has(id) && Math.hypot(hub.centerPos.x - this.playerPos.x, hub.centerPos.z - this.playerPos.z) > 310) {
+        this.scene.remove(hub.group);
+        hub.dispose();
+        this.villageHubs.delete(id);
+      }
+    }
+    for (const vDef of desiredVillages) {
+      if (this.villageHubs.has(vDef.id)) continue;
+      const hub = createPlanetaryVillageModel(
+        vDef.name,
+        vDef.x,
+        vDef.z,
+        (wx, wz) => this.world.getTerrainHeight(wx, wz),
+        vDef.id,
+      );
+      hub.group.visible = this.playfield === 'planet';
+      this.scene.add(hub.group);
+      this.villageHubs.set(vDef.id, hub);
+    }
+
+    // 2. Procedural Underground Dungeons (unlimited across sectors)
+    const desiredDungeons = getPlanetDungeonsAround(this.planetId, this.playerPos.x, this.playerPos.z, 1).filter(
+      (d) => Math.hypot(d.x - this.playerPos.x, d.z - this.playerPos.z) <= 240,
+    );
+    const desiredDungeonIds = new Set(desiredDungeons.map((d) => d.id));
+
+    for (let i = this.dungeonVisuals.length - 1; i >= 0; i--) {
+      const vis = this.dungeonVisuals[i];
+      if (
+        vis.id !== this.activeDungeonId &&
+        !desiredDungeonIds.has(vis.id) &&
+        Math.hypot(vis.def.x - this.playerPos.x, vis.def.z - this.playerPos.z) > 280
+      ) {
+        this.scene.remove(vis.group);
+        vis.dispose();
+        this.dungeonVisuals.splice(i, 1);
+      }
+    }
+    const activeVisIds = new Set(this.dungeonVisuals.map((v) => v.id));
+    for (const dDef of desiredDungeons) {
+      if (activeVisIds.has(dDef.id)) continue;
+      const layout = this.world.getDungeonLayout(dDef);
+      const vis = createDungeonVisualModel(dDef, layout, this.clearedDungeonIds.has(dDef.id));
+      vis.group.visible = this.playfield === 'planet';
+      this.scene.add(vis.group);
+      this.dungeonVisuals.push(vis);
+    }
+  }
+
+  /** Build / refresh Planetary Cities, True Orbital Space Scene, Orbital Exploration Sites, Polaris Station & Tech Tombs */
+  private rebuildWorldHubsAndTombs() {
+    for (const hub of this.villageHubs.values()) {
+      this.scene.remove(hub.group);
+      hub.dispose();
+    }
+    this.villageHubs.clear();
     if (this.orbitalStation) {
       this.scene.remove(this.orbitalStation.group);
       this.orbitalStation.dispose();
@@ -3287,6 +3701,13 @@ export class AstroVoxEngine {
       this.orbitalSpace.dispose();
       this.orbitalSpace = null;
     }
+    for (const site of this.orbitalSiteVisuals) {
+      this.scene.remove(site.group);
+      site.dispose();
+    }
+    this.orbitalSiteVisuals = [];
+    this.spawnedOrbitalSiteGuards.clear();
+    this.nearOrbitalSite = null;
     for (const entity of this.tombEntities.values()) {
       this.scene.remove(entity.group);
       entity.dispose();
@@ -3300,12 +3721,7 @@ export class AstroVoxEngine {
     this.spawnedDungeonGuards.clear();
     this.activeDungeonId = null;
     this.nearDungeonVault = null;
-
-    const vCfg = PLANET_VILLAGES[this.planetId];
-    this.villageHub = createPlanetaryVillageModel(vCfg.name, vCfg.x, vCfg.z, (wx, wz) =>
-      this.world.getTerrainHeight(wx, wz),
-    );
-    this.scene.add(this.villageHub.group);
+    this.lastDynamicStructPos.set(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
 
     this.orbitalSpace = createOrbitalSpaceScene(PLANETS[this.planetId]);
     this.scene.add(this.orbitalSpace.group);
@@ -3318,6 +3734,12 @@ export class AstroVoxEngine {
     );
     this.scene.add(this.orbitalStation.group);
 
+    for (const siteDef of getPlanetOrbitalSites(this.planetId)) {
+      const siteEnt = createOrbitalSiteModel(siteDef, this.exploredOrbitalSiteIds.has(siteDef.id));
+      this.scene.add(siteEnt.group);
+      this.orbitalSiteVisuals.push(siteEnt);
+    }
+
     const now = Date.now();
     this.techTombs = this.techTombs.filter((t) => t.expiresAt === null || t.expiresAt > now);
     for (const tomb of this.techTombs) {
@@ -3327,14 +3749,70 @@ export class AstroVoxEngine {
       this.tombEntities.set(tomb.id, entity);
     }
 
-    for (const dDef of getPlanetDungeons(this.planetId)) {
-      const layout = this.world.getDungeonLayout(dDef);
-      const vis = createDungeonVisualModel(dDef, layout, this.clearedDungeonIds.has(dDef.id));
-      this.scene.add(vis.group);
-      this.dungeonVisuals.push(vis);
-    }
-
+    this.syncDynamicWorldStructures(true);
     this.applyPlayfieldVisibility();
+  }
+
+  private updateOrbitalSites(dt: number) {
+    this.nearOrbitalSite = null;
+    if (this.playfield !== 'orbit') return;
+
+    const refPos = this.inShip ? this.shipPos : this.playerPos;
+    let closestDist = Infinity;
+
+    for (const site of this.orbitalSiteVisuals) {
+      site.rotator.rotation.y += dt * 0.42;
+      site.coreMesh.rotation.y += dt * 1.55;
+      site.ringMesh.rotation.z += dt * 0.95;
+
+      const explored = this.exploredOrbitalSiteIds.has(site.id);
+      const dist = refPos.distanceTo(site.worldPos);
+
+      // Spawn Zirax orbital guardians when player approaches an un-explored guarded site
+      if (
+        !explored &&
+        site.def.guardians.length > 0 &&
+        !this.spawnedOrbitalSiteGuards.has(site.id) &&
+        dist < 56
+      ) {
+        this.spawnedOrbitalSiteGuards.add(site.id);
+        const count = site.def.guardians.length;
+        site.def.guardians.forEach((arch, idx) => {
+          const angle = (idx / Math.max(1, count)) * Math.PI * 2 + 0.4;
+          const r = 13 + (idx % 2) * 4;
+          const gx = site.def.x + Math.cos(angle) * r;
+          const gy = site.def.y + (idx - 0.5) * 4;
+          const gz = site.def.z + Math.sin(angle) * r;
+          const unit = createDroneModel(this.nextDroneId++, arch);
+          this.applyEnemyDifficultyScaling(unit);
+          unit.displayName = `${unit.displayName} (Guarda Orbital)`;
+          unit.orbitalSiteId = site.id;
+          unit.provoked = this.modularDifficulty.enemyAggression !== 'passive';
+          unit.patrolCenter.set(site.def.x, site.def.y, site.def.z);
+          unit.group.position.set(gx, gy, gz);
+          this.scene.add(unit.group);
+          this.drones.push(unit);
+        });
+        this.showBanner(`Guardiões Zirax detectados em "${site.def.name}"!`);
+      }
+
+      const alive = this.drones.filter((d) => d.orbitalSiteId === site.id).length;
+      const locked =
+        !explored &&
+        site.def.guardians.length > 0 &&
+        (!this.spawnedOrbitalSiteGuards.has(site.id) || alive > 0);
+      site.setSiteState(locked, explored);
+
+      if (!explored && dist <= site.interactRadius && dist < closestDist) {
+        closestDist = dist;
+        this.nearOrbitalSite = {
+          id: site.id,
+          name: site.def.name,
+          locked,
+          guardiansAlive: alive,
+        };
+      }
+    }
   }
 
   private updateDungeons(dt: number) {
@@ -3376,10 +3854,11 @@ export class AstroVoxEngine {
           const gz = vis.def.z + 0.5 + Math.sin(angle) * radius;
           const floorY = vis.layout.floorY + 1;
           const unit = createDroneModel(this.nextDroneId++, arch);
+          this.applyEnemyDifficultyScaling(unit);
           unit.displayName = `${unit.displayName} (Guardião)`;
           unit.dungeonId = vis.id;
           unit.dungeonFloorY = floorY;
-          unit.provoked = true;
+          unit.provoked = this.modularDifficulty.enemyAggression !== 'passive';
           unit.patrolCenter.set(vis.def.x + 0.5, floorY, vis.def.z + 0.5);
           unit.group.position.set(gx, unit.grounded ? floorY : floorY + 2.2, gz);
           this.scene.add(unit.group);
@@ -3445,7 +3924,7 @@ export class AstroVoxEngine {
     }
     if (expiredAny) {
       this.saveTombsPersistence();
-      this.showBanner('Um Túmulo Tecnológico expirou após 24 minutos na dificuldade Alto!');
+      this.showBanner('Um Túmulo Tecnológico expirou após 24 minutos!');
     }
 
     // Animate & detect proximity to active Tech Tombs (planetary surface only)
@@ -3485,25 +3964,29 @@ export class AstroVoxEngine {
       }
     }
 
-    // Animate Village (Planet) OR Orbital Space & Polaris Station (True Orbit)
+    // Animate Planetary Cities (Planet) OR Orbital Space, Polaris Station & Orbital Exploration Sites (True Orbit)
     this.nearVendor = null;
     this.nearLevelBench = false;
 
-    if (this.playfield === 'planet' && this.villageHub) {
-      this.villageHub.benchCrystal.rotation.y += dt * 1.6;
-      this.villageHub.benchRing.rotation.z += dt * 1.2;
-      if (!this.inShip) {
-        const distBench = this.playerPos.distanceTo(this.villageHub.levelBenchPos);
-        if (distBench <= 4.2) {
-          this.nearLevelBench = true;
-        }
-        const distVendor = this.playerPos.distanceTo(this.villageHub.vendorSpot);
-        if (distVendor <= 12.5) {
-          this.nearVendor = {
-            kind: 'village',
-            name: PLANET_VILLAGES[this.planetId].name,
-            vendorTitle: 'Vendedores da Vila Colonial',
-          };
+    if (this.playfield === 'planet') {
+      let bestVendorDist = Infinity;
+      for (const hub of this.villageHubs.values()) {
+        hub.benchCrystal.rotation.y += dt * 1.6;
+        hub.benchRing.rotation.z += dt * 1.2;
+        if (!this.inShip) {
+          const distBench = this.playerPos.distanceTo(hub.levelBenchPos);
+          if (distBench <= 4.2) {
+            this.nearLevelBench = true;
+          }
+          const distVendor = this.playerPos.distanceTo(hub.vendorSpot);
+          if (distVendor <= 12.5 && distVendor < bestVendorDist) {
+            bestVendorDist = distVendor;
+            this.nearVendor = {
+              kind: 'village',
+              name: hub.name,
+              vendorTitle: 'Vendedores da Cidade Colonial',
+            };
+          }
         }
       }
     }
@@ -3537,6 +4020,10 @@ export class AstroVoxEngine {
           };
         }
       }
+
+      this.updateOrbitalSites(dt);
+    } else {
+      this.nearOrbitalSite = null;
     }
 
     this.updateDungeons(dt);
@@ -3548,9 +4035,15 @@ export class AstroVoxEngine {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (parsed.difficulty === 'light' || parsed.difficulty === 'balanced' || parsed.difficulty === 'hard') {
-        this.difficulty = parsed.difficulty;
-      }
+      const savedDiff: DifficultyLevel =
+        parsed.difficulty === 'light' ||
+        parsed.difficulty === 'balanced' ||
+        parsed.difficulty === 'hard' ||
+        parsed.difficulty === 'custom'
+          ? parsed.difficulty
+          : 'balanced';
+      this.modularDifficulty = normalizeModularDifficulty(parsed.modularDifficulty, savedDiff);
+      this.difficulty = detectDifficultyPreset(this.modularDifficulty);
       if (typeof parsed.dayCycleMinutes === 'number' && parsed.dayCycleMinutes >= 2 && parsed.dayCycleMinutes <= 60) {
         this.dayCycleMinutes = Math.round(parsed.dayCycleMinutes);
       }
@@ -3565,6 +4058,7 @@ export class AstroVoxEngine {
         SETTINGS_STORAGE_KEY,
         JSON.stringify({
           difficulty: this.difficulty,
+          modularDifficulty: this.modularDifficulty,
           dayCycleMinutes: this.dayCycleMinutes,
         }),
       );
@@ -3581,6 +4075,16 @@ export class AstroVoxEngine {
       if (typeof parsed.playerLevel === 'number' && parsed.playerLevel >= 1) this.playerLevel = parsed.playerLevel;
       if (typeof parsed.playerXp === 'number' && parsed.playerXp >= 0) this.playerXp = parsed.playerXp;
       if (typeof parsed.credits === 'number' && parsed.credits >= 0) this.credits = parsed.credits;
+      if (Array.isArray(parsed.unlockedSkills)) {
+        this.unlockedSkills = new Set(
+          parsed.unlockedSkills.filter((id: unknown): id is string => typeof id === 'string'),
+        );
+      }
+      if (Array.isArray(parsed.unlockedTechs)) {
+        this.unlockedTechs = new Set(
+          parsed.unlockedTechs.filter((id: unknown): id is string => typeof id === 'string'),
+        );
+      }
     } catch {
       // Ignore storage errors
     }
@@ -3594,6 +4098,8 @@ export class AstroVoxEngine {
           playerLevel: this.playerLevel,
           playerXp: this.playerXp,
           credits: this.credits,
+          unlockedSkills: Array.from(this.unlockedSkills),
+          unlockedTechs: Array.from(this.unlockedTechs),
         }),
       );
     } catch {
@@ -3640,6 +4146,11 @@ export class AstroVoxEngine {
         const parsed = JSON.parse(rawDungeons);
         if (Array.isArray(parsed)) this.clearedDungeonIds = new Set(parsed);
       }
+      const rawOrbital = localStorage.getItem(EXPLORED_ORBITAL_SITES_KEY);
+      if (rawOrbital) {
+        const parsed = JSON.parse(rawOrbital);
+        if (Array.isArray(parsed)) this.exploredOrbitalSiteIds = new Set(parsed);
+      }
     } catch {
       // Ignore storage errors
     }
@@ -3650,6 +4161,7 @@ export class AstroVoxEngine {
       localStorage.setItem(MARKERS_STORAGE_KEY, JSON.stringify(this.markers));
       localStorage.setItem(LOOTED_POIS_STORAGE_KEY, JSON.stringify(Array.from(this.lootedPoiIds)));
       localStorage.setItem(CLEARED_DUNGEONS_STORAGE_KEY, JSON.stringify(Array.from(this.clearedDungeonIds)));
+      localStorage.setItem(EXPLORED_ORBITAL_SITES_KEY, JSON.stringify(Array.from(this.exploredOrbitalSiteIds)));
     } catch {
       // Ignore storage errors
     }
@@ -3784,7 +4296,8 @@ export class AstroVoxEngine {
       if (e.code === 'KeyE') {
         if (this.tryInteractTargetBlock()) {
           // Opened Crafting Bench or Base Storage Crate
-        } else if (this.nearTomb) this.recoverNearestTomb();
+        } else if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
+        else if (this.nearTomb) this.recoverNearestTomb();
         else if (this.nearDungeonVault) this.collectNearestDungeonVault();
         else if (this.nearLootPoi) this.collectNearestPoi();
         else if (this.nearLevelBench && this.callbacks.onOpenLevelBench) {
@@ -3863,7 +4376,8 @@ export class AstroVoxEngine {
       }
     } else if (e.button === 2) {
       if (this.tryInteractTargetBlock()) return;
-      if (this.nearTomb) this.recoverNearestTomb();
+      if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
+      else if (this.nearTomb) this.recoverNearestTomb();
       else if (this.nearDungeonVault) this.collectNearestDungeonVault();
       else if (this.nearLootPoi) this.collectNearestPoi();
       else if (this.nearLevelBench && this.callbacks.onOpenLevelBench) {
@@ -4073,10 +4587,11 @@ export class AstroVoxEngine {
       return;
     }
 
+    const sbMove = this.getActiveSkillBonuses();
     const sprint =
       (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
       (this.gameMode === 'creative' || (this.thirst > 10 && this.hunger > 10));
-    const speed = sprint ? 7.6 : 5.4;
+    const speed = (sprint ? 7.6 : 5.4) * sbMove.moveSpeedMult;
     const accel = this.onGround ? 14 : 6.5;
 
     this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * speed, accel, dt);
@@ -4102,7 +4617,7 @@ export class AstroVoxEngine {
       this.playerVel.y += (planet.gravity + 14.5) * dt;
       this.playerVel.y = Math.min(this.playerVel.y, 8.2);
       if (this.gameMode !== 'creative') {
-        this.energy = Math.max(0, this.energy - 14 * dt);
+        this.energy = Math.max(0, this.energy - 14 * sbMove.jetpackDrainMult * dt);
       }
       this.audio.setThrustIntensity(0.75, false);
     } else {
@@ -4151,17 +4666,18 @@ export class AstroVoxEngine {
       this.playerVel.y = 0;
     }
 
-    // Solid walking support on Planetary Village Plaza
-    if (this.villageHub) {
+    // Solid walking support on any Planetary City Plaza
+    for (const hub of this.villageHubs.values()) {
       const distV = Math.hypot(
-        this.playerPos.x - this.villageHub.centerPos.x,
-        this.playerPos.z - this.villageHub.centerPos.z,
+        this.playerPos.x - hub.centerPos.x,
+        this.playerPos.z - hub.centerPos.z,
       );
-      const plazaY = this.villageHub.centerPos.y - 0.94;
+      const plazaY = hub.centerPos.y - 0.94;
       if (distV <= 11.4 && this.playerPos.y < plazaY && this.playerPos.y > plazaY - 3.0) {
         this.playerPos.y = plazaY;
         if (this.playerVel.y < 0) this.playerVel.y = 0;
         this.onGround = true;
+        break;
       }
     }
 
@@ -4404,7 +4920,7 @@ export class AstroVoxEngine {
           this.audio.playMineTick();
           (this.laserLine.material as THREE.LineBasicMaterial).color.set(tierCfg.color);
           this.showLaserTo(hitAst.pos.x, hitAst.pos.y, hitAst.pos.z);
-          this.miningElapsed += dt * tierCfg.speedMult;
+          this.miningElapsed += dt * tierCfg.speedMult * this.modularDifficulty.miningSpeedMult;
           if (this.miningElapsed >= 0.75) {
             this.miningElapsed = 0;
             this.harvestOrbitalAsteroid(hitAst, false);
@@ -4478,9 +4994,12 @@ export class AstroVoxEngine {
       }
 
       const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
-      const levelMineMult = getLevelBonuses(this.playerLevel).miningSpeedMult;
+      const levelMineMult =
+        getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
       const effectiveHardness =
-        this.gameMode === 'creative' ? 0.06 : def.hardness / (tierCfg.speedMult * levelMineMult);
+        this.gameMode === 'creative'
+          ? 0.06
+          : def.hardness / (tierCfg.speedMult * levelMineMult * this.modularDifficulty.miningSpeedMult);
 
       this.miningElapsed += dt;
       this.audio.playMineTick();
@@ -4554,13 +5073,16 @@ export class AstroVoxEngine {
     }
 
     if (this.gameMode !== 'creative') {
-      // Consume energy from active mining tool cell
+      // Consume energy from active mining tool cell (reduced by Skill Tree battery efficiency)
       const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
-      this.miningCharge = Math.max(0, this.miningCharge - tierCfg.energyCost);
+      const sbMine = this.getActiveSkillBonuses();
+      this.miningCharge = Math.max(0, this.miningCharge - tierCfg.energyCost * sbMine.extractorEnergyMult);
       this.syncHeldToolVisuals();
 
       if (def.dropId !== BlockId.AIR && def.dropCount > 0) {
-        const leftover = this.addBlock(def.dropId, def.dropCount);
+        const extraOre =
+          def.category === 'ore' && sbMine.oreBonusChance > 0 && Math.random() < sbMine.oreBonusChance ? 1 : 0;
+        const leftover = this.addBlock(def.dropId, def.dropCount + extraOre);
         if (leftover > 0) {
           this.showBanner('Inventário cheio! Guarde itens em um Baú de Armazenamento na base.');
         }
@@ -4629,7 +5151,8 @@ export class AstroVoxEngine {
             destroyed = true;
             const wasNeutral = !drone.provoked;
             drone.provoked = true;
-            const dmgMult = getLevelBonuses(this.playerLevel).weaponDamageMult;
+            const sbCombat = this.getActiveSkillBonuses();
+            const dmgMult = getLevelBonuses(this.playerLevel).weaponDamageMult * sbCombat.weaponDamageMult;
             drone.hp -= p.damage * dmgMult;
             drone.hitFlash = 0.18;
             for (const other of this.drones) {
@@ -4644,12 +5167,14 @@ export class AstroVoxEngine {
               this.audio.playBlockBreak(true);
               this.scene.remove(drone.group);
               this.drones.splice(j, 1);
-              this.addBlock(BlockId.ENERGY_CRYSTAL, drone.archetype === 'zirax_mech' ? 4 : 2);
-              this.addBlock(BlockId.TITANIUM_ORE, drone.archetype === 'zirax_mech' ? 5 : 2);
-              this.addItem(specialToItemId('ammo'), drone.archetype === 'zirax_trooper' ? 8 : 4);
+              this.addBlock(BlockId.ENERGY_CRYSTAL, this.scaleLootCount(drone.archetype === 'zirax_mech' ? 4 : 2));
+              this.addBlock(BlockId.TITANIUM_ORE, this.scaleLootCount(drone.archetype === 'zirax_mech' ? 5 : 2));
+              this.addItem(specialToItemId('ammo'), this.scaleLootCount(drone.archetype === 'zirax_trooper' ? 8 : 4));
               const span = Math.max(0, drone.angelitaMax - drone.angelitaMin);
-              const droppedAngelitas = drone.angelitaMin + Math.floor(Math.random() * (span + 1));
-              const droppedCredits = drone.creditsReward;
+              const droppedAngelitas =
+                this.scaleLootCount(drone.angelitaMin + Math.floor(Math.random() * (span + 1))) +
+                sbCombat.bonusEnemyAngelitas;
+              const droppedCredits = this.scaleLootCount(drone.creditsReward, true);
               this.addItem(specialToItemId('angelita'), droppedAngelitas);
               let extraTxt = '';
               if (drone.archetype === 'zirax_space_drone' || drone.archetype === 'zirax_mech') {
@@ -4672,11 +5197,23 @@ export class AstroVoxEngine {
                     `${drone.displayName} derrotado! Restam ${remaining} guardião(ões) na masmorra (+${droppedAngelitas} Angelitas · +${droppedCredits} CR${extraTxt}).`,
                   );
                 }
+              } else if (drone.orbitalSiteId) {
+                const remaining = this.drones.filter((other) => other.orbitalSiteId === drone.orbitalSiteId).length;
+                if (remaining === 0) {
+                  this.audio.playDungeonUnlock();
+                  this.showBanner(
+                    `Guarda orbital neutralizada! Local orbital destravado — aproxime-se e pressione E! (+${droppedAngelitas} Angelitas · +${droppedCredits} CR${extraTxt})`,
+                  );
+                } else {
+                  this.showBanner(
+                    `${drone.displayName} abatido! Restam ${remaining} guarda(s) orbitais (+${droppedAngelitas} Angelitas · +${droppedCredits} CR${extraTxt}).`,
+                  );
+                }
               } else {
                 this.onWantedEnemyKilled(drone.displayName, droppedAngelitas, droppedCredits, extraTxt);
               }
               this.emitHud();
-            } else if (!drone.dungeonId) {
+            } else if (!drone.dungeonId && !drone.orbitalSiteId) {
               this.triggerWantedFromAttack(drone.displayName, wasNeutral);
             }
             break;
@@ -4730,13 +5267,19 @@ export class AstroVoxEngine {
         // Spawn neutral Empyrion Zirax patrols at guarded POIs (NEVER attack unless provoked!)
         if (def?.guarded && dist < 26 && !this.spawnedPoiGuards.has(def.id) && this.drones.length < 4) {
           this.spawnedPoiGuards.add(def.id);
-          const isHeavyWorld = this.planetId === 'vespera' || this.planetId === 'kronos' || this.planetId === 'nyx';
+          const isHeavyWorld =
+            this.planetId === 'vespera' ||
+            this.planetId === 'kronos' ||
+            this.planetId === 'nyx' ||
+            this.planetId === 'solaris' ||
+            this.planetId === 'thalassa';
           const arch: EnemyArchetype = isHeavyWorld
             ? 'zirax_mech'
             : Math.random() < 0.55
               ? 'zirax_trooper'
               : 'zirax_drone';
           const unit = createDroneModel(this.nextDroneId++, arch);
+          this.applyEnemyDifficultyScaling(unit);
           const gy = this.world.getTerrainHeight(beacon.worldPos.x + 2, beacon.worldPos.z + 2) + 1;
           const sy = unit.grounded ? gy : beacon.worldPos.y + 4.2;
           unit.group.position.set(beacon.worldPos.x + 2, sy, beacon.worldPos.z + 2);
@@ -4908,9 +5451,11 @@ export class AstroVoxEngine {
     }
   }
 
-  private damagePlayer(amount: number, reason?: string) {
+  private damagePlayer(amount: number, reason?: string, isEnemyDamage = false) {
     if (this.phase !== 'playing' || this.gameMode === 'creative') return;
-    const scaledDamage = amount * DIFFICULTY_SETTINGS[this.difficulty].damageMult;
+    const sbSurv = this.getActiveSkillBonuses();
+    const mult = (isEnemyDamage ? this.modularDifficulty.enemyDamageMult : 1.0) * sbSurv.damageTakenMult;
+    const scaledDamage = amount * mult;
     this.health = Math.max(0, this.health - scaledDamage);
     if (scaledDamage >= 4) {
       this.audio.playHit();
@@ -4921,7 +5466,17 @@ export class AstroVoxEngine {
       this.showBanner(reason);
     }
     if (this.health <= 0) {
+      const prevLevel = this.playerLevel;
+      if (this.playerLevel > 1) {
+        this.playerLevel -= 1;
+        this.playerXp = Math.min(this.playerXp, Math.max(0, xpRequiredForLevel(this.playerLevel) - 1));
+        this.lastDeathLevelLoss = { fromLevel: prevLevel, toLevel: this.playerLevel };
+      } else {
+        this.playerXp = 0;
+        this.lastDeathLevelLoss = { fromLevel: 1, toLevel: 1 };
+      }
       this.createTechTombAtDeath();
+      this.saveProgressionPersistence();
       this.resetWantedLevel();
       this.phase = 'gameover';
       this.keys.clear();
@@ -4941,7 +5496,9 @@ export class AstroVoxEngine {
     this.wantedReinforceTimer = 0;
     this.wantedContactTimer = 0;
     for (const d of this.drones) {
-      d.provoked = false;
+      if (!d.dungeonId && !d.orbitalSiteId) {
+        d.provoked = false;
+      }
     }
     if (bannerMessage) {
       this.showBanner(bannerMessage);
@@ -4950,8 +5507,8 @@ export class AstroVoxEngine {
 
   /** Trigger or refresh Wanted Level when the player attacks a Zirax unit */
   private triggerWantedFromAttack(enemyName: string, wasNeutral: boolean) {
-    if (this.gameMode === 'creative') {
-      if (wasNeutral) {
+    if (this.gameMode === 'creative' || !this.modularDifficulty.wantedEnabled) {
+      if (wasNeutral && this.gameMode === 'creative') {
         this.showBanner(`${enemyName} atingido (Modo Criativo — Nível de Procurado desativado).`);
       }
       return;
@@ -4999,7 +5556,7 @@ export class AstroVoxEngine {
     extraTxt: string,
   ) {
     const lootSummary = `${enemyName} abatido! +${droppedAngelitas} Angelitas · +${droppedCredits} CR${extraTxt}`;
-    if (this.gameMode === 'creative') {
+    if (this.gameMode === 'creative' || !this.modularDifficulty.wantedEnabled) {
       this.showBanner(`${lootSummary}.`);
       return;
     }
@@ -5066,6 +5623,7 @@ export class AstroVoxEngine {
     const sz = refPos.z + Math.sin(angle) * radius;
 
     const unit = createDroneModel(this.nextDroneId++, arch);
+    this.applyEnemyDifficultyScaling(unit);
     const sy = isOrbit
       ? refPos.y + (Math.random() - 0.5) * 14
       : this.world.getTerrainHeight(sx, sz) + (unit.grounded ? 1.0 : 5.2);
@@ -5125,7 +5683,7 @@ export class AstroVoxEngine {
       this.wantedSuppressedTimer = Math.max(0, this.wantedSuppressedTimer - dt);
     }
 
-    if (this.gameMode === 'creative') {
+    if (this.gameMode === 'creative' || !this.modularDifficulty.wantedEnabled) {
       if (this.wantedLevel > 0) this.resetWantedLevel();
       return;
     }
@@ -5152,12 +5710,20 @@ export class AstroVoxEngine {
     }
 
     const contactRange = isOrbit ? 72 : 38;
+    _vec3B.set(refPos.x, refPos.y + (this.inShip ? 0.6 : 1.35), refPos.z);
     let hasActiveContact = false;
     for (const d of this.drones) {
       if (!d.provoked) continue;
       if (d.group.position.distanceTo(refPos) <= contactRange) {
-        hasActiveContact = true;
-        break;
+        if (isOrbit) {
+          hasActiveContact = true;
+          break;
+        }
+        _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
+        if (this.world.hasLineOfSight(_vec3A, _vec3B)) {
+          hasActiveContact = true;
+          break;
+        }
       }
     }
 
@@ -5198,11 +5764,11 @@ export class AstroVoxEngine {
     if (this.hungerAlertCooldown > 0) this.hungerAlertCooldown -= dt;
 
     const planet = PLANETS[this.planetId];
-    const diffCfg = DIFFICULTY_SETTINGS[this.difficulty];
+    const modDiff = this.modularDifficulty;
     const isOrbit = this.playfield === 'orbit';
     const nearHubO2 = isOrbit
       ? Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28)
-      : Boolean(this.villageHub && this.playerPos.distanceTo(this.villageHub.centerPos) <= 16);
+      : this.isInsideAnyVillageSafeZone(16);
 
     const nearO2 =
       this.inShip ||
@@ -5231,19 +5797,21 @@ export class AstroVoxEngine {
       this.miningCharge = 100;
     } else {
       // 1. Oxygen (vacuum EVA in orbit drains faster unless inside ship or on Polaris Station)
+      const sbVit = this.getActiveSkillBonuses();
       const maxO2 = this.getMaxOxygen();
       if (nearO2) {
         this.oxygen = Math.min(maxO2, this.oxygen + 15 * dt);
-      } else {
+      } else if (modDiff.o2DrainMult > 0) {
         const o2Drain = isOrbit ? 1.15 : planet.o2DrainRate;
-        this.oxygen = Math.max(0, this.oxygen - o2Drain * diffCfg.drainMult * dt);
+        this.oxygen = Math.max(0, this.oxygen - o2Drain * modDiff.o2DrainMult * sbVit.o2DrainMult * dt);
         const o2Pct = (this.oxygen / Math.max(1, maxO2)) * 100;
         if (this.oxygen <= 0) {
           this.damagePlayer(
             6.5 * dt,
             isOrbit
               ? 'Oxigênio esgotado no vácuo! Volte à nave ou à Estação Orbital Polaris.'
-              : 'Oxigênio esgotado! Volte à cápsula, Vila, Gerador de O₂ ou minere Gelo.',
+              : 'Oxigênio esgotado! Volte à cápsula, Cidade, Gerador de O₂ ou minere Gelo.',
+            false,
           );
           if (this.o2AlertCooldown <= 0) {
             this.o2AlertCooldown = 2.8;
@@ -5256,7 +5824,7 @@ export class AstroVoxEngine {
           this.showBanner(
             critical
               ? 'ALERTA CRÍTICO DE O₂! Oxigênio quase esgotado!'
-              : 'Aviso sonoro: O₂ baixo! Recarregue na Nave, Vila, Gerador ou Gelo.',
+              : 'Aviso sonoro: O₂ baixo! Recarregue na Nave, Cidade, Gerador ou Gelo.',
           );
         }
       }
@@ -5266,50 +5834,59 @@ export class AstroVoxEngine {
         this.jetpackActive ||
         ((this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
           Math.hypot(this.playerVel.x, this.playerVel.z) > 3);
-      const heatMult = !isOrbit && (this.planetId === 'vespera' || this.planetId === 'kronos') ? 1.35 : 1.0;
+      const heatMult =
+        !isOrbit && (this.planetId === 'vespera' || this.planetId === 'kronos' || this.planetId === 'solaris')
+          ? 1.35
+          : 1.0;
 
       if (nearHydro) {
         this.thirst = Math.min(100, this.thirst + 6.5 * dt);
         this.hunger = Math.min(100, this.hunger + 5.5 * dt);
       } else {
-        const thirstDrain = (movingHard ? 0.62 : 0.36) * heatMult * diffCfg.drainMult;
-        const hungerDrain = (movingHard ? 0.42 : 0.25) * diffCfg.drainMult;
-        this.thirst = Math.max(0, this.thirst - thirstDrain * dt);
-        this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
+        const thirstDrain =
+          (movingHard ? 0.62 : 0.36) * heatMult * modDiff.thirstDrainMult * sbVit.hungerThirstDrainMult;
+        const hungerDrain =
+          (movingHard ? 0.42 : 0.25) * modDiff.hungerDrainMult * sbVit.hungerThirstDrainMult;
+        if (thirstDrain > 0) this.thirst = Math.max(0, this.thirst - thirstDrain * dt);
+        if (hungerDrain > 0) this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
       }
 
-      if (this.thirst <= 0) {
-        this.damagePlayer(3.2 * dt, 'Desidratação crítica! Beba Água Purificada (Q) ou compre na Vila.');
-        if (this.thirstAlertCooldown <= 0) {
-          this.thirstAlertCooldown = 3.8;
-          this.audio.playThirstAlert(true);
+      if (modDiff.thirstDrainMult > 0) {
+        if (this.thirst <= 0) {
+          this.damagePlayer(3.2 * dt, 'Desidratação crítica! Beba Água Purificada (Q) ou compre na Cidade.', false);
+          if (this.thirstAlertCooldown <= 0) {
+            this.thirstAlertCooldown = 3.8;
+            this.audio.playThirstAlert(true);
+          }
+        } else if (!nearHydro && this.thirst <= 25 && this.thirstAlertCooldown <= 0) {
+          const critical = this.thirst <= 10;
+          this.thirstAlertCooldown = critical ? 4.5 : 8.5;
+          this.audio.playThirstAlert(critical);
+          this.showBanner(
+            critical
+              ? 'DESIDRATAÇÃO CRÍTICA! Beba Água Purificada (Q) agora!'
+              : 'Sede baixa! Pressione Q para beber Água Purificada.',
+          );
         }
-      } else if (!nearHydro && this.thirst <= 25 && this.thirstAlertCooldown <= 0) {
-        const critical = this.thirst <= 10;
-        this.thirstAlertCooldown = critical ? 4.5 : 8.5;
-        this.audio.playThirstAlert(critical);
-        this.showBanner(
-          critical
-            ? 'DESIDRATAÇÃO CRÍTICA! Beba Água Purificada (Q) agora!'
-            : 'Sede baixa! Pressione Q para beber Água Purificada.',
-        );
       }
 
-      if (this.hunger <= 0) {
-        this.damagePlayer(2.6 * dt, 'Fome crítica! Coma Ração Espacial (V) ou compre na Vila.');
-        if (this.hungerAlertCooldown <= 0) {
-          this.hungerAlertCooldown = 3.8;
-          this.audio.playHungerAlert(true);
+      if (modDiff.hungerDrainMult > 0) {
+        if (this.hunger <= 0) {
+          this.damagePlayer(2.6 * dt, 'Fome crítica! Coma Ração Espacial (V) ou compre na Cidade.', false);
+          if (this.hungerAlertCooldown <= 0) {
+            this.hungerAlertCooldown = 3.8;
+            this.audio.playHungerAlert(true);
+          }
+        } else if (!nearHydro && this.hunger <= 25 && this.hungerAlertCooldown <= 0) {
+          const critical = this.hunger <= 10;
+          this.hungerAlertCooldown = critical ? 4.5 : 8.5;
+          this.audio.playHungerAlert(critical);
+          this.showBanner(
+            critical
+              ? 'FOME CRÍTICA! Coma Ração Espacial (V) agora!'
+              : 'Fome baixa! Pressione V para comer Ração Espacial.',
+          );
         }
-      } else if (!nearHydro && this.hunger <= 25 && this.hungerAlertCooldown <= 0) {
-        const critical = this.hunger <= 10;
-        this.hungerAlertCooldown = critical ? 4.5 : 8.5;
-        this.audio.playHungerAlert(critical);
-        this.showBanner(
-          critical
-            ? 'FOME CRÍTICA! Coma Ração Espacial (V) agora!'
-            : 'Fome baixa! Pressione V para comer Ração Espacial.',
-        );
       }
 
       // Natural health recovery when well-fed, hydrated, and oxygenated
@@ -5340,7 +5917,7 @@ export class AstroVoxEngine {
       );
     }
 
-    // 4. No Man's Sky-style Wanted Level state machine & Neutral Zirax Patrols
+    // 4. No Man's Sky-style Wanted Level state machine & Zirax Patrols
     this.updateWantedSystem(dt, nearHubO2, nearLamp && !this.inShip);
 
     if (!isOrbit && !this.inShip && this.wantedSuppressedTimer <= 0 && this.wantedLevel === 0) {
@@ -5352,7 +5929,12 @@ export class AstroVoxEngine {
         const sx = this.playerPos.x + Math.cos(angle) * dist;
         const sz = this.playerPos.z + Math.sin(angle) * dist;
         const roll = Math.random();
-        const isHeavyWorld = this.planetId === 'vespera' || this.planetId === 'kronos' || this.planetId === 'nyx';
+        const isHeavyWorld =
+          this.planetId === 'vespera' ||
+          this.planetId === 'kronos' ||
+          this.planetId === 'nyx' ||
+          this.planetId === 'solaris' ||
+          this.planetId === 'thalassa';
         const arch: EnemyArchetype =
           roll < (isHeavyWorld ? 0.3 : 0.16)
             ? 'zirax_mech'
@@ -5360,6 +5942,7 @@ export class AstroVoxEngine {
               ? 'zirax_trooper'
               : 'zirax_drone';
         const unit = createDroneModel(this.nextDroneId++, arch);
+        this.applyEnemyDifficultyScaling(unit);
         const sy = this.world.getTerrainHeight(sx, sz) + (unit.grounded ? 1.0 : 4.4);
         unit.group.position.set(sx, sy, sz);
         unit.patrolCenter.set(sx, sy, sz);
@@ -5369,6 +5952,9 @@ export class AstroVoxEngine {
       }
     }
 
+    const refCombatPos = this.inShip ? this.shipPos : this.playerPos;
+    _vec3B.set(refCombatPos.x, refCombatPos.y + (this.inShip ? 0.6 : 1.35), refCombatPos.z);
+
     for (let i = this.drones.length - 1; i >= 0; i--) {
       const d = this.drones[i];
       if (!d.grounded) {
@@ -5376,12 +5962,31 @@ export class AstroVoxEngine {
       }
       d.orbitAngle += dt * (d.provoked ? (d.grounded ? 0.55 : 0.95) : 0.3);
 
-      // Despawn distant surface units as player explores immense terrain (dungeon guards managed by updateDungeons)
+      // Despawn distant surface units as player explores immense terrain (dungeon & orbital site guards stay managed by their updaters)
       const maxDespawnDist = d.provoked && this.wantedLevel > 0 ? 115 : 78;
-      if (!isOrbit && !d.dungeonId && d.group.position.distanceTo(this.playerPos) > maxDespawnDist) {
+      if (!isOrbit && !d.dungeonId && !d.orbitalSiteId && d.group.position.distanceTo(this.playerPos) > maxDespawnDist) {
         this.scene.remove(d.group);
         this.drones.splice(i, 1);
         continue;
+      }
+
+      // Compute voxel line-of-sight from enemy sensor to player eye/cockpit (blocks shots & sight through terrain/caves/walls)
+      _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
+      const hasLineOfSight = isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
+
+      // Modular Aggression mode: Aggressive auto-provokes nearby patrols with clear LOS outside safe zones; Passive stays peaceful
+      if (modDiff.enemyAggression === 'passive') {
+        d.provoked = false;
+      } else if (
+        modDiff.enemyAggression === 'aggressive' &&
+        !d.provoked &&
+        this.gameMode !== 'creative' &&
+        !nearHubO2
+      ) {
+        const aggroDist = isOrbit ? 48 : 22;
+        if (hasLineOfSight && d.group.position.distanceTo(refCombatPos) <= aggroDist) {
+          d.provoked = true;
+        }
       }
 
       if (d.hitFlash > 0) {
@@ -5399,7 +6004,7 @@ export class AstroVoxEngine {
       const prevX = d.group.position.x;
       const prevZ = d.group.position.z;
 
-      // NEUTRAL BEHAVIOR: Patrol peacefully and NEVER attack unless provoked by player!
+      // NEUTRAL / PASSIVE BEHAVIOR: Patrol peacefully
       if (!d.provoked || this.gameMode === 'creative') {
         const patrolRadius = d.dungeonId
           ? 3.2
@@ -5441,7 +6046,7 @@ export class AstroVoxEngine {
       }
 
       // PROVOKED BEHAVIOR (Surface/Orbital patrols vs Underground Dungeon Guardians)
-      const targetPos = this.inShip ? this.shipPos : this.playerPos;
+      const targetPos = refCombatPos;
       if (!d.dungeonId && (nearHubO2 || (nearLamp && !this.inShip))) {
         if (!d.grounded && !isOrbit) {
           d.group.position.y += 3.5 * dt;
@@ -5462,6 +6067,7 @@ export class AstroVoxEngine {
         desiredX = THREE.MathUtils.clamp(desiredX, d.patrolCenter.x - 5.2, d.patrolCenter.x + 5.2);
         desiredZ = THREE.MathUtils.clamp(desiredZ, d.patrolCenter.z - 4.4, d.patrolCenter.z + 4.4);
       }
+      const surfaceAtDesired = !isOrbit && !d.dungeonId ? this.world.getTerrainHeight(desiredX, desiredZ) : 0;
       const desiredY = d.dungeonId
         ? d.grounded
           ? (d.dungeonFloorY ?? d.patrolCenter.y)
@@ -5469,13 +6075,24 @@ export class AstroVoxEngine {
         : d.archetype === 'zirax_space_drone'
           ? targetPos.y + 4.5 + Math.sin(performance.now() * 0.003 + d.id) * 2.5
           : d.grounded
-            ? this.world.getTerrainHeight(desiredX, desiredZ) + 1.0
-            : targetPos.y + 3.0 + Math.sin(performance.now() * 0.004 + d.id) * 0.6;
+            ? surfaceAtDesired + 1.0
+            : Math.max(surfaceAtDesired + 3.0, targetPos.y + 3.0) +
+              Math.sin(performance.now() * 0.004 + d.id) * 0.6;
 
       const chaseRate = d.archetype === 'zirax_mech' ? 1.3 : d.grounded ? 2.0 : 2.3;
       d.group.position.x = THREE.MathUtils.damp(d.group.position.x, desiredX, chaseRate, dt);
       d.group.position.y = THREE.MathUtils.damp(d.group.position.y, desiredY, d.grounded ? 8 : 2.2, dt);
       d.group.position.z = THREE.MathUtils.damp(d.group.position.z, desiredZ, chaseRate, dt);
+
+      // Strictly prevent surface units from clipping underneath terrain into caves/tunnels
+      if (!isOrbit && !d.dungeonId && d.archetype !== 'zirax_space_drone') {
+        const minSurfaceY =
+          this.world.getTerrainHeight(d.group.position.x, d.group.position.z) + (d.grounded ? 0.95 : 2.4);
+        if (d.group.position.y < minSurfaceY) {
+          d.group.position.y = minSurfaceY;
+        }
+      }
+
       d.group.lookAt(targetPos.x, d.grounded ? d.group.position.y : targetPos.y + 1.2, targetPos.z);
 
       if (d.grounded && d.leftLeg && d.rightLeg) {
@@ -5486,6 +6103,10 @@ export class AstroVoxEngine {
         d.rightLeg.rotation.x = -swing;
       }
 
+      // Recompute LOS after enemy movement before allowing attack windup or hit
+      _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
+      const canSeeTarget = isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
+
       const distToTarget = d.group.position.distanceTo(targetPos);
       const sameElevation = !d.dungeonId || Math.abs(targetPos.y - d.group.position.y) < 5.5;
       const fireRange = d.dungeonId
@@ -5495,7 +6116,7 @@ export class AstroVoxEngine {
           : d.archetype === 'zirax_mech'
             ? 22
             : 15;
-      if (sameElevation && distToTarget < fireRange) {
+      if (canSeeTarget && sameElevation && distToTarget < fireRange) {
         d.cooldown -= dt;
         if (d.cooldown <= 0.8 && d.cooldown > 0) {
           d.windup = 1 - d.cooldown / 0.8;
@@ -5506,10 +6127,18 @@ export class AstroVoxEngine {
           d.windup = 0;
           d.eye.scale.setScalar(1);
           d.eyeMat.emissiveIntensity = 1.8;
-          if (distToTarget < fireRange - 1.5) {
+          if (canSeeTarget && distToTarget < fireRange - 1.5) {
             const dmg = this.inShip ? Math.round(d.damage * 0.5) : d.damage;
-            this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`);
+            this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`, true);
           }
+        }
+      } else {
+        // Target blocked by terrain, cave roof, or base wall: cancel charge & never pre-fire through cover
+        d.windup = 0;
+        d.eye.scale.setScalar(1);
+        d.eyeMat.emissiveIntensity = 1.6;
+        if (d.cooldown < 0.95) {
+          d.cooldown = 0.95;
         }
       }
     }
@@ -5627,7 +6256,12 @@ export class AstroVoxEngine {
     const isNight = Math.sin((timeOfDay - 0.25) * Math.PI * 2) < -0.05;
     const hitDef = this.currentTarget ? BLOCK_DEFS[this.currentTarget.blockId] : null;
     const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
-    const effectiveHardness = hitDef && hitDef.hardness > 0 ? hitDef.hardness / tierCfg.speedMult : 0;
+    const levelMineMult =
+      getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
+    const effectiveHardness =
+      hitDef && hitDef.hardness > 0
+        ? hitDef.hardness / (tierCfg.speedMult * levelMineMult * this.modularDifficulty.miningSpeedMult)
+        : 0;
 
     const pois: PoiStatusInfo[] = getPlanetPoisAround(this.planetId, this.playerPos.x, this.playerPos.z).map((p) => ({
       id: p.id,
@@ -5695,11 +6329,31 @@ export class AstroVoxEngine {
         distance: Math.round(Math.hypot(t.x - this.playerPos.x, t.z - this.playerPos.z)),
       }));
 
-    const vCfg = PLANET_VILLAGES[this.planetId];
+    const villages: VillageStatusInfo[] = getPlanetVillagesAround(
+      this.planetId,
+      this.playerPos.x,
+      this.playerPos.z,
+      2,
+    )
+      .map((v) => ({
+        id: v.id,
+        name: v.name,
+        subtitle: v.subtitle,
+        x: v.x,
+        z: v.z,
+        distance: Math.round(Math.hypot(v.x - this.playerPos.x, v.z - this.playerPos.z)),
+        isStarter: v.isStarter,
+      }))
+      .sort((a, b) => a.distance - b.distance);
+
+    const nearestVillage = villages[0] || {
+      x: PLANET_VILLAGES[this.planetId].x,
+      z: PLANET_VILLAGES[this.planetId].z,
+    };
     const isOrbit = this.playfield === 'orbit';
     const nearHubO2 = isOrbit
       ? Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28)
-      : Boolean(this.villageHub && this.playerPos.distanceTo(this.villageHub.centerPos) <= 16);
+      : this.isInsideAnyVillageSafeZone(16);
 
     const targetInteractable: 'crafting_bench' | 'storage_crate' | null =
       !isOrbit && !this.inShip && this.currentTarget?.blockId === BlockId.CRAFTING_BENCH
@@ -5730,9 +6384,30 @@ export class AstroVoxEngine {
     );
     const canReenterPlanet = isOrbit;
 
+    const refOrbitPos = this.inShip ? this.shipPos : this.playerPos;
+    const orbitalSites: OrbitalSiteStatusInfo[] = getPlanetOrbitalSites(this.planetId)
+      .map((s) => ({
+        id: s.id,
+        kind: s.kind,
+        name: s.name,
+        subtitle: s.subtitle,
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        accentColor: s.accentColor,
+        explored: this.exploredOrbitalSiteIds.has(s.id),
+        distance: Math.round(Math.hypot(s.x - refOrbitPos.x, s.y - refOrbitPos.y, s.z - refOrbitPos.z)),
+        guarded: s.guardians.length > 0,
+        guardiansAlive: this.exploredOrbitalSiteIds.has(s.id)
+          ? 0
+          : this.spawnedOrbitalSiteGuards.has(s.id)
+            ? this.drones.filter((d) => d.orbitalSiteId === s.id).length
+            : s.guardians.length,
+      }))
+      .sort((a, b) => a.distance - b.distance);
+
     const orbitalWaypoints: HudSnapshot['orbitalWaypoints'] = [];
     if (isOrbit) {
-      const refPos = this.inShip ? this.shipPos : this.playerPos;
       orbitalWaypoints.push({
         label: ORBITAL_STATION_POS.name,
         x: ORBITAL_STATION_POS.x,
@@ -5740,10 +6415,26 @@ export class AstroVoxEngine {
         z: ORBITAL_STATION_POS.z,
         color: '#22d3ee',
         distance: Math.round(
-          Math.hypot(ORBITAL_STATION_POS.x - refPos.x, ORBITAL_STATION_POS.y - refPos.y, ORBITAL_STATION_POS.z - refPos.z),
+          Math.hypot(
+            ORBITAL_STATION_POS.x - refOrbitPos.x,
+            ORBITAL_STATION_POS.y - refOrbitPos.y,
+            ORBITAL_STATION_POS.z - refOrbitPos.z,
+          ),
         ),
         kind: 'station',
       });
+      for (const site of orbitalSites) {
+        orbitalWaypoints.push({
+          label: site.name.split('·')[0].trim(),
+          x: site.x,
+          y: site.y,
+          z: site.z,
+          color: site.explored ? '#64748b' : site.accentColor,
+          distance: site.distance,
+          kind: 'orbital_site',
+          explored: site.explored,
+        });
+      }
       if (this.orbitalSpace) {
         for (const ast of this.orbitalSpace.asteroids) {
           if (ast.depleted) continue;
@@ -5753,7 +6444,7 @@ export class AstroVoxEngine {
             y: Math.round(ast.pos.y),
             z: Math.round(ast.pos.z),
             color: ast.accentColor,
-            distance: Math.round(ast.pos.distanceTo(refPos)),
+            distance: Math.round(ast.pos.distanceTo(refOrbitPos)),
             kind: 'asteroid',
           });
         }
@@ -5764,7 +6455,7 @@ export class AstroVoxEngine {
         y: -40,
         z: 0,
         color: '#34d399',
-        distance: Math.max(0, Math.round(refPos.y + 40)),
+        distance: Math.max(0, Math.round(refOrbitPos.y + 40)),
         kind: 'planet',
       });
     }
@@ -5793,17 +6484,24 @@ export class AstroVoxEngine {
       }
     }
 
-    const dungeons: DungeonStatusInfo[] = getPlanetDungeons(this.planetId).map((d) => ({
-      id: d.id,
-      name: d.name,
-      subtitle: d.subtitle,
-      tier: d.tier,
-      x: d.x,
-      z: d.z + 14,
-      accentColor: d.accentColor,
-      cleared: this.clearedDungeonIds.has(d.id),
-      distance: Math.round(Math.hypot(d.x - this.playerPos.x, d.z + 14 - this.playerPos.z)),
-    }));
+    const dungeons: DungeonStatusInfo[] = getPlanetDungeonsAround(
+      this.planetId,
+      this.playerPos.x,
+      this.playerPos.z,
+      2,
+    )
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        subtitle: d.subtitle,
+        tier: d.tier,
+        x: d.x,
+        z: d.z + 14,
+        accentColor: d.accentColor,
+        cleared: this.clearedDungeonIds.has(d.id),
+        distance: Math.round(Math.hypot(d.x - this.playerPos.x, d.z + 14 - this.playerPos.z)),
+      }))
+      .sort((a, b) => a.distance - b.distance);
 
     let activeDungeon: ActiveDungeonHud | null = null;
     if (this.activeDungeonId) {
@@ -5837,20 +6535,46 @@ export class AstroVoxEngine {
     const o2Pct = (this.oxygen / Math.max(1, maxO2Val)) * 100;
     const isCreative = this.gameMode === 'creative';
     const vitalAlerts: HudSnapshot['vitalAlerts'] = {
-      oxygen: isCreative || nearBaseO2Flag ? 'ok' : o2Pct <= 12 ? 'critical' : o2Pct <= 25 ? 'low' : 'ok',
-      thirst: isCreative || nearHydroFlag ? 'ok' : this.thirst <= 10 ? 'critical' : this.thirst <= 25 ? 'low' : 'ok',
-      hunger: isCreative || nearHydroFlag ? 'ok' : this.hunger <= 10 ? 'critical' : this.hunger <= 25 ? 'low' : 'ok',
+      oxygen:
+        isCreative || nearBaseO2Flag || this.modularDifficulty.o2DrainMult <= 0
+          ? 'ok'
+          : o2Pct <= 12
+            ? 'critical'
+            : o2Pct <= 25
+              ? 'low'
+              : 'ok',
+      thirst:
+        isCreative || nearHydroFlag || this.modularDifficulty.thirstDrainMult <= 0
+          ? 'ok'
+          : this.thirst <= 10
+            ? 'critical'
+            : this.thirst <= 25
+              ? 'low'
+              : 'ok',
+      hunger:
+        isCreative || nearHydroFlag || this.modularDifficulty.hungerDrainMult <= 0
+          ? 'ok'
+          : this.hunger <= 10
+            ? 'critical'
+            : this.hunger <= 25
+              ? 'low'
+              : 'ok',
     };
 
     this.callbacks.onHudUpdate({
       gameMode: this.gameMode,
       difficulty: this.difficulty,
+      modularDifficulty: { ...this.modularDifficulty },
       dayCycleMinutes: this.dayCycleMinutes,
       creativeFly: this.creativeFly,
       customBlueprints: this.customBlueprints,
       playerLevel: this.playerLevel,
       playerXp: this.playerXp,
       xpToNextLevel: xpRequiredForLevel(this.playerLevel),
+      skillPointsAvailable: getAvailableSkillPoints(this.playerLevel, Array.from(this.unlockedSkills)),
+      unlockedSkills: Array.from(this.unlockedSkills),
+      unlockedTechs: Array.from(this.unlockedTechs),
+      lastDeathLevelLoss: this.lastDeathLevelLoss,
       angelitas: this.angelitas,
       credits: this.credits,
       maxHealth: this.getMaxHealth(),
@@ -5879,7 +6603,7 @@ export class AstroVoxEngine {
       wantedState: this.wantedState,
       wantedTimer: Math.ceil(this.wantedTimer),
       wantedMaxTimer: this.wantedMaxTimer,
-      wantedHostilesRemaining: this.drones.filter((d) => d.provoked && !d.dungeonId).length,
+      wantedHostilesRemaining: this.drones.filter((d) => d.provoked && !d.dungeonId && !d.orbitalSiteId).length,
       orbitalFuelCells: this.orbitalFuelCells,
       jumpFuelCells: this.jumpFuelCells,
       hasBuiltShip: Boolean(this.activeShip),
@@ -5891,8 +6615,11 @@ export class AstroVoxEngine {
       introCaption: this.introCaption,
       nearLootPoi: this.nearLootPoi,
       nearDungeonVault: this.nearDungeonVault,
+      nearOrbitalSite: this.nearOrbitalSite,
       activeDungeon,
       dungeons,
+      villages,
+      orbitalSites,
       nearTomb: this.nearTomb,
       tombs: tombsHud,
       nearVendor: this.nearVendor,
@@ -5901,7 +6628,7 @@ export class AstroVoxEngine {
       targetInteractable,
       openStorage,
       storageCountOnPlanet,
-      villageCoords: [vCfg.x, vCfg.z],
+      villageCoords: [nearestVillage.x, nearestVillage.z],
       orbitalStationCoords: [ORBITAL_STATION_POS.x, ORBITAL_STATION_POS.y, ORBITAL_STATION_POS.z],
       pois,
       markers: this.markers.filter((m) => m.planetId === this.planetId),
@@ -5916,6 +6643,16 @@ export class AstroVoxEngine {
         !isNight &&
         this.world.isNearBlockSet(this.world.solarPanels, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10.5),
       planetId: this.planetId,
+      currentBiomeName: isOrbit
+        ? 'Espaço Orbital'
+        : this.world.getBiomeAt(this.playerPos.x, this.playerPos.z).name,
+      currentBiomeColor: isOrbit
+        ? '#38bdf8'
+        : this.world.getBiomeAt(this.playerPos.x, this.playerPos.z).accentColor,
+      isUnderground:
+        !isOrbit &&
+        !this.inShip &&
+        this.world.isPointUnderground(this.playerPos.x, this.playerPos.y, this.playerPos.z),
       timeOfDay,
       isNight: isOrbit ? false : isNight,
       altitude: isOrbit ? Math.round(120 + this.playerPos.y) : Math.max(0, Math.round(this.playerPos.y - 11)),
@@ -6037,6 +6774,7 @@ export class AstroVoxEngine {
 
       if (this.playfield === 'planet') {
         this.syncRegionalPois();
+        this.syncDynamicWorldStructures();
         this.world.updateAround(
           this.playerPos.x,
           this.playerPos.z,
@@ -6106,11 +6844,11 @@ export class AstroVoxEngine {
       this.modularShipMesh.dispose();
       this.modularShipMesh = null;
     }
-    if (this.villageHub) {
-      this.scene.remove(this.villageHub.group);
-      this.villageHub.dispose();
-      this.villageHub = null;
+    for (const hub of this.villageHubs.values()) {
+      this.scene.remove(hub.group);
+      hub.dispose();
     }
+    this.villageHubs.clear();
     if (this.orbitalStation) {
       this.scene.remove(this.orbitalStation.group);
       this.orbitalStation.dispose();
@@ -6121,6 +6859,11 @@ export class AstroVoxEngine {
       this.orbitalSpace.dispose();
       this.orbitalSpace = null;
     }
+    for (const site of this.orbitalSiteVisuals) {
+      this.scene.remove(site.group);
+      site.dispose();
+    }
+    this.orbitalSiteVisuals = [];
     for (const ent of this.tombEntities.values()) {
       this.scene.remove(ent.group);
       ent.dispose();

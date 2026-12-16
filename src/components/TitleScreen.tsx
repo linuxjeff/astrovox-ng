@@ -6,7 +6,6 @@ import {
   Cpu,
   Compass,
   Sparkles,
-  Shield,
   Clock,
   RotateCcw,
   X,
@@ -17,13 +16,17 @@ import { getAutoSaveSummary } from '../game/engine';
 import {
   DAY_CYCLE_PRESETS,
   DEFAULT_DAY_CYCLE_MINUTES,
-  DIFFICULTY_SETTINGS,
+  DEFAULT_MODULAR_DIFFICULTY,
+  detectDifficultyPreset,
   DifficultyLevel,
   GameMode,
+  ModularDifficultyConfig,
+  normalizeModularDifficulty,
   PLANETS,
   QUALITY_SETTINGS,
   QualityPreset,
 } from '../game/types';
+import { ModularDifficultyEditor } from './ModularDifficultyEditor';
 
 interface TitleScreenProps {
   defaultName: string;
@@ -36,6 +39,7 @@ interface TitleScreenProps {
     online: boolean;
     gameMode: GameMode;
     difficulty: DifficultyLevel;
+    modularDifficulty?: ModularDifficultyConfig;
     dayCycleMinutes: number;
   }) => void;
   onContinue: (opts: { online: boolean; roomCode: string }) => void;
@@ -44,16 +48,27 @@ interface TitleScreenProps {
 type MenuPanel = 'none' | 'new' | 'settings' | 'crew' | 'controls';
 type MenuItemId = 'new' | 'load' | 'settings' | 'crew' | 'controls';
 
-function loadSavedStartSettings(): { difficulty: DifficultyLevel; dayCycleMinutes: number } {
+function loadSavedStartSettings(): {
+  modularDifficulty: ModularDifficultyConfig;
+  dayCycleMinutes: number;
+} {
   try {
     const raw = localStorage.getItem('astrovox_settings_v1');
     if (raw) {
       const parsed = JSON.parse(raw);
+      const fallbackDiff: DifficultyLevel =
+        parsed.difficulty === 'light' ||
+        parsed.difficulty === 'balanced' ||
+        parsed.difficulty === 'hard' ||
+        parsed.difficulty === 'custom'
+          ? parsed.difficulty
+          : 'balanced';
+      const modularDifficulty = normalizeModularDifficulty(
+        parsed.modularDifficulty,
+        fallbackDiff,
+      );
       return {
-        difficulty:
-          parsed.difficulty === 'light' || parsed.difficulty === 'balanced' || parsed.difficulty === 'hard'
-            ? parsed.difficulty
-            : 'balanced',
+        modularDifficulty,
         dayCycleMinutes:
           typeof parsed.dayCycleMinutes === 'number' &&
           parsed.dayCycleMinutes >= 2 &&
@@ -65,12 +80,22 @@ function loadSavedStartSettings(): { difficulty: DifficultyLevel; dayCycleMinute
   } catch {
     // ignore storage errors
   }
-  return { difficulty: 'balanced', dayCycleMinutes: DEFAULT_DAY_CYCLE_MINUTES };
+  return {
+    modularDifficulty: { ...DEFAULT_MODULAR_DIFFICULTY },
+    dayCycleMinutes: DEFAULT_DAY_CYCLE_MINUTES,
+  };
 }
 
-function persistStartSettings(difficulty: DifficultyLevel, dayCycleMinutes: number) {
+function persistStartSettings(
+  modularDifficulty: ModularDifficultyConfig,
+  dayCycleMinutes: number,
+) {
   try {
-    localStorage.setItem('astrovox_settings_v1', JSON.stringify({ difficulty, dayCycleMinutes }));
+    const difficulty = detectDifficultyPreset(modularDifficulty);
+    localStorage.setItem(
+      'astrovox_settings_v1',
+      JSON.stringify({ difficulty, modularDifficulty, dayCycleMinutes }),
+    );
   } catch {
     // ignore storage errors
   }
@@ -139,7 +164,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [roomCode, setRoomCode] = useState(defaultRoom);
   const [online, setOnline] = useState(true);
   const [gameMode, setGameMode] = useState<GameMode>('survival');
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>(initialSettings.difficulty);
+  const [modularDifficulty, setModularDifficulty] = useState<ModularDifficultyConfig>(
+    initialSettings.modularDifficulty,
+  );
   const [dayCycleMinutes, setDayCycleMinutes] = useState<number>(initialSettings.dayCycleMinutes);
 
   const [selectedMenu, setSelectedMenu] = useState<MenuItemId>(savedExpedition ? 'load' : 'new');
@@ -158,13 +185,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   ];
 
   const handleLaunch = () => {
-    persistStartSettings(difficulty, dayCycleMinutes);
+    const difficulty = detectDifficultyPreset(modularDifficulty);
+    persistStartSettings(modularDifficulty, dayCycleMinutes);
     onStart({
       playerName: playerName.trim() || 'Explorador',
       roomCode: roomCode.trim().toUpperCase() || 'ALPHA-01',
       online,
       gameMode,
       difficulty,
+      modularDifficulty,
       dayCycleMinutes,
     });
   };
@@ -246,14 +275,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const handleDifficultyChange = (next: DifficultyLevel) => {
-    setDifficulty(next);
+  const handleModularDifficultyChange = (next: ModularDifficultyConfig) => {
+    setModularDifficulty(next);
     persistStartSettings(next, dayCycleMinutes);
   };
 
   const handleDayCycleChange = (next: number) => {
     setDayCycleMinutes(next);
-    persistStartSettings(difficulty, next);
+    persistStartSettings(modularDifficulty, next);
   };
 
   return (
@@ -555,7 +584,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* INTERACTIVE SIDE PANEL (Opens cleanly beside left menu when user selects an option) */}
       {activePanel !== 'none' && (
         <div className="absolute inset-y-0 left-6 right-6 sm:left-[296px] lg:left-[332px] sm:right-10 z-30 flex items-center justify-center sm:justify-start pointer-events-none">
-          <div className="pointer-events-auto w-full max-w-md max-h-[82vh] overflow-y-auto bg-[#070b15]/95 border border-slate-600/60 shadow-2xl p-5 space-y-4">
+          <div
+            className={`pointer-events-auto w-full ${
+              activePanel === 'new' || activePanel === 'settings' ? 'max-w-lg' : 'max-w-md'
+            } max-h-[86vh] overflow-y-auto bg-[#070b15]/95 border border-slate-600/60 shadow-2xl p-5 space-y-4`}
+          >
             <div className="flex items-center justify-between border-b border-slate-700/70 pb-3">
               <h3 className="font-display font-bold text-sm tracking-[0.16em] text-white uppercase">
                 {activePanel === 'new' && 'Nova Expedição'}
@@ -622,36 +655,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
 
                 {gameMode === 'survival' && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-                        <Shield className="w-3.5 h-3.5 text-sky-400" />
-                        Dificuldade
-                      </span>
-                      <span className="text-[10px] font-mono-num text-amber-300">
-                        Túmulo: {DIFFICULTY_SETTINGS[difficulty].tombLabel}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['light', 'balanced', 'hard'] as DifficultyLevel[]).map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => handleDifficultyChange(d)}
-                          className={`py-1.5 px-2 text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                            difficulty === d
-                              ? 'bg-[#f1f5f9] text-[#050811] border-white'
-                              : 'bg-[#0d1424] text-slate-300 border-slate-700 hover:text-white'
-                          }`}
-                        >
-                          {DIFFICULTY_SETTINGS[d].label}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      {DIFFICULTY_SETTINGS[difficulty].description}
-                    </p>
-                  </div>
+                  <ModularDifficultyEditor
+                    value={modularDifficulty}
+                    onChange={handleModularDifficultyChange}
+                    variant="title"
+                    compact
+                  />
                 )}
 
                 <div>
@@ -749,36 +758,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                      <Shield className="w-3.5 h-3.5 text-sky-400" />
-                      Dificuldade Padrão
-                    </span>
-                    <span className="text-[10px] font-mono-num text-amber-300">
-                      Túmulo: {DIFFICULTY_SETTINGS[difficulty].tombLabel}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['light', 'balanced', 'hard'] as DifficultyLevel[]).map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => handleDifficultyChange(d)}
-                        className={`py-2 px-2 text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                          difficulty === d
-                            ? 'bg-[#f1f5f9] text-[#050811] border-white'
-                            : 'bg-[#0d1424] text-slate-300 border-slate-700 hover:text-white'
-                        }`}
-                      >
-                        {DIFFICULTY_SETTINGS[d].label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-slate-400">
-                    {DIFFICULTY_SETTINGS[difficulty].description}
-                  </p>
-                </div>
+                <ModularDifficultyEditor
+                  value={modularDifficulty}
+                  onChange={handleModularDifficultyChange}
+                  variant="title"
+                />
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">

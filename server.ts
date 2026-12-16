@@ -69,7 +69,10 @@ function sanitizePlanetId(raw: unknown): string {
     id === 'vespera' ||
     id === 'aether' ||
     id === 'kronos' ||
-    id === 'nyx'
+    id === 'nyx' ||
+    id === 'verdantia' ||
+    id === 'solaris' ||
+    id === 'thalassa'
   ) {
     return id;
   }

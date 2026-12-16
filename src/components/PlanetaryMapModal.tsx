@@ -20,13 +20,16 @@ import {
   Swords,
 } from 'lucide-react';
 import {
+  BIOMES,
   DungeonStatusInfo,
   GameMode,
+  getPlanetDungeonsAround,
+  getPlanetVillagesAround,
   HudSnapshot,
   MapMarker,
   MarkerIconType,
   ORBITAL_STATION_POS,
-  PLANET_VILLAGES,
+  OrbitalSiteStatusInfo,
   PLANETS,
   PlanetId,
   PlayfieldType,
@@ -37,12 +40,14 @@ import {
   STAR_SYSTEM_ORDER,
   STAR_SYSTEMS,
   TechTombHud,
+  VillageStatusInfo,
 } from '../game/types';
 
 interface PlanetaryMapModalProps {
   gameMode: GameMode;
   playfield: PlayfieldType;
   orbitalWaypoints: HudSnapshot['orbitalWaypoints'];
+  orbitalSites: OrbitalSiteStatusInfo[];
   currentPlanet: PlanetId;
   playerCoords: [number, number, number];
   playerYaw: number;
@@ -51,6 +56,7 @@ interface PlanetaryMapModalProps {
   shipCoords: [number, number] | null;
   tombs: TechTombHud[];
   villageCoords: [number, number];
+  villages: VillageStatusInfo[];
   orbitalStationCoords: [number, number, number];
   pois: PoiStatusInfo[];
   dungeons: DungeonStatusInfo[];
@@ -58,6 +64,7 @@ interface PlanetaryMapModalProps {
   trackedMarkerId: string | null;
   remotePlayers: RemotePlayerInfo[];
   sampleTerrainHeight: (wx: number, wz: number) => number;
+  sampleBiomeTint?: (wx: number, wz: number) => [number, number, number];
   onAddMarker: (label: string, x: number, z: number, color: string, icon: MarkerIconType) => void;
   onRemoveMarker: (id: string) => void;
   onTrackMarker: (id: string | null) => void;
@@ -103,6 +110,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   gameMode,
   playfield,
   orbitalWaypoints,
+  orbitalSites,
   currentPlanet,
   playerCoords,
   playerYaw,
@@ -111,6 +119,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   shipCoords,
   tombs,
   villageCoords,
+  villages,
   orbitalStationCoords,
   pois,
   dungeons,
@@ -118,6 +127,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   trackedMarkerId,
   remotePlayers,
   sampleTerrainHeight,
+  sampleBiomeTint,
   onAddMarker,
   onRemoveMarker,
   onTrackMarker,
@@ -145,6 +155,62 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   const zoomCfg = ZOOM_SCALES[zoomIdx];
   const halfExtent = zoomCfg.half;
 
+  // Dynamically compute procedural cities & dungeons across whatever infinite sector the map is viewing
+  const mapVillages = useMemo<VillageStatusInfo[]>(() => {
+    const sectorRadius = zoomIdx === 2 ? 4 : zoomIdx === 1 ? 3 : 2;
+    const defs = getPlanetVillagesAround(currentPlanet, mapCenter[0], mapCenter[1], sectorRadius);
+    const merged = new Map<string, VillageStatusInfo>();
+    for (const v of villages) merged.set(v.id, v);
+    for (const def of defs) {
+      merged.set(def.id, {
+        id: def.id,
+        name: def.name,
+        subtitle: def.subtitle,
+        x: def.x,
+        z: def.z,
+        distance: Math.round(Math.hypot(def.x - playerCoords[0], def.z - playerCoords[2])),
+        isStarter: def.isStarter,
+      });
+    }
+    return Array.from(merged.values()).sort((a, b) => a.distance - b.distance);
+  }, [currentPlanet, mapCenter, zoomIdx, villages, playerCoords]);
+
+  const mapDungeons = useMemo<DungeonStatusInfo[]>(() => {
+    const sectorRadius = zoomIdx === 2 ? 5 : zoomIdx === 1 ? 3 : 2;
+    const clearedSet = new Set<string>();
+    for (const d of dungeons) {
+      if (d.cleared) clearedSet.add(d.id);
+    }
+    try {
+      const raw = localStorage.getItem('astrovox_cleared_dungeons_v1');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          for (const id of arr) if (typeof id === 'string') clearedSet.add(id);
+        }
+      }
+    } catch {
+      // ignore storage read error
+    }
+    const defs = getPlanetDungeonsAround(currentPlanet, mapCenter[0], mapCenter[1], sectorRadius);
+    const merged = new Map<string, DungeonStatusInfo>();
+    for (const d of dungeons) merged.set(d.id, d);
+    for (const def of defs) {
+      merged.set(def.id, {
+        id: def.id,
+        name: def.name,
+        subtitle: def.subtitle,
+        tier: def.tier,
+        x: def.x,
+        z: def.z,
+        accentColor: def.accentColor,
+        cleared: clearedSet.has(def.id),
+        distance: Math.round(Math.hypot(def.x - playerCoords[0], def.z - playerCoords[2])),
+      });
+    }
+    return Array.from(merged.values()).sort((a, b) => a.distance - b.distance);
+  }, [currentPlanet, mapCenter, zoomIdx, dungeons, playerCoords]);
+
   const worldToCanvas = (wx: number, wz: number): [number, number] => {
     const cx = ((wx - mapCenter[0] + halfExtent) / (halfExtent * 2)) * MAP_SIZE;
     const cy = ((wz - mapCenter[1] + halfExtent) / (halfExtent * 2)) * MAP_SIZE;
@@ -166,7 +232,6 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     if (!ctx) return off;
 
     const step = 4;
-    const tint = planet.surfaceTint;
     const cX = mapCenter[0];
     const cZ = mapCenter[1];
 
@@ -175,6 +240,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
         const wx = Math.round(((px + step * 0.5) / MAP_SIZE) * (halfExtent * 2) - halfExtent + cX);
         const wz = Math.round(((py + step * 0.5) / MAP_SIZE) * (halfExtent * 2) - halfExtent + cZ);
         const h = sampleTerrainHeight(wx, wz);
+        const tint = sampleBiomeTint ? sampleBiomeTint(wx, wz) : planet.surfaceTint;
         const elev = Math.max(0, Math.min(1, (h - 3) / 36));
         const contourBoost = h % 4 === 0 ? 1.11 : 1.0;
         const r = Math.min(255, Math.round((20 + elev * 102 * tint[0]) * contourBoost));
@@ -265,7 +331,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.fill();
       ctx.globalAlpha = 1;
 
-      // Orbital waypoints (Polaris Station + Space Asteroids)
+      // Orbital waypoints (Polaris Station, Explorable Orbital Sites & Space Asteroids)
       for (const wp of orbitalWaypoints) {
         if (wp.kind === 'planet') continue;
         const wx = cx0 + wp.x * orbScale;
@@ -284,16 +350,31 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
           ctx.fillStyle = '#67e8f9';
           ctx.textAlign = 'center';
           ctx.fillText('Estação Polaris', wx, wy - 13);
+        } else if (wp.kind === 'orbital_site') {
+          ctx.save();
+          ctx.translate(wx, wy);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = wp.explored ? '#334155' : wp.color;
+          ctx.strokeStyle = wp.explored ? '#94a3b8' : '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.fillRect(-5.5, -5.5, 11, 11);
+          ctx.strokeRect(-5.5, -5.5, 11, 11);
+          ctx.restore();
+          ctx.font = 'bold 9.5px "Plus Jakarta Sans", sans-serif';
+          ctx.fillStyle = wp.explored ? '#94a3b8' : '#fef08a';
+          ctx.textAlign = 'center';
+          const shortLabel = wp.label.split(' ').slice(0, 2).join(' ');
+          ctx.fillText(shortLabel, wx, wy - 11);
         } else {
           ctx.fillStyle = wp.color;
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
-          ctx.arc(wx, wy, 5, 0, Math.PI * 2);
+          ctx.arc(wx, wy, 4.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
           ctx.font = '9px "Plus Jakarta Sans", sans-serif';
-          ctx.fillStyle = '#e2e8f0';
+          ctx.fillStyle = '#cbd5e1';
           ctx.textAlign = 'center';
           ctx.fillText(wp.label.replace('Asteroide de ', ''), wx, wy + 13);
         }
@@ -370,23 +451,26 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       );
     }
 
-    // Planetary Village (Commercial Hub + Level Bench)
-    {
-      const [vx, vy] = worldToCanvas(villageCoords[0], villageCoords[1]);
+    // Procedural Planetary Cities & Outposts (Unlimited across sectors)
+    for (const v of mapVillages) {
+      const [vx, vy] = worldToCanvas(v.x, v.z);
+      if (vx < -20 || vx > MAP_SIZE + 20 || vy < -20 || vy > MAP_SIZE + 20) continue;
       ctx.fillStyle = '#10b981';
       ctx.strokeStyle = '#ecfdf5';
       ctx.lineWidth = 1.6;
       ctx.fillRect(vx - 6, vy - 6, 12, 12);
       ctx.strokeRect(vx - 6, vy - 6, 12, 12);
-      ctx.font = 'bold 10px "Plus Jakarta Sans", sans-serif';
+      ctx.font = 'bold 9.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = '#6ee7b7';
       ctx.textAlign = 'center';
-      ctx.fillText('Vila', vx, vy - 10);
+      const shortCity = v.name.split(' ').slice(0, 2).join(' ');
+      ctx.fillText(shortCity, vx, vy - 10);
     }
 
     // Exploration POIs (diamond beacons)
     for (const poi of pois) {
       const [ox, oy] = worldToCanvas(poi.x, poi.z);
+      if (ox < -20 || ox > MAP_SIZE + 20 || oy < -20 || oy > MAP_SIZE + 20) continue;
       ctx.save();
       ctx.translate(ox, oy);
       ctx.rotate(Math.PI / 4);
@@ -404,9 +488,10 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.fillText(shortName, ox, oy + 16);
     }
 
-    // Underground Dungeons (hexagonal fortress markers)
-    for (const d of dungeons) {
+    // Procedural Underground Dungeons (Unlimited across sectors)
+    for (const d of mapDungeons) {
       const [dx, dy] = worldToCanvas(d.x, d.z);
+      if (dx < -20 || dx > MAP_SIZE + 20 || dy < -20 || dy > MAP_SIZE + 20) continue;
       ctx.save();
       ctx.translate(dx, dy);
       ctx.beginPath();
@@ -430,7 +515,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.fill();
       ctx.restore();
 
-      ctx.font = 'bold 10px "Plus Jakarta Sans", sans-serif';
+      ctx.font = 'bold 9.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = d.cleared ? '#94a3b8' : '#e9d5ff';
       ctx.textAlign = 'center';
       ctx.fillText(`Masmorra Nv.${d.tier}`, dx, dy - 11);
@@ -557,9 +642,10 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     shipCoords,
     tombs,
     villageCoords,
+    mapVillages,
     orbitalStationCoords,
     pois,
-    dungeons,
+    mapDungeons,
     markers,
     trackedMarkerId,
     remotePlayers,
@@ -855,9 +941,9 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                           Espaço Orbital de {planet.name}
                         </div>
                         <p className="text-xs text-slate-300 mt-0.5">
-                          Você está fora da atmosfera em gravidade zero. Atraque na{' '}
-                          <strong>{ORBITAL_STATION_POS.name}</strong> ou dispare os canhões da nave nos
-                          asteroides para extrair minérios raros.
+                          Explore locais orbitais à deriva, atraque na{' '}
+                          <strong>{ORBITAL_STATION_POS.name}</strong> ou minere asteroides ricos em
+                          minérios raros.
                         </p>
                       </div>
                     </div>
@@ -875,77 +961,141 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                     )}
                   </div>
 
+                  {/* Explorable Orbital Sites */}
+                  {orbitalSites.length > 0 && (
+                    <div>
+                      <div className="text-xs font-semibold text-amber-300 mb-2 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                        Locais Exploráveis em Órbita (
+                        {orbitalSites.filter((s) => !s.explored).length}/{orbitalSites.length} disponíveis)
+                      </div>
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {orbitalSites.map((site) => (
+                          <div
+                            key={site.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                              site.explored
+                                ? 'bg-[#0f172a] border-slate-800 opacity-70'
+                                : 'bg-amber-950/20 border-amber-500/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="w-2.5 h-2.5 rotate-45 shrink-0"
+                                  style={{ backgroundColor: site.explored ? '#475569' : site.accentColor }}
+                                />
+                                <span
+                                  className={`font-semibold truncate ${
+                                    site.explored ? 'text-slate-500 line-through' : 'text-slate-100'
+                                  }`}
+                                >
+                                  {site.name}
+                                </span>
+                              </div>
+                              <div className="text-[10.5px] text-slate-400 truncate mt-0.5">
+                                {site.subtitle}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0 font-mono-num">
+                              <div className={site.explored ? 'text-slate-500' : 'text-sky-300 font-bold'}>
+                                {site.distance}m
+                              </div>
+                              <div
+                                className={`text-[10px] ${
+                                  site.explored
+                                    ? 'text-slate-500'
+                                    : site.guardiansAlive > 0
+                                      ? 'text-rose-300'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                {site.explored
+                                  ? 'Explorado'
+                                  : site.guardiansAlive > 0
+                                    ? `${site.guardiansAlive} Guarda(s)`
+                                    : 'Livre'}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <div className="text-xs font-semibold text-sky-300 mb-2">
-                      Alvos no Setor Orbital ({orbitalWaypoints.length})
+                      Estação e Cinturão de Asteroides ({orbitalWaypoints.filter((w) => w.kind !== 'orbital_site').length})
                     </div>
-                    <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                      {orbitalWaypoints.map((wp, idx) => (
-                        <div
-                          key={`${wp.label}_${idx}`}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0f172a] border border-slate-800 text-xs"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: wp.color }}
-                            />
-                            <span className="font-semibold text-slate-100 truncate">{wp.label}</span>
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                      {orbitalWaypoints
+                        .filter((wp) => wp.kind !== 'orbital_site')
+                        .map((wp, idx) => (
+                          <div
+                            key={`${wp.label}_${idx}`}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0f172a] border border-slate-800 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: wp.color }}
+                              />
+                              <span className="font-semibold text-slate-100 truncate">{wp.label}</span>
+                            </div>
+                            <span className="font-mono-num text-sky-300 shrink-0">{wp.distance}m</span>
                           </div>
-                          <span className="font-mono-num text-sky-300 shrink-0">{wp.distance}m</span>
-                        </div>
-                      ))}
+                        ))}
                     </div>
                   </div>
                 </div>
               ) : (
-                <div>
-                  <div className="text-xs font-semibold text-emerald-300 mb-2 flex items-center gap-1.5">
-                    <Store className="w-3.5 h-3.5 text-emerald-400" />
-                    Centros Comerciais e Bancada de Leveis
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <Store className="w-3.5 h-3.5 text-emerald-400" />
+                      Cidades e Entrepostos no Setor ({mapVillages.length})
+                    </span>
+                    <span className="text-[10px] font-normal text-slate-400">
+                      Geração procedural infinita
+                    </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedCoords([villageCoords[0], villageCoords[1]]);
-                        setMapCenter([villageCoords[0], villageCoords[1]]);
-                      }}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-950/30 hover:bg-emerald-950/55 border border-emerald-500/40 text-xs text-left cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-emerald-200 truncate">
-                          {PLANET_VILLAGES[currentPlanet].name}
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {mapVillages.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCoords([v.x, v.z]);
+                          setMapCenter([v.x, v.z]);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-950/30 hover:bg-emerald-950/55 border border-emerald-500/40 text-xs text-left cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-emerald-200 truncate">{v.name}</div>
+                          <div className="text-[10px] font-mono-num text-slate-400 truncate">
+                            {v.subtitle} · ({v.x}, {v.z})
+                          </div>
                         </div>
-                        <div className="text-[10px] font-mono-num text-slate-400">
-                          Vendedores + Leveis · ({villageCoords[0]}, {villageCoords[1]})
-                        </div>
-                      </div>
-                      <span className="font-mono-num text-[11px] text-emerald-300 shrink-0">
-                        {Math.round(
-                          Math.hypot(
-                            villageCoords[0] - playerCoords[0],
-                            villageCoords[1] - playerCoords[2],
-                          ),
-                        )}
-                        m
-                      </span>
-                    </button>
+                        <span className="font-mono-num text-[11px] text-emerald-300 shrink-0">
+                          {v.distance}m
+                        </span>
+                      </button>
+                    ))}
+                  </div>
 
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-sky-950/25 border border-sky-500/35 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-sky-200 truncate flex items-center gap-1">
-                          <Orbit className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          {ORBITAL_STATION_POS.name}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          Órbita Espacial Real · Decole acima de 78m com SV ou CV
-                        </div>
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-sky-950/25 border border-sky-500/35 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sky-200 truncate flex items-center gap-1">
+                        <Orbit className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        {ORBITAL_STATION_POS.name} + 5 Locais Orbitais
                       </div>
-                      <span className="font-mono-num text-[10px] text-sky-300 shrink-0">
-                        ÓRBITA
-                      </span>
+                      <div className="text-[10px] text-slate-400">
+                        Decole acima de 78m com SV ou CV para explorar o espaço orbital
+                      </div>
                     </div>
+                    <span className="font-mono-num text-[10px] text-sky-300 shrink-0">
+                      ÓRBITA
+                    </span>
                   </div>
                 </div>
               )}
@@ -1012,15 +1162,18 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                 )}
               </div>
 
-              {/* Underground Dungeons */}
-              {!isOrbit && dungeons.length > 0 && (
+              {/* Procedural Underground Dungeons */}
+              {!isOrbit && mapDungeons.length > 0 && (
                 <div>
-                  <div className="text-xs font-semibold text-purple-300 mb-2 flex items-center gap-1.5">
-                    <Swords className="w-3.5 h-3.5 text-purple-400" />
-                    Masmorras Subterrâneas ({dungeons.filter((d) => !d.cleared).length}/{dungeons.length} disponíveis)
+                  <div className="text-xs font-semibold text-purple-300 mb-2 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <Swords className="w-3.5 h-3.5 text-purple-400" />
+                      Masmorras no Setor ({mapDungeons.filter((d) => !d.cleared).length}/{mapDungeons.length} disponíveis)
+                    </span>
+                    <span className="text-[10px] font-normal text-slate-400">Sem limite</span>
                   </div>
-                  <div className="space-y-1.5">
-                    {dungeons.map((d) => (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                    {mapDungeons.map((d) => (
                       <div
                         key={d.id}
                         onClick={() => {
@@ -1236,6 +1389,23 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                                 <span className="font-mono-num text-sky-300">{p.gravityLabel}</span>
                               </div>
                               <div>Atmosfera: {p.atmosphere}</div>
+                            </div>
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {p.biomes.map((bId) => {
+                                const bCfg = BIOMES[bId];
+                                return (
+                                  <span
+                                    key={bId}
+                                    className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700/75 text-[10px] text-slate-200 flex items-center gap-1"
+                                  >
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: bCfg.accentColor }}
+                                    />
+                                    {bCfg.name}
+                                  </span>
+                                );
+                              })}
                             </div>
                             <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
                               {p.hazardNote}

@@ -1,9 +1,29 @@
-export type StarSystemId = 'kepler_sys' | 'cygnus_sys';
-export type PlanetId = 'kepler' | 'gliese' | 'vespera' | 'aether' | 'kronos' | 'nyx';
+export type StarSystemId = 'kepler_sys' | 'cygnus_sys' | 'helios_sys';
+export type PlanetId =
+  | 'kepler'
+  | 'gliese'
+  | 'vespera'
+  | 'aether'
+  | 'kronos'
+  | 'nyx'
+  | 'verdantia'
+  | 'solaris'
+  | 'thalassa';
+export type BiomeId =
+  | 'plains'
+  | 'highlands'
+  | 'canyon'
+  | 'crystal_grove'
+  | 'spore_forest'
+  | 'glacier'
+  | 'ashlands'
+  | 'dunes';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type GamePhase = 'title' | 'intro' | 'playing' | 'paused' | 'gameover';
 export type GameMode = 'survival' | 'creative';
-export type DifficultyLevel = 'light' | 'balanced' | 'hard';
+export type DifficultyLevel = 'light' | 'balanced' | 'hard' | 'custom';
+export type EnemyAggressionMode = 'passive' | 'neutral' | 'aggressive';
+export type DeathPenaltyMode = 'keep' | 'tomb_permanent' | 'tomb_timed';
 export type ActiveToolMode = 'miner' | 'weapon';
 export type MarkerIconType = 'pin' | 'base' | 'ore' | 'danger';
 export type ShipClass = 'hover' | 'small' | 'large';
@@ -13,6 +33,120 @@ export type VendorHubKind = 'village' | 'orbital';
 
 export const DEFAULT_DAY_CYCLE_MINUTES = 24;
 export const DAY_CYCLE_PRESETS = [6, 12, 24, 48] as const;
+
+export interface ModularDifficultyConfig {
+  o2DrainMult: number; // 0 | 0.5 | 1.0 | 1.5 | 2.0
+  hungerDrainMult: number; // 0 | 0.5 | 1.0 | 1.5 | 2.0
+  thirstDrainMult: number; // 0 | 0.5 | 1.0 | 1.5 | 2.0
+  enemyDamageMult: number; // 0.5 | 1.0 | 1.5 | 2.0
+  enemyHealthMult: number; // 0.6 | 1.0 | 1.5 | 2.0
+  enemyAggression: EnemyAggressionMode;
+  miningSpeedMult: number; // 0.75 | 1.0 | 1.5 | 2.0
+  lootMult: number; // 0.75 | 1.0 | 1.5 | 2.0
+  deathPenalty: DeathPenaltyMode;
+  wantedEnabled: boolean;
+}
+
+export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDifficultyConfig> = {
+  light: {
+    o2DrainMult: 0.5,
+    hungerDrainMult: 0.5,
+    thirstDrainMult: 0.5,
+    enemyDamageMult: 0.5,
+    enemyHealthMult: 0.6,
+    enemyAggression: 'neutral',
+    miningSpeedMult: 1.5,
+    lootMult: 1.5,
+    deathPenalty: 'keep',
+    wantedEnabled: false,
+  },
+  balanced: {
+    o2DrainMult: 1.0,
+    hungerDrainMult: 1.0,
+    thirstDrainMult: 1.0,
+    enemyDamageMult: 1.0,
+    enemyHealthMult: 1.0,
+    enemyAggression: 'neutral',
+    miningSpeedMult: 1.0,
+    lootMult: 1.0,
+    deathPenalty: 'tomb_permanent',
+    wantedEnabled: true,
+  },
+  hard: {
+    o2DrainMult: 1.5,
+    hungerDrainMult: 1.5,
+    thirstDrainMult: 1.5,
+    enemyDamageMult: 1.5,
+    enemyHealthMult: 1.5,
+    enemyAggression: 'aggressive',
+    miningSpeedMult: 0.75,
+    lootMult: 0.75,
+    deathPenalty: 'tomb_timed',
+    wantedEnabled: true,
+  },
+};
+
+export const DEFAULT_MODULAR_DIFFICULTY: ModularDifficultyConfig = { ...DIFFICULTY_PRESETS.balanced };
+
+export function normalizeModularDifficulty(
+  input?: Partial<ModularDifficultyConfig> | null,
+  fallbackLevel: DifficultyLevel = 'balanced'
+): ModularDifficultyConfig {
+  const baseKey: 'light' | 'balanced' | 'hard' =
+    fallbackLevel === 'light' || fallbackLevel === 'hard' ? fallbackLevel : 'balanced';
+  const base = DIFFICULTY_PRESETS[baseKey];
+  if (!input || typeof input !== 'object') return { ...base };
+  const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+  const agg =
+    input.enemyAggression === 'passive' ||
+    input.enemyAggression === 'neutral' ||
+    input.enemyAggression === 'aggressive'
+      ? input.enemyAggression
+      : base.enemyAggression;
+  const dp =
+    input.deathPenalty === 'keep' ||
+    input.deathPenalty === 'tomb_permanent' ||
+    input.deathPenalty === 'tomb_timed'
+      ? input.deathPenalty
+      : base.deathPenalty;
+  return {
+    o2DrainMult: clampNum(input.o2DrainMult, 0, 2.5, base.o2DrainMult),
+    hungerDrainMult: clampNum(input.hungerDrainMult, 0, 2.5, base.hungerDrainMult),
+    thirstDrainMult: clampNum(input.thirstDrainMult, 0, 2.5, base.thirstDrainMult),
+    enemyDamageMult: clampNum(input.enemyDamageMult, 0.25, 3, base.enemyDamageMult),
+    enemyHealthMult: clampNum(input.enemyHealthMult, 0.4, 3, base.enemyHealthMult),
+    enemyAggression: agg,
+    miningSpeedMult: clampNum(input.miningSpeedMult, 0.5, 3, base.miningSpeedMult),
+    lootMult: clampNum(input.lootMult, 0.5, 3, base.lootMult),
+    deathPenalty: dp,
+    wantedEnabled: typeof input.wantedEnabled === 'boolean' ? input.wantedEnabled : base.wantedEnabled,
+  };
+}
+
+export function detectDifficultyPreset(cfg: ModularDifficultyConfig): DifficultyLevel {
+  const keys: Array<'light' | 'balanced' | 'hard'> = ['light', 'balanced', 'hard'];
+  for (const k of keys) {
+    const p = DIFFICULTY_PRESETS[k];
+    if (
+      Math.abs(cfg.o2DrainMult - p.o2DrainMult) < 0.01 &&
+      Math.abs(cfg.hungerDrainMult - p.hungerDrainMult) < 0.01 &&
+      Math.abs(cfg.thirstDrainMult - p.thirstDrainMult) < 0.01 &&
+      Math.abs(cfg.enemyDamageMult - p.enemyDamageMult) < 0.01 &&
+      Math.abs(cfg.enemyHealthMult - p.enemyHealthMult) < 0.01 &&
+      cfg.enemyAggression === p.enemyAggression &&
+      Math.abs(cfg.miningSpeedMult - p.miningSpeedMult) < 0.01 &&
+      Math.abs(cfg.lootMult - p.lootMult) < 0.01 &&
+      cfg.deathPenalty === p.deathPenalty &&
+      cfg.wantedEnabled === p.wantedEnabled
+    ) {
+      return k;
+    }
+  }
+  return 'custom';
+}
 
 export const DIFFICULTY_SETTINGS: Record<
   DifficultyLevel,
@@ -29,16 +163,16 @@ export const DIFFICULTY_SETTINGS: Record<
   light: {
     id: 'light',
     label: 'Leve',
-    description: 'Dano e consumo reduzidos. Túmulo Tecnológico fica para sempre.',
+    description: 'Consumo reduzido, mineração ágil e itens mantidos ao morrer.',
     tombDurationMs: null,
-    tombLabel: 'Permanente',
-    damageMult: 0.72,
-    drainMult: 0.75,
+    tombLabel: 'Manter Itens',
+    damageMult: 0.5,
+    drainMult: 0.5,
   },
   balanced: {
     id: 'balanced',
     label: 'Equilibrado',
-    description: 'Experiência padrão de sobrevivência. Túmulo Tecnológico fica para sempre.',
+    description: 'Experiência padrão de sobrevivência. Túmulo Tecnológico permanente.',
     tombDurationMs: null,
     tombLabel: 'Permanente',
     damageMult: 1.0,
@@ -47,11 +181,20 @@ export const DIFFICULTY_SETTINGS: Record<
   hard: {
     id: 'hard',
     label: 'Alto',
-    description: 'Sobrevivência intensa. Túmulo Tecnológico dura 24 minutos após a morte.',
+    description: 'Sobrevivência intensa, inimigos agressivos e Túmulo de 24 min.',
     tombDurationMs: 24 * 60 * 1000,
     tombLabel: 'Expira em 24 min',
-    damageMult: 1.35,
-    drainMult: 1.25,
+    damageMult: 1.5,
+    drainMult: 1.5,
+  },
+  custom: {
+    id: 'custom',
+    label: 'Modular',
+    description: 'Regras personalizadas individualmente pelo jogador.',
+    tombDurationMs: null,
+    tombLabel: 'Personalizado',
+    damageMult: 1.0,
+    drainMult: 1.0,
   },
 };
 
@@ -82,6 +225,360 @@ export function getLevelBonuses(level: number): {
     miningSpeedMult: 1 + (lvl - 1) * 0.05,
     weaponDamageMult: 1 + (lvl - 1) * 0.08,
   };
+}
+
+export type SkillBranchId = 'survival' | 'mining' | 'combat';
+
+export interface SkillNodeDef {
+  id: string;
+  branch: SkillBranchId;
+  tier: 1 | 2 | 3 | 4;
+  name: string;
+  description: string;
+  effectSummary: string;
+  requiresSkillId?: string;
+  minLevel: number;
+  pointCost: number;
+}
+
+export const SKILL_BRANCH_META: Record<
+  SkillBranchId,
+  { id: SkillBranchId; name: string; subtitle: string; color: string }
+> = {
+  survival: {
+    id: 'survival',
+    name: 'Sobrevivência & Traje',
+    subtitle: 'Oxigênio, metabolismo, blindagem e propulsão',
+    color: '#38bdf8',
+  },
+  mining: {
+    id: 'mining',
+    name: 'Mineração & Engenharia',
+    subtitle: 'Eficiência do extrator, rendimento e saques',
+    color: '#f59e0b',
+  },
+  combat: {
+    id: 'combat',
+    name: 'Combate & Tática',
+    subtitle: 'Poder de fogo, munição e caça de Angelitas',
+    color: '#f43f5e',
+  },
+};
+
+export const SKILL_TREE: SkillNodeDef[] = [
+  // Branch 1: Survival & Suit
+  {
+    id: 'surv_lungs',
+    branch: 'survival',
+    tier: 1,
+    name: 'Pulmão Biônico',
+    description: 'Recirculador molecular de O₂ integrado ao capacete espacial.',
+    effectSummary: '-20% consumo de O₂ · +20 O₂ máx.',
+    minLevel: 2,
+    pointCost: 1,
+  },
+  {
+    id: 'surv_metabolism',
+    branch: 'survival',
+    tier: 2,
+    name: 'Metabolismo Criogênico',
+    description: 'Estabiliza hidratação e nutrientes em ambientes hostis.',
+    effectSummary: '-25% consumo de Fome e Sede',
+    requiresSkillId: 'surv_lungs',
+    minLevel: 3,
+    pointCost: 1,
+  },
+  {
+    id: 'surv_exosuit',
+    branch: 'survival',
+    tier: 3,
+    name: 'Exoesqueleto Reforçado',
+    description: 'Placas compostas de titânio protegem contra ataques e quedas.',
+    effectSummary: '+35 Vida Máx. · -15% dano recebido',
+    requiresSkillId: 'surv_metabolism',
+    minLevel: 4,
+    pointCost: 1,
+  },
+  {
+    id: 'surv_jetpack',
+    branch: 'survival',
+    tier: 4,
+    name: 'Propulsor Iônico',
+    description: 'Servomotores leves ampliam agilidade e autonomia do jetpack.',
+    effectSummary: '+18% velocidade · -30% gasto do Jetpack',
+    requiresSkillId: 'surv_exosuit',
+    minLevel: 5,
+    pointCost: 1,
+  },
+
+  // Branch 2: Mining & Engineering
+  {
+    id: 'mine_laser',
+    branch: 'mining',
+    tier: 1,
+    name: 'Feixe Otimizado',
+    description: 'Calibração de alta frequência acelera a quebra de rochas e asteroides.',
+    effectSummary: '+20% velocidade de mineração',
+    minLevel: 2,
+    pointCost: 1,
+  },
+  {
+    id: 'mine_battery',
+    branch: 'mining',
+    tier: 2,
+    name: 'Célula Econômica',
+    description: 'Capacitores regenerativos reduzem o consumo da bateria do extrator.',
+    effectSummary: '-35% gasto de bateria do Extrator',
+    requiresSkillId: 'mine_laser',
+    minLevel: 3,
+    pointCost: 1,
+  },
+  {
+    id: 'mine_yield',
+    branch: 'mining',
+    tier: 3,
+    name: 'Extração Profunda',
+    description: 'Separação magnética recupera fragmentos extras de minérios raros.',
+    effectSummary: '35% chance de +1 minério extra',
+    requiresSkillId: 'mine_battery',
+    minLevel: 4,
+    pointCost: 1,
+  },
+  {
+    id: 'mine_fortune',
+    branch: 'mining',
+    tier: 4,
+    name: 'Prospecção Estelar',
+    description: 'Scanner de alta precisão localiza compartimentos ocultos de saque.',
+    effectSummary: '+25% recompensas em Caixas, Masmorras e Órbita',
+    requiresSkillId: 'mine_yield',
+    minLevel: 5,
+    pointCost: 1,
+  },
+
+  // Branch 3: Combat & Tactics
+  {
+    id: 'comb_plasma',
+    branch: 'combat',
+    tier: 1,
+    name: 'Sobrecarga de Plasma',
+    description: 'Bobinas de alta tensão elevam o impacto de armas e canhões de nave.',
+    effectSummary: '+20% dano em combate',
+    minLevel: 2,
+    pointCost: 1,
+  },
+  {
+    id: 'comb_ammo',
+    branch: 'combat',
+    tier: 2,
+    name: 'Reciclador Tático',
+    description: 'Condensador térmico reaproveita parte da carga de plasma disparada.',
+    effectSummary: '25% chance de tiro sem gastar munição',
+    requiresSkillId: 'comb_plasma',
+    minLevel: 3,
+    pointCost: 1,
+  },
+  {
+    id: 'comb_hunter',
+    branch: 'combat',
+    tier: 3,
+    name: 'Caçador de Angelitas',
+    description: 'Extração limpa dos núcleos energéticos de unidades Zirax abatidas.',
+    effectSummary: '+1 Angelita extra por inimigo Zirax derrotado',
+    requiresSkillId: 'comb_ammo',
+    minLevel: 4,
+    pointCost: 1,
+  },
+  {
+    id: 'comb_vanguard',
+    branch: 'combat',
+    tier: 4,
+    name: 'Vanguarda Galáctica',
+    description: 'Treinamento de elite amplia dano crítico e bônus de créditos.',
+    effectSummary: '+25% dano adicional · +20% Créditos de saques',
+    requiresSkillId: 'comb_hunter',
+    minLevel: 5,
+    pointCost: 1,
+  },
+];
+
+export interface SkillBonuses {
+  bonusHealth: number;
+  bonusOxygen: number;
+  o2DrainMult: number;
+  hungerThirstDrainMult: number;
+  damageTakenMult: number;
+  moveSpeedMult: number;
+  jetpackDrainMult: number;
+  miningSpeedMult: number;
+  extractorEnergyMult: number;
+  oreBonusChance: number;
+  lootBonusMult: number;
+  weaponDamageMult: number;
+  ammoSaveChance: number;
+  bonusEnemyAngelitas: number;
+  creditBonusMult: number;
+}
+
+export function getSkillBonuses(unlockedSkills: string[]): SkillBonuses {
+  const has = (id: string) => unlockedSkills.includes(id);
+  const dmg1 = has('comb_plasma') ? 0.2 : 0;
+  const dmg2 = has('comb_vanguard') ? 0.25 : 0;
+  return {
+    bonusHealth: has('surv_exosuit') ? 35 : 0,
+    bonusOxygen: has('surv_lungs') ? 20 : 0,
+    o2DrainMult: has('surv_lungs') ? 0.8 : 1.0,
+    hungerThirstDrainMult: has('surv_metabolism') ? 0.75 : 1.0,
+    damageTakenMult: has('surv_exosuit') ? 0.85 : 1.0,
+    moveSpeedMult: has('surv_jetpack') ? 1.18 : 1.0,
+    jetpackDrainMult: has('surv_jetpack') ? 0.7 : 1.0,
+    miningSpeedMult: has('mine_laser') ? 1.2 : 1.0,
+    extractorEnergyMult: has('mine_battery') ? 0.65 : 1.0,
+    oreBonusChance: has('mine_yield') ? 0.35 : 0,
+    lootBonusMult: has('mine_fortune') ? 1.25 : 1.0,
+    weaponDamageMult: 1 + dmg1 + dmg2,
+    ammoSaveChance: has('comb_ammo') ? 0.25 : 0,
+    bonusEnemyAngelitas: has('comb_hunter') ? 1 : 0,
+    creditBonusMult: has('comb_vanguard') ? 1.2 : 1.0,
+  };
+}
+
+export function getAvailableSkillPoints(playerLevel: number, unlockedSkills: string[]): number {
+  const earned = Math.max(0, playerLevel - 1);
+  const spent = unlockedSkills.reduce((sum, id) => {
+    const node = SKILL_TREE.find((s) => s.id === id);
+    return sum + (node ? node.pointCost : 1);
+  }, 0);
+  return Math.max(0, earned - spent);
+}
+
+export interface TechNodeDef {
+  id: string;
+  tier: 1 | 2 | 3 | 4;
+  category: 'gear' | 'base' | 'ship';
+  name: string;
+  description: string;
+  angelitaCost: number;
+  requiresTechIds: string[];
+  unlocksRecipeIds: string[];
+}
+
+export const TECH_TREE: TechNodeDef[] = [
+  {
+    id: 'tech_extractor_2',
+    tier: 1,
+    category: 'gear',
+    name: 'Extração Avançada Nv. 2',
+    description: 'Libera a fabricação do Extrator Nv. 2 para minerar jazidas de Titânio.',
+    angelitaCost: 2,
+    requiresTechIds: [],
+    unlocksRecipeIds: ['upgrade_miner_2'],
+  },
+  {
+    id: 'tech_life_support',
+    tier: 1,
+    category: 'base',
+    name: 'Suporte de Vida Colonial',
+    description: 'Desbloqueia Tanque O₂ Médio, Gerador de O₂, Painel Solar e Farol de Base.',
+    angelitaCost: 2,
+    requiresTechIds: [],
+    unlocksRecipeIds: ['upgrade_o2_2', 'o2gen', 'solar', 'lamp'],
+  },
+  {
+    id: 'tech_plasma_arms',
+    tier: 2,
+    category: 'gear',
+    name: 'Armamento de Plasma Nv. 2',
+    description: 'Desbloqueia o Rifle de Plasma Nv. 2 com dobro de poder de fogo.',
+    angelitaCost: 3,
+    requiresTechIds: ['tech_extractor_2'],
+    unlocksRecipeIds: ['upgrade_weapon_2'],
+  },
+  {
+    id: 'tech_hydroponics',
+    tier: 2,
+    category: 'base',
+    name: 'Bioengenharia & Tanque Grande',
+    description: 'Libera Estufa Hidropônica e Tanque de O₂ Grande (150 O₂).',
+    angelitaCost: 3,
+    requiresTechIds: ['tech_life_support'],
+    unlocksRecipeIds: ['hydroponics', 'upgrade_o2_3'],
+  },
+  {
+    id: 'tech_extractor_3',
+    tier: 2,
+    category: 'gear',
+    name: 'Extração de Plasma Nv. 3',
+    description: 'Libera o Extrator Nv. 3 para minerar Cristais de Plasma energéticos.',
+    angelitaCost: 4,
+    requiresTechIds: ['tech_extractor_2'],
+    unlocksRecipeIds: ['upgrade_miner_3'],
+  },
+  {
+    id: 'tech_hover_veh',
+    tier: 2,
+    category: 'ship',
+    name: 'Propulsão Repulsora (HV)',
+    description: 'Desbloqueia o Núcleo Planador (HV) e Módulos de Carga para veículos.',
+    angelitaCost: 4,
+    requiresTechIds: ['tech_extractor_2'],
+    unlocksRecipeIds: ['hover_core', 'cargo_pod'],
+  },
+  {
+    id: 'tech_small_ship',
+    tier: 3,
+    category: 'ship',
+    name: 'Engenharia Orbital (Nave SV)',
+    description: 'Desbloqueia Cabine SV, Propulsores e Combustível Orbital para subir à órbita.',
+    angelitaCost: 6,
+    requiresTechIds: ['tech_extractor_3'],
+    unlocksRecipeIds: ['cockpit_small', 'thruster', 'orbital_fuel'],
+  },
+  {
+    id: 'tech_extractor_4',
+    tier: 3,
+    category: 'gear',
+    name: 'Mineração Quântica Nv. 4',
+    description: 'Desbloqueia o Extrator Quântico Nv. 4 para extrair Ouro Estelar e Magma.',
+    angelitaCost: 6,
+    requiresTechIds: ['tech_extractor_3'],
+    unlocksRecipeIds: ['upgrade_miner_4'],
+  },
+  {
+    id: 'tech_jump_drive',
+    tier: 4,
+    category: 'ship',
+    name: 'Propulsão de Salto Quântico',
+    description: 'Desbloqueia Motor de Salto e Células de Salto para viajar entre planetas.',
+    angelitaCost: 8,
+    requiresTechIds: ['tech_small_ship'],
+    unlocksRecipeIds: ['jump_drive', 'jump_fuel'],
+  },
+  {
+    id: 'tech_capital_ship',
+    tier: 4,
+    category: 'ship',
+    name: 'Engenharia de Nave Capital (CV)',
+    description: 'Desbloqueia a Ponte de Nave Capital CV para saltos interestelares.',
+    angelitaCost: 10,
+    requiresTechIds: ['tech_jump_drive', 'tech_extractor_4'],
+    unlocksRecipeIds: ['core_large'],
+  },
+];
+
+export function getTechForRecipe(recipeId: string): TechNodeDef | null {
+  return TECH_TREE.find((t) => t.unlocksRecipeIds.includes(recipeId)) ?? null;
+}
+
+export function isRecipeTechUnlocked(
+  recipeId: string,
+  unlockedTechs: string[],
+  gameMode: GameMode,
+): boolean {
+  if (gameMode === 'creative') return true;
+  const reqTech = getTechForRecipe(recipeId);
+  if (!reqTech) return true;
+  return unlockedTechs.includes(reqTech.id);
 }
 
 export interface TechTombData {
@@ -124,6 +621,9 @@ export const PLANET_VILLAGES: Record<PlanetId, { name: string; x: number; z: num
   aether: { name: 'Colônia Comercial Omicron', x: 36, z: 28 },
   kronos: { name: 'Refinaria Polaris Skillon', x: -40, z: -26 },
   nyx: { name: 'Refúgio Orbital Oscutune', x: 32, z: -36 },
+  verdantia: { name: 'Santuário Botânico Sylva', x: -34, z: -30 },
+  solaris: { name: 'Oásis Solar Helios-V', x: 38, z: 26 },
+  thalassa: { name: 'Porto Criogênico Thalassa', x: -36, z: 32 },
 };
 
 export const ORBITAL_STATION_POS = {
@@ -926,6 +1426,145 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
   },
 };
 
+export interface BiomeConfig {
+  id: BiomeId;
+  name: string;
+  accentColor: string;
+  surfaceTint: [number, number, number];
+  rockTint: [number, number, number];
+  heightOffset: number;
+  roughnessMult: number;
+  caveDensity: number;
+  floraChance: number;
+  crystalChance: number;
+  iceChance: number;
+  goldBoost: number;
+  magmaFloor: boolean;
+}
+
+export const BIOMES: Record<BiomeId, BiomeConfig> = {
+  plains: {
+    id: 'plains',
+    name: 'Planícies Minerais',
+    accentColor: '#38bdf8',
+    surfaceTint: [1.0, 0.96, 0.9],
+    rockTint: [0.95, 0.95, 0.98],
+    heightOffset: 0,
+    roughnessMult: 0.85,
+    caveDensity: 1.0,
+    floraChance: 0.022,
+    crystalChance: 0.008,
+    iceChance: 0.01,
+    goldBoost: 0,
+    magmaFloor: false,
+  },
+  highlands: {
+    id: 'highlands',
+    name: 'Cordilheira Rochosa',
+    accentColor: '#94a3b8',
+    surfaceTint: [0.84, 0.84, 0.9],
+    rockTint: [0.82, 0.85, 0.94],
+    heightOffset: 5.5,
+    roughnessMult: 1.48,
+    caveDensity: 1.35,
+    floraChance: 0.01,
+    crystalChance: 0.014,
+    iceChance: 0.014,
+    goldBoost: 0.018,
+    magmaFloor: false,
+  },
+  canyon: {
+    id: 'canyon',
+    name: 'Cânions Profundos',
+    accentColor: '#f97316',
+    surfaceTint: [1.14, 0.72, 0.56],
+    rockTint: [1.04, 0.68, 0.52],
+    heightOffset: -2.4,
+    roughnessMult: 1.3,
+    caveDensity: 1.45,
+    floraChance: 0.008,
+    crystalChance: 0.012,
+    iceChance: 0.006,
+    goldBoost: 0.024,
+    magmaFloor: false,
+  },
+  crystal_grove: {
+    id: 'crystal_grove',
+    name: 'Bosque Cristalino',
+    accentColor: '#c084fc',
+    surfaceTint: [0.76, 0.68, 1.18],
+    rockTint: [0.68, 0.62, 1.08],
+    heightOffset: 1.4,
+    roughnessMult: 1.05,
+    caveDensity: 1.25,
+    floraChance: 0.018,
+    crystalChance: 0.036,
+    iceChance: 0.012,
+    goldBoost: 0.012,
+    magmaFloor: false,
+  },
+  spore_forest: {
+    id: 'spore_forest',
+    name: 'Floresta de Esporos',
+    accentColor: '#22c55e',
+    surfaceTint: [0.56, 1.12, 0.76],
+    rockTint: [0.58, 0.88, 0.72],
+    heightOffset: 0.6,
+    roughnessMult: 0.92,
+    caveDensity: 1.1,
+    floraChance: 0.068,
+    crystalChance: 0.016,
+    iceChance: 0.012,
+    goldBoost: 0.005,
+    magmaFloor: false,
+  },
+  glacier: {
+    id: 'glacier',
+    name: 'Geleira Criogênica',
+    accentColor: '#67e8f9',
+    surfaceTint: [0.78, 1.06, 1.22],
+    rockTint: [0.66, 0.92, 1.14],
+    heightOffset: 2.2,
+    roughnessMult: 1.15,
+    caveDensity: 1.2,
+    floraChance: 0.005,
+    crystalChance: 0.015,
+    iceChance: 0.056,
+    goldBoost: 0.006,
+    magmaFloor: false,
+  },
+  ashlands: {
+    id: 'ashlands',
+    name: 'Terras de Magma',
+    accentColor: '#ef4444',
+    surfaceTint: [0.72, 0.42, 0.44],
+    rockTint: [0.58, 0.36, 0.4],
+    heightOffset: -0.8,
+    roughnessMult: 1.25,
+    caveDensity: 1.4,
+    floraChance: 0.004,
+    crystalChance: 0.016,
+    iceChance: 0.002,
+    goldBoost: 0.032,
+    magmaFloor: true,
+  },
+  dunes: {
+    id: 'dunes',
+    name: 'Dunas Solares',
+    accentColor: '#facc15',
+    surfaceTint: [1.18, 0.98, 0.62],
+    rockTint: [1.02, 0.82, 0.56],
+    heightOffset: 0.8,
+    roughnessMult: 0.78,
+    caveDensity: 1.15,
+    floraChance: 0.006,
+    crystalChance: 0.014,
+    iceChance: 0.004,
+    goldBoost: 0.022,
+    magmaFloor: false,
+  },
+};
+
 export interface StarSystemConfig {
   id: StarSystemId;
   name: string;
@@ -952,9 +1591,17 @@ export const STAR_SYSTEMS: Record<StarSystemId, StarSystemConfig> = {
     starColor: '#38bdf8',
     planets: ['aether', 'kronos', 'nyx'],
   },
+  helios_sys: {
+    id: 'helios_sys',
+    name: 'Sistema Helios-Draco',
+    subtitle: 'Nebulosa Exótica Profunda · Biomas extremos, cavernas cristalinas e depósitos raros',
+    distanceLabel: '28,6 Anos-Luz',
+    starColor: '#f472b6',
+    planets: ['verdantia', 'solaris', 'thalassa'],
+  },
 };
 
-export const STAR_SYSTEM_ORDER: StarSystemId[] = ['kepler_sys', 'cygnus_sys'];
+export const STAR_SYSTEM_ORDER: StarSystemId[] = ['kepler_sys', 'cygnus_sys', 'helios_sys'];
 
 export interface PlanetConfig {
   id: PlanetId;
@@ -974,6 +1621,7 @@ export interface PlanetConfig {
   hemiGroundHex: number;
   surfaceTint: [number, number, number];
   rockTint: [number, number, number];
+  biomes: BiomeId[];
   seed: number;
   ringPlanetColor: number;
   ringColor: number;
@@ -999,10 +1647,11 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x5c3425,
     surfaceTint: [1.0, 0.56, 0.4],
     rockTint: [0.58, 0.46, 0.45],
+    biomes: ['plains', 'canyon', 'highlands', 'spore_forest', 'crystal_grove'],
     seed: 1042,
     ringPlanetColor: 0xd98a5b,
     ringColor: 0xe6c79c,
-    hazardNote: 'Local da queda. Patrulhas Zirax neutras na superfície e Estação Polaris em órbita espacial real.',
+    hazardNote: 'Planícies férreas, cânions com entradas de cavernas, bosques de esporos e Estação Polaris em órbita.',
   },
   gliese: {
     id: 'gliese',
@@ -1022,10 +1671,11 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x26445c,
     surfaceTint: [0.76, 0.92, 1.0],
     rockTint: [0.42, 0.56, 0.72],
+    biomes: ['glacier', 'highlands', 'crystal_grove', 'canyon'],
     seed: 2891,
     ringPlanetColor: 0x54a8d9,
     ringColor: 0xa5e6ff,
-    hazardNote: 'Abundante em Gelo de O₂ e Cristais. Cinturão de asteroides orbitais rico em Promécio/Cristal.',
+    hazardNote: 'Geleiras criogênicas e cavernas de gelo ricas em O₂ e Cristais. Cinturão de asteroides orbitais.',
   },
   vespera: {
     id: 'vespera',
@@ -1045,10 +1695,11 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x3b1b1b,
     surfaceTint: [0.46, 0.34, 0.4],
     rockTint: [0.3, 0.25, 0.34],
+    biomes: ['ashlands', 'canyon', 'highlands', 'crystal_grove'],
     seed: 7713,
     ringPlanetColor: 0xc94a4a,
     ringColor: 0xf4a261,
-    hazardNote: 'Rico em Ouro Estelar para Nave Capital (CV). Mechas de Patrulha Zirax guardam depósitos valiosos.',
+    hazardNote: 'Cavernas vulcânicas de magma ricas em Ouro Estelar para Nave Capital (CV). Mechas Zirax em patrulha.',
   },
   aether: {
     id: 'aether',
@@ -1068,10 +1719,11 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x164e3f,
     surfaceTint: [0.42, 0.88, 0.72],
     rockTint: [0.28, 0.52, 0.54],
+    biomes: ['spore_forest', 'crystal_grove', 'plains', 'canyon'],
     seed: 4409,
     ringPlanetColor: 0x14b8a6,
     ringColor: 0x99f6e4,
-    hazardNote: 'Sistema Omicron-Cygnus. Abundante em Fungos Estelares, Cristais e asteroides espaciais em órbita.',
+    hazardNote: 'Florestas de esporos, grutas luminosas e abundância de Fungos Estelares e Cristais Energéticos.',
   },
   kronos: {
     id: 'kronos',
@@ -1091,10 +1743,11 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x5c3d15,
     surfaceTint: [0.96, 0.78, 0.42],
     rockTint: [0.58, 0.45, 0.28],
+    biomes: ['dunes', 'canyon', 'highlands', 'ashlands'],
     seed: 6123,
     ringPlanetColor: 0xeab308,
     ringColor: 0xfef08a,
-    hazardNote: 'Gravidade alta e veios massivos de Ouro e Titânio — ideal para comboios de HV e Nave Capital (CV).',
+    hazardNote: 'Dunas solares, cânions gigantes e cavernas auríferas — ideal para comboios de HV e Nave Capital.',
   },
   nyx: {
     id: 'nyx',
@@ -1114,14 +1767,97 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x261742,
     surfaceTint: [0.62, 0.52, 0.86],
     rockTint: [0.34, 0.28, 0.48],
+    biomes: ['crystal_grove', 'glacier', 'highlands', 'canyon'],
     seed: 9017,
     ringPlanetColor: 0x9333ea,
     ringColor: 0xd8b4fe,
-    hazardNote: 'Fronteira profunda de Omicron-Cygnus. Órbita repleta de asteroides de Ouro e patrulhas Zirax.',
+    hazardNote: 'Fronteira de Omicron-Cygnus. Bosques cristalinos, cavernas profundas e asteroides de Ouro em órbita.',
+  },
+  verdantia: {
+    id: 'verdantia',
+    systemId: 'helios_sys',
+    name: 'Sylva-Prime (Verdantia)',
+    subtitle: 'Selva Bioluminescente de Cavernas Vivas',
+    gravity: 16.0,
+    gravityLabel: '0.72g',
+    atmosphere: 'Rica em Oxigênio · Névoa Botânica',
+    o2DrainRate: 0.36,
+    daySkyHex: 0x144530,
+    sunsetSkyHex: 0x2d7a4f,
+    nightSkyHex: 0x04120c,
+    fogDensity: 0.0078,
+    sunColorHex: 0xe6ffdc,
+    hemiSkyHex: 0x4ade80,
+    hemiGroundHex: 0x143b24,
+    surfaceTint: [0.46, 0.94, 0.52],
+    rockTint: [0.32, 0.54, 0.38],
+    biomes: ['spore_forest', 'plains', 'crystal_grove', 'canyon', 'highlands'],
+    seed: 12451,
+    ringPlanetColor: 0x22c55e,
+    ringColor: 0x86efac,
+    hazardNote: 'Baixíssima perda de O₂, florestas densas de flora alienígena e redes extensas de cavernas cristalinas.',
+  },
+  solaris: {
+    id: 'solaris',
+    systemId: 'helios_sys',
+    name: 'Helios-V (Solaris)',
+    subtitle: 'Deserto Vítreo & Calderas de Magma',
+    gravity: 18.2,
+    gravityLabel: '0.82g',
+    atmosphere: 'Superaquecida · Brisa de Quartzo',
+    o2DrainRate: 1.02,
+    daySkyHex: 0x5c2b19,
+    sunsetSkyHex: 0xc2410c,
+    nightSkyHex: 0x140705,
+    fogDensity: 0.0088,
+    sunColorHex: 0xffedd5,
+    hemiSkyHex: 0xfb923c,
+    hemiGroundHex: 0x4a2012,
+    surfaceTint: [1.0, 0.68, 0.36],
+    rockTint: [0.56, 0.34, 0.24],
+    biomes: ['dunes', 'ashlands', 'canyon', 'highlands'],
+    seed: 15803,
+    ringPlanetColor: 0xf97316,
+    ringColor: 0xfdba74,
+    hazardNote: 'Dunas escaldantes e cavernas vulcânicas repletas de Ouro Estelar e Titânio. Sede aumenta mais rápido.',
+  },
+  thalassa: {
+    id: 'thalassa',
+    systemId: 'helios_sys',
+    name: 'Thalassa-IX (Abissal)',
+    subtitle: 'Cânions Glaciais & Grutas de Safira',
+    gravity: 13.0,
+    gravityLabel: '0.58g',
+    atmosphere: 'Fria e Cristalina · Névoa Salina',
+    o2DrainRate: 0.72,
+    daySkyHex: 0x12325c,
+    sunsetSkyHex: 0x2b598a,
+    nightSkyHex: 0x040917,
+    fogDensity: 0.0084,
+    sunColorHex: 0xe0f2fe,
+    hemiSkyHex: 0x38bdf8,
+    hemiGroundHex: 0x172b4d,
+    surfaceTint: [0.64, 0.86, 1.0],
+    rockTint: [0.34, 0.48, 0.72],
+    biomes: ['glacier', 'crystal_grove', 'canyon', 'plains', 'highlands'],
+    seed: 19309,
+    ringPlanetColor: 0x0ea5e9,
+    ringColor: 0x7dd3fc,
+    hazardNote: 'Cânions abissais congelados com cavernas enormes ricas em Gelo de O₂, Cristais Quânticos e Titânio.',
   },
 };
 
-export const PLANET_ORDER: PlanetId[] = ['kepler', 'gliese', 'vespera', 'aether', 'kronos', 'nyx'];
+export const PLANET_ORDER: PlanetId[] = [
+  'kepler',
+  'gliese',
+  'vespera',
+  'aether',
+  'kronos',
+  'nyx',
+  'verdantia',
+  'solaris',
+  'thalassa',
+];
 
 /** Exploration Points of Interest (POIs) with lootable rewards */
 export interface PoiRewardBundle {
@@ -1450,6 +2186,128 @@ export const PLANET_POIS: Record<PlanetId, PoiDefinition[]> = {
         blocks: [
           { block: BlockId.SPACE_GLASS, count: 8 },
           { block: BlockId.O2_GENERATOR, count: 1 },
+        ],
+      },
+    },
+  ],
+  verdantia: [
+    {
+      id: 'verdantia_biodome',
+      planetId: 'verdantia',
+      name: 'Estufa Botânica Perdida',
+      subtitle: 'Reserva orgânica e cristais energéticos de Sylva',
+      x: 34,
+      z: -36,
+      accentColor: '#22c55e',
+      rewards: {
+        water: 5,
+        food: 6,
+        energyCells: 3,
+        blocks: [
+          { block: BlockId.ALIEN_FLORA, count: 12 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 8 },
+          { block: BlockId.HYDROPONICS, count: 1 },
+        ],
+      },
+    },
+    {
+      id: 'verdantia_cave_camp',
+      planetId: 'verdantia',
+      name: 'Acampamento Espeleológico',
+      subtitle: 'Equipamento de exploração de cavernas profundas',
+      x: -44,
+      z: 38,
+      accentColor: '#c084fc',
+      guarded: true,
+      rewards: {
+        ammo: 24,
+        orbitalFuelCells: 3,
+        jumpFuelCells: 2,
+        blocks: [
+          { block: BlockId.TITANIUM_ORE, count: 12 },
+          { block: BlockId.GOLD_ORE, count: 6 },
+          { block: BlockId.BASE_LAMP, count: 4 },
+        ],
+      },
+    },
+  ],
+  solaris: [
+    {
+      id: 'solaris_array',
+      planetId: 'solaris',
+      name: 'Coletor Solar de Helios',
+      subtitle: 'Matriz energética em dunas de quartzo',
+      x: -36,
+      z: -40,
+      accentColor: '#f97316',
+      guarded: true,
+      rewards: {
+        energyCells: 5,
+        orbitalFuelCells: 4,
+        jumpFuelCells: 2,
+        blocks: [
+          { block: BlockId.SOLAR_PANEL, count: 2 },
+          { block: BlockId.GOLD_ORE, count: 12 },
+          { block: BlockId.TITANIUM_ORE, count: 10 },
+        ],
+      },
+    },
+    {
+      id: 'solaris_caldera',
+      planetId: 'solaris',
+      name: 'Depósito da Caldera',
+      subtitle: 'Reserva fortificada de ligas térmicas e salto',
+      x: 48,
+      z: -26,
+      accentColor: '#eab308',
+      guarded: true,
+      rewards: {
+        ammo: 30,
+        water: 5,
+        jumpFuelCells: 3,
+        blocks: [
+          { block: BlockId.GOLD_ORE, count: 14 },
+          { block: BlockId.SHIP_THRUSTER, count: 2 },
+        ],
+      },
+    },
+  ],
+  thalassa: [
+    {
+      id: 'thalassa_cryo_rig',
+      planetId: 'thalassa',
+      name: 'Sonda Abissal de Thalassa',
+      subtitle: 'Extratora criogênica na borda dos cânions de gelo',
+      x: 42,
+      z: 36,
+      accentColor: '#38bdf8',
+      rewards: {
+        water: 6,
+        orbitalFuelCells: 3,
+        energyCells: 3,
+        blocks: [
+          { block: BlockId.OXYGEN_ICE, count: 14 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 10 },
+          { block: BlockId.O2_GENERATOR, count: 1 },
+        ],
+      },
+    },
+    {
+      id: 'thalassa_sapphire_vault',
+      planetId: 'thalassa',
+      name: 'Cofre de Safira Quântica',
+      subtitle: 'Relíquia cristalina de dobra na fronteira Helios',
+      x: -48,
+      z: -28,
+      accentColor: '#a855f7',
+      guarded: true,
+      rewards: {
+        ammo: 28,
+        jumpFuelCells: 4,
+        blocks: [
+          { block: BlockId.JUMP_DRIVE, count: 1 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 14 },
+          { block: BlockId.GOLD_ORE, count: 8 },
         ],
       },
     },
@@ -1891,10 +2749,413 @@ export const PLANET_DUNGEONS: Record<PlanetId, DungeonDefinition[]> = {
       },
     },
   ],
+  verdantia: [
+    {
+      id: 'dng_verdantia_roots',
+      planetId: 'verdantia',
+      name: 'Gruta das Raízes Quânticas',
+      subtitle: 'Santuário subterrâneo Nv. 2 · Esporos, Cristais e Angelitas',
+      tier: 2,
+      x: 44,
+      z: 28,
+      accentColor: '#22c55e',
+      guardians: ['zirax_trooper', 'zirax_drone', 'zirax_mech'],
+      rewards: {
+        angelitas: 14,
+        credits: 340,
+        water: 5,
+        food: 5,
+        orbitalFuelCells: 3,
+        blocks: [
+          { block: BlockId.ENERGY_CRYSTAL, count: 14 },
+          { block: BlockId.ALIEN_FLORA, count: 12 },
+          { block: BlockId.TITANIUM_ORE, count: 12 },
+        ],
+      },
+    },
+    {
+      id: 'dng_verdantia_sanctum',
+      planetId: 'verdantia',
+      name: 'Cripta Esmeralda de Sylva',
+      subtitle: 'Cofre profundo Nv. 3 · Tecnologia de Dobra e Ouro',
+      tier: 3,
+      x: -46,
+      z: -36,
+      accentColor: '#c084fc',
+      guardians: ['zirax_trooper', 'zirax_mech', 'zirax_mech'],
+      rewards: {
+        angelitas: 18,
+        credits: 440,
+        ammo: 36,
+        jumpFuelCells: 3,
+        blocks: [
+          { block: BlockId.JUMP_DRIVE, count: 1 },
+          { block: BlockId.GOLD_ORE, count: 14 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 14 },
+        ],
+      },
+    },
+  ],
+  solaris: [
+    {
+      id: 'dng_solaris_furnace',
+      planetId: 'solaris',
+      name: 'Fornalha Subterrânea de Helios',
+      subtitle: 'Fortaleza térmica Nv. 3 · Ouro Estelar e Propulsores',
+      tier: 3,
+      x: -42,
+      z: 36,
+      accentColor: '#f97316',
+      guardians: ['zirax_trooper', 'zirax_mech', 'zirax_mech'],
+      rewards: {
+        angelitas: 18,
+        credits: 460,
+        ammo: 40,
+        orbitalFuelCells: 4,
+        jumpFuelCells: 3,
+        blocks: [
+          { block: BlockId.GOLD_ORE, count: 18 },
+          { block: BlockId.SHIP_THRUSTER, count: 3 },
+          { block: BlockId.BASE_HULL, count: 16 },
+        ],
+      },
+    },
+    {
+      id: 'dng_solaris_bunker',
+      planetId: 'solaris',
+      name: 'Bunker Solar de Quartzo',
+      subtitle: 'Depósito Zirax Nv. 2 · Células de Salto e Carga',
+      tier: 2,
+      x: 40,
+      z: -44,
+      accentColor: '#eab308',
+      guardians: ['zirax_drone', 'zirax_trooper', 'zirax_mech'],
+      rewards: {
+        angelitas: 14,
+        credits: 360,
+        water: 4,
+        energyCells: 4,
+        jumpFuelCells: 2,
+        blocks: [
+          { block: BlockId.CARGO_POD, count: 2 },
+          { block: BlockId.GOLD_ORE, count: 12 },
+          { block: BlockId.TITANIUM_ORE, count: 12 },
+        ],
+      },
+    },
+  ],
+  thalassa: [
+    {
+      id: 'dng_thalassa_trench',
+      planetId: 'thalassa',
+      name: 'Cripta da Fossa Criogênica',
+      subtitle: 'Laboratório abissal Nv. 2 · Gelo de O₂ e Cristais',
+      tier: 2,
+      x: 46,
+      z: -32,
+      accentColor: '#38bdf8',
+      guardians: ['zirax_drone', 'zirax_trooper', 'zirax_mech'],
+      rewards: {
+        angelitas: 15,
+        credits: 370,
+        water: 5,
+        orbitalFuelCells: 4,
+        blocks: [
+          { block: BlockId.OXYGEN_ICE, count: 16 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 14 },
+          { block: BlockId.SPACE_GLASS, count: 10 },
+        ],
+      },
+    },
+    {
+      id: 'dng_thalassa_citadel',
+      planetId: 'thalassa',
+      name: 'Cidadela de Safira Subterrânea',
+      subtitle: 'Cofre estelar Nv. 3 · Motor de Salto e Angelitas',
+      tier: 3,
+      x: -44,
+      z: 42,
+      accentColor: '#a855f7',
+      guardians: ['zirax_trooper', 'zirax_mech', 'zirax_mech'],
+      rewards: {
+        angelitas: 20,
+        credits: 480,
+        ammo: 38,
+        jumpFuelCells: 4,
+        blocks: [
+          { block: BlockId.JUMP_DRIVE, count: 1 },
+          { block: BlockId.GOLD_ORE, count: 14 },
+          { block: BlockId.ENERGY_CRYSTAL, count: 16 },
+        ],
+      },
+    },
+  ],
 };
 
+export interface VillageDefinition {
+  id: string;
+  planetId: PlanetId;
+  name: string;
+  subtitle: string;
+  x: number;
+  z: number;
+  accentColor: string;
+  isStarter?: boolean;
+}
+
+export interface VillageStatusInfo {
+  id: string;
+  name: string;
+  subtitle: string;
+  x: number;
+  z: number;
+  distance: number;
+  isStarter?: boolean;
+}
+
+const PROCEDURAL_VILLAGE_PREFIXES = [
+  'Entreposto Polaris',
+  'Colônia Comercial',
+  'Vila Mineradora',
+  'Cidadela Livre',
+  'Posto Avançado Talon',
+  'Estação Mercante',
+  'Refúgio de Fronteira',
+  'Bazar Espacial',
+];
+
+const PROCEDURAL_VILLAGE_SUFFIXES = [
+  'Alvorada',
+  'Horizonte',
+  'Vértice',
+  'Solis',
+  'Aurelia',
+  'Bastion',
+  'Zênite',
+  'Helios',
+  'Cérbero',
+  'Nova Esperança',
+  'Estrela Sul',
+  'Vanguard',
+];
+
+const PROCEDURAL_VILLAGE_SUBTITLES = [
+  'Zona segura com O₂, Comércio e Bancada de Leveis',
+  'Entreposto comercial planetário com recarga de O₂',
+  'Colônia ativa de exploradores e mercadores livres',
+  'Abrigo pressurizado de fronteira e troca de recursos',
+];
+
+/**
+ * Deterministically generate unlimited cities/settlements scattered across the infinite planet.
+ * Includes the handcrafted starter city near origin + procedural cities across all sectors.
+ */
+export function getPlanetVillagesAround(
+  planetId: PlanetId,
+  px: number,
+  pz: number,
+  sectorRadius = 2
+): VillageDefinition[] {
+  const starter = PLANET_VILLAGES[planetId];
+  const result: VillageDefinition[] = [
+    {
+      id: `city_${planetId}_starter`,
+      planetId,
+      name: starter.name,
+      subtitle: 'Entreposto Principal · Zona Segura, Comércio e Bancada',
+      x: starter.x,
+      z: starter.z,
+      accentColor: '#38bdf8',
+      isStarter: true,
+    },
+  ];
+
+  const sectorSize = 220;
+  const seed = PLANETS[planetId].seed + 19337;
+  const baseSx = Math.floor(px / sectorSize);
+  const baseSz = Math.floor(pz / sectorSize);
+
+  for (let dz = -sectorRadius; dz <= sectorRadius; dz++) {
+    for (let dx = -sectorRadius; dx <= sectorRadius; dx++) {
+      const sx = baseSx + dx;
+      const sz = baseSz + dz;
+      // Sector (0,0) already hosts the starter city
+      if (sx === 0 && sz === 0) continue;
+
+      const roll = poiHash(sx, sz, seed);
+      if (roll < 0.56) continue; // ~44% of sectors contain a procedural city/settlement
+
+      const ox = Math.round(sx * sectorSize + 36 + poiHash(sx, sz, seed + 17) * (sectorSize - 72));
+      const oz = Math.round(sz * sectorSize + 36 + poiHash(sx, sz, seed + 41) * (sectorSize - 72));
+      const prefIdx = Math.floor(poiHash(sx, sz, seed + 67) * PROCEDURAL_VILLAGE_PREFIXES.length);
+      const suffIdx = Math.floor(poiHash(sx, sz, seed + 97) * PROCEDURAL_VILLAGE_SUFFIXES.length);
+      const subIdx = Math.floor(poiHash(sx, sz, seed + 131) * PROCEDURAL_VILLAGE_SUBTITLES.length);
+      const sectorTag = `${sx >= 0 ? 'E' : 'O'}${Math.abs(sx)}-${sz >= 0 ? 'S' : 'N'}${Math.abs(sz)}`;
+
+      result.push({
+        id: `city_${planetId}_${sx}_${sz}`,
+        planetId,
+        name: `${PROCEDURAL_VILLAGE_PREFIXES[prefIdx]} ${PROCEDURAL_VILLAGE_SUFFIXES[suffIdx]} (${sectorTag})`,
+        subtitle: PROCEDURAL_VILLAGE_SUBTITLES[subIdx],
+        x: ox,
+        z: oz,
+        accentColor: '#38bdf8',
+      });
+    }
+  }
+
+  return result;
+}
+
+const PROCEDURAL_DUNGEON_ARCHETYPES: Array<{
+  title: string;
+  subtitleBase: string;
+  accentColor: string;
+  bonusBlock: BlockIdValue;
+  bonusBlockCount: number;
+}> = [
+  {
+    title: 'Catacumbas Zirax',
+    subtitleBase: 'Complexo subterrâneo hostil com cofre mineral',
+    accentColor: '#c084fc',
+    bonusBlock: BlockId.TITANIUM_ORE,
+    bonusBlockCount: 10,
+  },
+  {
+    title: 'Cofre do Reator Antigo',
+    subtitleBase: 'Câmara blindada com propulsores e energia',
+    accentColor: '#f43f5e',
+    bonusBlock: BlockId.SHIP_THRUSTER,
+    bonusBlockCount: 2,
+  },
+  {
+    title: 'Cripta Quântica Subterrânea',
+    subtitleBase: 'Ruína selada repleta de cristais e Angelitas',
+    accentColor: '#a855f7',
+    bonusBlock: BlockId.ENERGY_CRYSTAL,
+    bonusBlockCount: 12,
+  },
+  {
+    title: 'Bunker Aurífero de Fronteira',
+    subtitleBase: 'Depósito fortificado de Ouro Estelar e carga',
+    accentColor: '#eab308',
+    bonusBlock: BlockId.GOLD_ORE,
+    bonusBlockCount: 12,
+  },
+  {
+    title: 'Santuário Criogênico Perdido',
+    subtitleBase: 'Laboratório subterrâneo de suporte à vida',
+    accentColor: '#38bdf8',
+    bonusBlock: BlockId.OXYGEN_ICE,
+    bonusBlockCount: 12,
+  },
+  {
+    title: 'Fortaleza Tática Subterrânea',
+    subtitleBase: 'Guarnição Zirax com tecnologia de dobra',
+    accentColor: '#f97316',
+    bonusBlock: BlockId.CARGO_POD,
+    bonusBlockCount: 2,
+  },
+];
+
+/**
+ * Deterministically generate unlimited underground dungeons scattered across the infinite planet.
+ * Includes handcrafted starter dungeons in sector (0,0) + procedural dungeons across all sectors.
+ */
+export function getPlanetDungeonsAround(
+  planetId: PlanetId,
+  px: number,
+  pz: number,
+  sectorRadius = 2
+): DungeonDefinition[] {
+  const result: DungeonDefinition[] = [...(PLANET_DUNGEONS[planetId] || [])];
+  const sectorSize = 160;
+  const seed = PLANETS[planetId].seed + 31337;
+  const baseSx = Math.floor(px / sectorSize);
+  const baseSz = Math.floor(pz / sectorSize);
+
+  for (let dz = -sectorRadius; dz <= sectorRadius; dz++) {
+    for (let dx = -sectorRadius; dx <= sectorRadius; dx++) {
+      const sx = baseSx + dx;
+      const sz = baseSz + dz;
+      // Sector (0,0) already hosts the handcrafted starter dungeons
+      if (sx === 0 && sz === 0) continue;
+
+      const roll = poiHash(sx, sz, seed);
+      if (roll < 0.46) continue; // ~54% of sectors contain a procedural underground dungeon
+
+      const ox = Math.round(sx * sectorSize + 28 + poiHash(sx, sz, seed + 19) * (sectorSize - 56));
+      const oz = Math.round(sz * sectorSize + 28 + poiHash(sx, sz, seed + 37) * (sectorSize - 56));
+
+      // Keep a safe buffer away from any procedural city so terrain carving never clips a village plaza
+      const citySectorSize = 220;
+      const csx = Math.floor(ox / citySectorSize);
+      const csz = Math.floor(oz / citySectorSize);
+      const cSeed = PLANETS[planetId].seed + 19337;
+      if (!(csx === 0 && csz === 0) && poiHash(csx, csz, cSeed) >= 0.56) {
+        const cx = Math.round(csx * citySectorSize + 36 + poiHash(csx, csz, cSeed + 17) * (citySectorSize - 72));
+        const cz = Math.round(csz * citySectorSize + 36 + poiHash(csx, csz, cSeed + 41) * (citySectorSize - 72));
+        if (Math.hypot(ox - cx, oz - cz) < 34) continue;
+      }
+
+      const distFromOrigin = Math.hypot(ox, oz);
+      const tierRoll = poiHash(sx, sz, seed + 71);
+      const tier: 1 | 2 | 3 =
+        distFromOrigin > 380 || tierRoll > 0.72
+          ? 3
+          : distFromOrigin > 190 || tierRoll > 0.35
+            ? 2
+            : 1;
+
+      const archIdx = Math.floor(poiHash(sx, sz, seed + 109) * PROCEDURAL_DUNGEON_ARCHETYPES.length);
+      const arch = PROCEDURAL_DUNGEON_ARCHETYPES[archIdx];
+      const sectorTag = `${sx >= 0 ? 'E' : 'O'}${Math.abs(sx)}-${sz >= 0 ? 'S' : 'N'}${Math.abs(sz)}`;
+
+      const guardians: EnemyArchetype[] =
+        tier === 1
+          ? ['zirax_trooper', 'zirax_drone']
+          : tier === 2
+            ? ['zirax_trooper', 'zirax_drone', 'zirax_mech']
+            : ['zirax_trooper', 'zirax_mech', 'zirax_mech'];
+
+      const rewardBlocks: Array<{ block: BlockIdValue; count: number }> = [
+        { block: arch.bonusBlock, count: arch.bonusBlockCount },
+        { block: BlockId.BASE_HULL, count: 6 + tier * 3 },
+      ];
+      if (tier === 3) {
+        rewardBlocks.push({ block: BlockId.JUMP_DRIVE, count: 1 });
+      }
+
+      result.push({
+        id: `dng_proc_${planetId}_${sx}_${sz}`,
+        planetId,
+        name: `${arch.title} (${sectorTag})`,
+        subtitle: `Masmorra Nv. ${tier} · ${arch.subtitleBase}`,
+        tier,
+        x: ox,
+        z: oz,
+        accentColor: arch.accentColor,
+        guardians,
+        rewards: {
+          angelitas: 6 + tier * 4,
+          credits: 120 + tier * 110,
+          water: tier >= 2 ? 3 : 2,
+          food: tier >= 2 ? 3 : 2,
+          ammo: 18 + tier * 10,
+          energyCells: 1 + tier,
+          orbitalFuelCells: 1 + tier,
+          jumpFuelCells: tier >= 2 ? tier : 0,
+          blocks: rewardBlocks,
+        },
+      });
+    }
+  }
+
+  return result;
+}
+
 export function getPlanetDungeons(planetId: PlanetId): DungeonDefinition[] {
-  return PLANET_DUNGEONS[planetId] || [];
+  return getPlanetDungeonsAround(planetId, 0, 0, 1);
 }
 
 export interface DungeonStatusInfo {
@@ -1919,12 +3180,202 @@ export interface ActiveDungeonHud {
   vaultUnlocked: boolean;
 }
 
+export type OrbitalSiteKind = 'wreckage' | 'relay' | 'mining_rig' | 'monolith' | 'fuel_depot';
+
+export interface OrbitalSiteDefinition {
+  id: string;
+  planetId: PlanetId;
+  kind: OrbitalSiteKind;
+  name: string;
+  subtitle: string;
+  x: number;
+  y: number;
+  z: number;
+  accentColor: string;
+  guardians: EnemyArchetype[];
+  rewards: PoiRewardBundle & {
+    angelitas: number;
+    credits: number;
+  };
+}
+
+export interface OrbitalSiteStatusInfo {
+  id: string;
+  kind: OrbitalSiteKind;
+  name: string;
+  subtitle: string;
+  x: number;
+  y: number;
+  z: number;
+  accentColor: string;
+  explored: boolean;
+  distance: number;
+  guarded: boolean;
+  guardiansAlive: number;
+}
+
+const ORBITAL_SITE_TEMPLATES: Array<{
+  kind: OrbitalSiteKind;
+  title: string;
+  subtitle: string;
+  accentColor: string;
+  baseAngle: number;
+  radius: number;
+  yOffset: number;
+  guardians: EnemyArchetype[];
+  rewards: PoiRewardBundle & { angelitas: number; credits: number };
+}> = [
+  {
+    kind: 'wreckage',
+    title: 'Destroços de Cargueiro Estelar',
+    subtitle: 'Casco partido à deriva · Caixas de carga e propulsores recuperáveis',
+    accentColor: '#f59e0b',
+    baseAngle: 0.55,
+    radius: 86,
+    yOffset: 16,
+    guardians: ['zirax_space_drone', 'zirax_space_drone'],
+    rewards: {
+      angelitas: 9,
+      credits: 240,
+      ammo: 28,
+      orbitalFuelCells: 3,
+      jumpFuelCells: 2,
+      blocks: [
+        { block: BlockId.SHIP_THRUSTER, count: 2 },
+        { block: BlockId.BASE_HULL, count: 12 },
+        { block: BlockId.TITANIUM_ORE, count: 10 },
+      ],
+    },
+  },
+  {
+    kind: 'relay',
+    title: 'Satélite de Pesquisa Abandonado',
+    subtitle: 'Matriz solar silenciosa · Dados de telemetria e cristais quânticos',
+    accentColor: '#38bdf8',
+    baseAngle: 1.85,
+    radius: 104,
+    yOffset: 28,
+    guardians: ['zirax_space_drone'],
+    rewards: {
+      angelitas: 8,
+      credits: 210,
+      energyCells: 4,
+      orbitalFuelCells: 2,
+      blocks: [
+        { block: BlockId.ENERGY_CRYSTAL, count: 10 },
+        { block: BlockId.SOLAR_PANEL, count: 2 },
+        { block: BlockId.SPACE_GLASS, count: 8 },
+      ],
+    },
+  },
+  {
+    kind: 'mining_rig',
+    title: 'Plataforma de Mineração Orbital',
+    subtitle: 'Extratora acoplada a núcleo metálico · Ouro Estelar e Titânio',
+    accentColor: '#eab308',
+    baseAngle: 3.15,
+    radius: 122,
+    yOffset: 6,
+    guardians: ['zirax_space_drone', 'zirax_space_drone'],
+    rewards: {
+      angelitas: 11,
+      credits: 310,
+      ammo: 24,
+      orbitalFuelCells: 3,
+      blocks: [
+        { block: BlockId.GOLD_ORE, count: 12 },
+        { block: BlockId.TITANIUM_ORE, count: 14 },
+        { block: BlockId.CARGO_POD, count: 1 },
+      ],
+    },
+  },
+  {
+    kind: 'monolith',
+    title: 'Relíquia Orbital Antiga',
+    subtitle: 'Anel monolítico desconhecido · Alta assinatura de Dobra e Angelitas',
+    accentColor: '#c084fc',
+    baseAngle: 4.45,
+    radius: 140,
+    yOffset: 34,
+    guardians: ['zirax_space_drone', 'zirax_space_drone', 'zirax_space_drone'],
+    rewards: {
+      angelitas: 16,
+      credits: 420,
+      jumpFuelCells: 4,
+      energyCells: 4,
+      blocks: [
+        { block: BlockId.JUMP_DRIVE, count: 1 },
+        { block: BlockId.ENERGY_CRYSTAL, count: 14 },
+        { block: BlockId.GOLD_ORE, count: 8 },
+      ],
+    },
+  },
+  {
+    kind: 'fuel_depot',
+    title: 'Depósito Orbital de Combustível',
+    subtitle: 'Tanques pressurizados de reserva · Células Orbitais, Salto e O₂',
+    accentColor: '#22c55e',
+    baseAngle: 5.55,
+    radius: 92,
+    yOffset: -4,
+    guardians: [],
+    rewards: {
+      angelitas: 6,
+      credits: 170,
+      water: 4,
+      food: 4,
+      orbitalFuelCells: 5,
+      jumpFuelCells: 3,
+      blocks: [
+        { block: BlockId.OXYGEN_ICE, count: 10 },
+        { block: BlockId.O2_GENERATOR, count: 1 },
+      ],
+    },
+  },
+];
+
+export function getPlanetOrbitalSites(planetId: PlanetId): OrbitalSiteDefinition[] {
+  const planet = PLANETS[planetId];
+  const seed = planet.seed + 5151;
+  const angleOffset = (seed % 360) * (Math.PI / 180);
+
+  return ORBITAL_SITE_TEMPLATES.map((tpl, idx) => {
+    const jitterAngle = (poiHash(idx + 1, seed, 11) - 0.5) * 0.35;
+    const angle = tpl.baseAngle + angleOffset + jitterAngle;
+    const r = tpl.radius + Math.round((poiHash(idx + 3, seed, 23) - 0.5) * 18);
+    let x = Math.round(Math.cos(angle) * r);
+    let z = Math.round(Math.sin(angle) * r);
+    const y = Math.round(tpl.yOffset + (poiHash(idx + 5, seed, 37) - 0.5) * 12);
+
+    // Ensure clean separation from Polaris Orbital Station at (0, 12, -58)
+    if (Math.hypot(x - ORBITAL_STATION_POS.x, z - ORBITAL_STATION_POS.z) < 42) {
+      z += 48;
+      x += 24;
+    }
+
+    return {
+      id: `orb_${planetId}_${tpl.kind}`,
+      planetId,
+      kind: tpl.kind,
+      name: `${tpl.title} · ${planet.name}`,
+      subtitle: tpl.subtitle,
+      x,
+      y,
+      z,
+      accentColor: tpl.accentColor,
+      guardians: tpl.guardians,
+      rewards: tpl.rewards,
+    };
+  });
+}
+
 export interface AutoSaveSummary {
   savedAt: number;
   planetId: PlanetId;
   playerName: string;
   gameMode: GameMode;
   difficulty: DifficultyLevel;
+  modularDifficulty?: ModularDifficultyConfig;
   playerLevel: number;
   credits: number;
 }
@@ -2816,13 +4267,18 @@ export const WANTED_LEVEL_LABELS: Record<number, string> = {
 export interface HudSnapshot {
   gameMode: GameMode;
   difficulty: DifficultyLevel;
+  modularDifficulty: ModularDifficultyConfig;
   dayCycleMinutes: number;
   creativeFly: boolean;
   customBlueprints: CustomBlueprint[];
-  // Level progression & Economy
+  // Level progression, Skill Tree, Tech Unlocks & Economy
   playerLevel: number;
   playerXp: number;
   xpToNextLevel: number;
+  skillPointsAvailable: number;
+  unlockedSkills: string[];
+  unlockedTechs: string[];
+  lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null;
   angelitas: number;
   credits: number;
   maxHealth: number;
@@ -2854,7 +4310,8 @@ export interface HudSnapshot {
     z: number;
     color: string;
     distance: number;
-    kind: 'station' | 'asteroid' | 'planet';
+    kind: 'station' | 'asteroid' | 'planet' | 'orbital_site';
+    explored?: boolean;
   }>;
   targetedEnemy: { name: string; hp: number; maxHp: number; provoked: boolean } | null;
   // No Man's Sky-style Zirax Wanted Level (0..5)
@@ -2874,8 +4331,11 @@ export interface HudSnapshot {
   introCaption: string | null;
   nearLootPoi: { id: string; name: string } | null;
   nearDungeonVault: { id: string; name: string; locked: boolean; guardiansAlive: number } | null;
+  nearOrbitalSite: { id: string; name: string; locked: boolean; guardiansAlive: number } | null;
   activeDungeon: ActiveDungeonHud | null;
   dungeons: DungeonStatusInfo[];
+  villages: VillageStatusInfo[];
+  orbitalSites: OrbitalSiteStatusInfo[];
   lastAutoSaveAt: number | null;
   vitalAlerts: {
     oxygen: 'ok' | 'low' | 'critical';
@@ -2903,6 +4363,9 @@ export interface HudSnapshot {
   nearHydroponics: boolean;
   nearSolar: boolean;
   planetId: PlanetId;
+  currentBiomeName: string;
+  currentBiomeColor: string;
+  isUnderground: boolean;
   timeOfDay: number;
   isNight: boolean;
   altitude: number;

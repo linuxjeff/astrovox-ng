@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { ATLAS_COLS, ATLAS_ROWS } from './textures';
 import {
+  BIOMES,
+  BiomeConfig,
+  BiomeId,
   BLOCK_DEFS,
   BlockId,
   BlockIdValue,
   BlueprintItem,
   DungeonDefinition,
-  getPlanetDungeons,
+  getPlanetDungeonsAround,
   NearbyBuildableShip,
+  PLANET_VILLAGES,
   PLANETS,
   PlanetConfig,
   PlanetId,
@@ -54,6 +58,44 @@ function fbm2D(x: number, z: number, seed: number): number {
     valueNoise2D(x * 0.075, z * 0.075, seed + 17) * 0.28 +
     valueNoise2D(x * 0.16, z * 0.16, seed + 43) * 0.12
   );
+}
+
+function hash3(x: number, y: number, z: number, seed: number): number {
+  let n =
+    Math.imul(x, 374761393) +
+    Math.imul(y, 1274126177) +
+    Math.imul(z, 668265263) +
+    Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function valueNoise3D(x: number, y: number, z: number, seed: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const zi = Math.floor(z);
+  const xf = smoothstep(x - xi);
+  const yf = smoothstep(y - yi);
+  const zf = smoothstep(z - zi);
+
+  const c000 = hash3(xi, yi, zi, seed);
+  const c100 = hash3(xi + 1, yi, zi, seed);
+  const c010 = hash3(xi, yi + 1, zi, seed);
+  const c110 = hash3(xi + 1, yi + 1, zi, seed);
+  const c001 = hash3(xi, yi, zi + 1, seed);
+  const c101 = hash3(xi + 1, yi, zi + 1, seed);
+  const c011 = hash3(xi, yi + 1, zi + 1, seed);
+  const c111 = hash3(xi + 1, yi + 1, zi + 1, seed);
+
+  const x00 = c000 + (c100 - c000) * xf;
+  const x10 = c010 + (c110 - c010) * xf;
+  const x01 = c001 + (c101 - c001) * xf;
+  const x11 = c011 + (c111 - c011) * xf;
+
+  const y0 = x00 + (x10 - x00) * yf;
+  const y1 = x01 + (x11 - x01) * yf;
+  return y0 + (y1 - y0) * zf;
 }
 
 export interface ChunkData {
@@ -255,6 +297,54 @@ export class VoxelWorld {
     return (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
   }
 
+  /** Sample macro planetary biome with smooth transition factor for height & tint blending */
+  private sampleBiomeField(wx: number, wz: number): {
+    primary: BiomeConfig;
+    secondary: BiomeConfig;
+    blend: number;
+  } {
+    const list = this.planet.biomes;
+    const count = list.length;
+    if (count <= 1) {
+      const only = BIOMES[list[0] ?? 'plains'];
+      return { primary: only, secondary: only, blend: 0 };
+    }
+    const seed = this.planet.seed;
+    // Smooth warped climate field so each biome spans ~75-130 blocks cleanly
+    const warpX = (valueNoise2D(wx * 0.011, wz * 0.011, seed + 2201) - 0.5) * 26;
+    const warpZ = (valueNoise2D(wx * 0.011, wz * 0.011, seed + 2237) - 0.5) * 26;
+    const raw = valueNoise2D((wx + warpX) * 0.0068, (wz + warpZ) * 0.0068, seed + 2293);
+    const scaled = Math.max(0, Math.min(count - 1.0001, raw * count));
+    const idx0 = Math.floor(scaled);
+    const idx1 = Math.min(count - 1, idx0 + 1);
+    const frac = scaled - idx0;
+    // Concentrate blending near borders so biome cores feel distinct and transitions remain smooth
+    const blend = smoothstep(Math.max(0, Math.min(1, (frac - 0.28) / 0.44)));
+    return {
+      primary: BIOMES[list[idx0] as BiomeId],
+      secondary: BIOMES[list[idx1] as BiomeId],
+      blend,
+    };
+  }
+
+  public getBiomeAt(wx: number, wz: number): BiomeConfig {
+    const sample = this.sampleBiomeField(wx, wz);
+    return sample.blend >= 0.5 ? sample.secondary : sample.primary;
+  }
+
+  public getBiomeSurfaceTint(wx: number, wz: number): [number, number, number] {
+    const { primary, secondary, blend } = this.sampleBiomeField(wx, wz);
+    const pt = this.planet.surfaceTint;
+    const bR = primary.surfaceTint[0] * (1 - blend) + secondary.surfaceTint[0] * blend;
+    const bG = primary.surfaceTint[1] * (1 - blend) + secondary.surfaceTint[1] * blend;
+    const bB = primary.surfaceTint[2] * (1 - blend) + secondary.surfaceTint[2] * blend;
+    return [
+      Math.min(1.25, pt[0] * 0.52 + bR * 0.52),
+      Math.min(1.25, pt[1] * 0.52 + bG * 0.52),
+      Math.min(1.25, pt[2] * 0.52 + bB * 0.52),
+    ];
+  }
+
   private getCraterInfo(wx: number, wz: number): { cx: number; cz: number; radius: number; dist: number } | null {
     const cellSize = 36;
     const cellX = Math.floor(wx / cellSize);
@@ -273,7 +363,11 @@ export class VoxelWorld {
   public getTerrainHeight(wx: number, wz: number): number {
     const seed = this.planet.seed;
     const distFromSpawn = Math.hypot(wx - 4, wz - 4);
-    const baseHeight = 11;
+    const baseHeight = 14;
+
+    const { primary, secondary, blend } = this.sampleBiomeField(wx, wz);
+    const biomeHeightOffset = primary.heightOffset * (1 - blend) + secondary.heightOffset * blend;
+    const biomeRoughness = primary.roughnessMult * (1 - blend) + secondary.roughnessMult * blend;
 
     // Multi-scale realistic planetary geology: sweeping continents + ridged mountains + rolling valleys
     const continental = valueNoise2D(wx * 0.0046, wz * 0.0046, seed + 101);
@@ -282,17 +376,27 @@ export class VoxelWorld {
     const ridge = Math.pow(1 - Math.abs(ridgeRaw * 2 - 1), 2.15);
     const detail = valueNoise2D(wx * 0.085, wz * 0.085, seed + 613);
 
-    // Mountain amplitude scales smoothly with continental elevation for natural plains & ranges
-    const mountainMask = smoothstep(Math.max(0, Math.min(1, (continental - 0.36) / 0.44)));
+    // Mountain amplitude scales smoothly with continental elevation & biome roughness
+    const mountainMask = smoothstep(Math.max(0, Math.min(1, (continental - 0.34) / 0.44)));
     let h =
       baseHeight +
-      (continental - 0.46) * 16 +
-      (mediumHills - 0.5) * 9.5 +
-      ridge * mountainMask * 20.5 +
+      biomeHeightOffset +
+      (continental - 0.46) * 14 * biomeRoughness +
+      (mediumHills - 0.5) * 9.0 * biomeRoughness +
+      ridge * mountainMask * 19.5 * biomeRoughness +
       (detail - 0.5) * 2.1;
 
-    // Gentle canyon/valley carving in low continental basins
-    if (continental < 0.32) {
+    // Terraced mesa / canyon carving inside Canyon biomes & low continental basins
+    const isCanyon = primary.id === 'canyon' || secondary.id === 'canyon';
+    if (isCanyon) {
+      const canyonWeight =
+        (primary.id === 'canyon' ? 1 - blend : 0) + (secondary.id === 'canyon' ? blend : 0);
+      const gorgeRaw = Math.abs(valueNoise2D(wx * 0.022, wz * 0.022, seed + 1451) * 2 - 1);
+      if (gorgeRaw < 0.24) {
+        const carve = smoothstep((0.24 - gorgeRaw) / 0.24);
+        h -= carve * 7.2 * canyonWeight;
+      }
+    } else if (continental < 0.32) {
       const basin = smoothstep((0.32 - continental) / 0.32);
       h -= basin * 3.8;
     }
@@ -309,14 +413,54 @@ export class VoxelWorld {
       }
     }
 
-    // Gentle crash-landing impact basin around (4, 4)
-    if (distFromSpawn < 13) {
-      const blend = smoothstep(Math.max(0, (distFromSpawn - 4.8) / 8.2));
-      const crashFloor = distFromSpawn < 3.6 ? baseHeight - 1 : baseHeight;
-      h = crashFloor * (1 - blend) + h * blend;
+    // Gentle crash-landing impact basin around (4, 4) — keep original height=11 so spawn/pod stay exact
+    if (distFromSpawn < 15) {
+      const blendSpawn = smoothstep(Math.max(0, (distFromSpawn - 4.8) / 10.2));
+      const crashFloor = distFromSpawn < 3.6 ? 10 : 11;
+      h = crashFloor * (1 - blendSpawn) + h * blendSpawn;
     }
 
-    return Math.max(3, Math.min(46, Math.round(h)));
+    return Math.max(4, Math.min(48, Math.round(h)));
+  }
+
+  /** Fast deterministic 3D cave test: winding tunnels + deep domed caverns + natural cave mouths */
+  private isCaveAir(
+    wx: number,
+    y: number,
+    wz: number,
+    surfaceY: number,
+    caveDensity: number,
+    allowSurfaceBreach: boolean,
+  ): boolean {
+    if (y <= 1) return false; // Unbreakable bedrock floor
+    if (!allowSurfaceBreach && y >= surfaceY - 1) return false;
+    if (y > surfaceY) return false;
+
+    const seed = this.planet.seed;
+
+    // 1. Winding 3D spaghetti tunnel network (two-field intersection)
+    const n1 = valueNoise3D(wx * 0.068, y * 0.095, wz * 0.068, seed + 5101) - 0.5;
+    const n2 = valueNoise3D(wx * 0.068 + 19.3, y * 0.095 + 7.1, wz * 0.068 - 13.7, seed + 5209) - 0.5;
+    const tunnelDistSq = n1 * n1 + n2 * n2;
+    const tunnelRadiusSq = 0.0125 * caveDensity;
+    if (tunnelDistSq < tunnelRadiusSq) {
+      // Near surface only breach where natural hillside/canyon cave entrances occur
+      if (y >= surfaceY - 2) {
+        if (!allowSurfaceBreach) return false;
+        const mouthField = valueNoise2D(wx * 0.024, wz * 0.024, seed + 5303);
+        return mouthField > 0.62;
+      }
+      return true;
+    }
+
+    // 2. Deeper spacious underground caverns (cheese chambers)
+    if (y >= 3 && y <= surfaceY - 4) {
+      const chamber = valueNoise3D(wx * 0.044, y * 0.062, wz * 0.044, seed + 5417);
+      const chamberThreshold = 0.775 - (caveDensity - 1.0) * 0.045;
+      if (chamber > chamberThreshold) return true;
+    }
+
+    return false;
   }
 
   public getDungeonLayout(def: DungeonDefinition): DungeonLayout {
@@ -343,11 +487,10 @@ export class VoxelWorld {
     cz: number,
     setLocal: (lx: number, y: number, lz: number, id: number) => void,
   ) {
-    const dungeons = getPlanetDungeons(this.planetId);
-    if (dungeons.length === 0) return;
-
     const baseWx = cx * CHUNK_SIZE;
     const baseWz = cz * CHUNK_SIZE;
+    const dungeons = getPlanetDungeonsAround(this.planetId, baseWx + 8, baseWz + 8, 1);
+    if (dungeons.length === 0) return;
 
     for (const def of dungeons) {
       // Quick AABB rejection against dungeon footprint (dx in [-8, 8], dz in [-12, 18])
@@ -493,42 +636,97 @@ export class VoxelWorld {
     }
     const hAt = (lx: number, lz: number) => heights[(lz + 1) * (CHUNK_SIZE + 2) + (lx + 1)];
 
+    const starterVillage = PLANET_VILLAGES[this.planetId];
+
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
       for (let lz = 0; lz < CHUNK_SIZE; lz++) {
         const wx = baseWx + lx;
         const wz = baseWz + lz;
         const surfaceY = hAt(lx, lz);
+        const biome = this.getBiomeAt(wx, wz);
         const slope = Math.max(
           Math.abs(surfaceY - hAt(lx - 1, lz)),
           Math.abs(surfaceY - hAt(lx + 1, lz)),
           Math.abs(surfaceY - hAt(lx, lz - 1)),
           Math.abs(surfaceY - hAt(lx, lz + 1)),
         );
-        const isExposedCliff = slope >= 3 || surfaceY >= 31;
+        const isExposedCliff = slope >= 3 || surfaceY >= 33;
+        const distSpawn = Math.hypot(wx - 4, wz - 4);
+        const distStarterVillage = Math.hypot(wx - starterVillage.x, wz - starterVillage.z);
+        const allowCaves = distSpawn > 14 && distStarterVillage > 14;
+        const allowSurfaceBreach = allowCaves && (biome.id === 'canyon' || biome.id === 'highlands' || slope >= 2 || surfaceY >= 16);
+
+        let surfaceBreachedByCave = false;
 
         for (let y = 0; y <= surfaceY; y++) {
+          if (allowCaves && this.isCaveAir(wx, y, wz, surfaceY, biome.caveDensity, allowSurfaceBreach)) {
+            setLocal(lx, y, lz, BlockId.AIR);
+            if (y === surfaceY) surfaceBreachedByCave = true;
+            continue;
+          }
+
           let block: number = BlockId.ALIEN_ROCK;
           if (y === surfaceY) {
             block = isExposedCliff ? BlockId.ALIEN_ROCK : BlockId.REGOLITH;
-            if (this.planetId === 'vespera' && surfaceY <= 7) {
+            if ((this.planetId === 'vespera' || this.planetId === 'solaris' || biome.magmaFloor) && surfaceY <= 10) {
               block = BlockId.MAGMA_ROCK;
             }
-            if ((this.planetId === 'gliese' || this.planetId === 'nyx') && surfaceY <= 8) {
+            if ((this.planetId === 'gliese' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'glacier') && surfaceY <= 12) {
               block = BlockId.OXYGEN_ICE;
             }
           } else if (y >= surfaceY - (isExposedCliff ? 0 : 2)) {
             block = BlockId.REGOLITH;
           } else {
             const r = hash2(wx * 3 + y * 13, wz * 5 - y * 7, seed + 555);
-            const goldThreshold = this.planetId === 'kronos' ? 0.935 : 0.965;
-            const crystalThreshold = this.planetId === 'aether' || this.planetId === 'nyx' ? 0.885 : 0.915;
+            const goldBase = this.planetId === 'kronos' || this.planetId === 'solaris' ? 0.93 : 0.962;
+            const goldThreshold = Math.max(0.89, goldBase - biome.goldBoost - (y <= 8 ? 0.015 : 0));
+            const crystalBase =
+              this.planetId === 'aether' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'crystal_grove'
+                ? 0.875
+                : 0.915;
             if (r > goldThreshold) block = BlockId.GOLD_ORE;
-            else if (r > crystalThreshold) block = BlockId.ENERGY_CRYSTAL;
-            else if (r > 0.84) block = BlockId.TITANIUM_ORE;
-            else if ((this.planetId === 'gliese' || this.planetId === 'nyx') && r > 0.78) block = BlockId.OXYGEN_ICE;
+            else if (r > crystalBase) block = BlockId.ENERGY_CRYSTAL;
+            else if (r > 0.835) block = BlockId.TITANIUM_ORE;
+            else if ((this.planetId === 'gliese' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'glacier') && r > 0.77) {
+              block = BlockId.OXYGEN_ICE;
+            } else if ((biome.magmaFloor || this.planetId === 'vespera' || this.planetId === 'solaris') && y <= 5 && r > 0.72) {
+              block = BlockId.MAGMA_ROCK;
+            }
           }
           setLocal(lx, y, lz, block);
         }
+
+        // Enrich exposed cave ceilings & floors with bioluminescent crystals, magma fissures, or ice stalagmites
+        if (allowCaves) {
+          for (let y = 2; y <= surfaceY - 2; y++) {
+            const cur = voxels[this.blockIndex(lx, y, lz)];
+            if (cur === BlockId.AIR) continue;
+            const above = voxels[this.blockIndex(lx, y + 1, lz)];
+            const below = voxels[this.blockIndex(lx, y - 1, lz)];
+            if (above === BlockId.AIR) {
+              // Cave floor
+              const floorRoll = hash3(wx, y, wz, seed + 6101);
+              if ((biome.magmaFloor || this.planetId === 'vespera' || this.planetId === 'solaris') && y <= 6 && floorRoll > 0.78) {
+                setLocal(lx, y, lz, BlockId.MAGMA_ROCK);
+              } else if ((biome.id === 'glacier' || this.planetId === 'gliese' || this.planetId === 'thalassa') && floorRoll > 0.82) {
+                setLocal(lx, y, lz, BlockId.OXYGEN_ICE);
+              } else if (floorRoll > 0.945) {
+                setLocal(lx, y + 1, lz, BlockId.ENERGY_CRYSTAL);
+              } else if (floorRoll < 0.045) {
+                setLocal(lx, y, lz, y <= 8 ? BlockId.GOLD_ORE : BlockId.TITANIUM_ORE);
+              }
+            } else if (below === BlockId.AIR) {
+              // Cave ceiling: glowing crystals for natural underground sightlines
+              const ceilRoll = hash3(wx, y, wz, seed + 6217);
+              const crystalCeilThresh = biome.id === 'crystal_grove' || this.planetId === 'verdantia' ? 0.92 : 0.962;
+              if (ceilRoll > crystalCeilThresh) {
+                setLocal(lx, y, lz, BlockId.ENERGY_CRYSTAL);
+              }
+            }
+          }
+        }
+
+        if (surfaceBreachedByCave) continue;
 
         // Grounded Crashed Meteorite Deposits nestled inside planetary craters (ZERO floating objects in sky!)
         const crater = this.getCraterInfo(wx, wz);
@@ -548,30 +746,34 @@ export class VoxelWorld {
           continue;
         }
 
-        // Grounded natural surface flora (food), ice (water), crystal outcrops & ore boulders
-        const distSpawn = Math.hypot(wx - 4, wz - 4);
+        // Grounded natural surface biome flora (food), ice (water), crystal spires & ore boulders
         if (distSpawn > 9 && slope <= 2) {
           const featureRoll = hash2(wx, wz, seed + 888);
-          if (featureRoll > 0.988 && surfaceY < 32) {
-            const spireHeight = 2 + Math.floor(hash2(wx, wz, seed + 889) * 2);
+          const crystalCut = 1 - biome.crystalChance;
+          if (featureRoll > crystalCut && surfaceY < 36) {
+            const spireHeight = 2 + Math.floor(hash2(wx, wz, seed + 889) * (biome.id === 'crystal_grove' ? 3 : 2));
             const spireBlock =
-              this.planetId === 'gliese'
+              biome.id === 'glacier' || this.planetId === 'gliese'
                 ? BlockId.OXYGEN_ICE
-                : (this.planetId === 'vespera' || this.planetId === 'kronos') && featureRoll > 0.993
+                : (biome.magmaFloor || this.planetId === 'vespera' || this.planetId === 'kronos' || this.planetId === 'solaris') &&
+                    featureRoll > crystalCut + biome.crystalChance * 0.55
                   ? BlockId.GOLD_ORE
                   : BlockId.ENERGY_CRYSTAL;
             for (let sy = 1; sy <= spireHeight; sy++) {
               setLocal(lx, surfaceY + sy, lz, spireBlock);
             }
-          } else if (featureRoll < 0.015 && surfaceY < 30) {
-            setLocal(lx, surfaceY + 1, lz, BlockId.TITANIUM_ORE);
-          } else if (
-            featureRoll >= 0.015 &&
-            featureRoll < (this.planetId === 'aether' ? 0.052 : 0.034) &&
-            surfaceY < 28
-          ) {
+          } else if (featureRoll < 0.016 && surfaceY < 34) {
+            setLocal(lx, surfaceY + 1, lz, biome.id === 'highlands' || biome.id === 'canyon' ? BlockId.GOLD_ORE : BlockId.TITANIUM_ORE);
+          } else if (featureRoll >= 0.016 && featureRoll < 0.016 + biome.floraChance && surfaceY < 32) {
             setLocal(lx, surfaceY + 1, lz, BlockId.ALIEN_FLORA);
-          } else if (featureRoll >= 0.034 && featureRoll < 0.046 && surfaceY < 28) {
+            if (biome.id === 'spore_forest' && hash2(wx, wz, seed + 899) > 0.62) {
+              setLocal(lx, surfaceY + 2, lz, BlockId.ALIEN_FLORA);
+            }
+          } else if (
+            featureRoll >= 0.016 + biome.floraChance &&
+            featureRoll < 0.016 + biome.floraChance + biome.iceChance &&
+            surfaceY < 32
+          ) {
             setLocal(lx, surfaceY + 1, lz, BlockId.OXYGEN_ICE);
           }
         }
@@ -1118,16 +1320,24 @@ export class VoxelWorld {
 
   private getVoxelColorTint(blockId: number, wx: number, y: number, wz: number): [number, number, number] {
     if (blockId === BlockId.REGOLITH) {
-      const base = this.planet.surfaceTint;
+      const base = this.getBiomeSurfaceTint(wx, wz);
       const macro = valueNoise2D(wx * 0.011, wz * 0.011, this.planet.seed + 701);
       const shift = 0.88 + macro * 0.22 + Math.min(0.1, Math.max(-0.08, (y - 12) * 0.0045));
       const warm = 0.94 + macro * 0.11;
       return [base[0] * shift * warm, base[1] * shift, base[2] * shift * (1.06 - macro * 0.1)];
     }
     if (blockId === BlockId.ALIEN_ROCK) {
-      const base = this.planet.rockTint;
+      const { primary, secondary, blend } = this.sampleBiomeField(wx, wz);
+      const pr = this.planet.rockTint;
+      const bR = primary.rockTint[0] * (1 - blend) + secondary.rockTint[0] * blend;
+      const bG = primary.rockTint[1] * (1 - blend) + secondary.rockTint[1] * blend;
+      const bB = primary.rockTint[2] * (1 - blend) + secondary.rockTint[2] * blend;
       const strata = 0.9 + Math.sin(y * 0.62 + valueNoise2D(wx * 0.025, wz * 0.025, this.planet.seed + 733) * 2.2) * 0.09;
-      return [base[0] * strata, base[1] * strata, base[2] * strata];
+      return [
+        (pr[0] * 0.56 + bR * 0.44) * strata,
+        (pr[1] * 0.56 + bG * 0.44) * strata,
+        (pr[2] * 0.56 + bB * 0.44) * strata,
+      ];
     }
     return [1, 1, 1];
   }
@@ -1335,6 +1545,104 @@ export class VoxelWorld {
       }
     }
     return null;
+  }
+
+  /**
+   * Exact 3D DDA voxel line-of-sight check between two world points.
+   * Returns false if ANY solid block (terrain, cave ceiling, bunker/base wall) obstructs the segment.
+   */
+  public hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const totalDist = Math.hypot(dx, dy, dz);
+    if (totalDist < 0.35) return true;
+
+    const invDist = 1 / totalDist;
+    const dirX = dx * invDist;
+    const dirY = dy * invDist;
+    const dirZ = dz * invDist;
+
+    let x = Math.floor(from.x);
+    let y = Math.floor(from.y);
+    let z = Math.floor(from.z);
+    const endX = Math.floor(to.x);
+    const endY = Math.floor(to.y);
+    const endZ = Math.floor(to.z);
+
+    const stepX = dirX > 0 ? 1 : -1;
+    const stepY = dirY > 0 ? 1 : -1;
+    const stepZ = dirZ > 0 ? 1 : -1;
+
+    const tDeltaX = dirX !== 0 ? Math.abs(1 / dirX) : 1e9;
+    const tDeltaY = dirY !== 0 ? Math.abs(1 / dirY) : 1e9;
+    const tDeltaZ = dirZ !== 0 ? Math.abs(1 / dirZ) : 1e9;
+
+    let tMaxX = dirX !== 0 ? (dirX > 0 ? x + 1 - from.x : from.x - x) * tDeltaX : 1e9;
+    let tMaxY = dirY !== 0 ? (dirY > 0 ? y + 1 - from.y : from.y - y) * tDeltaY : 1e9;
+    let tMaxZ = dirZ !== 0 ? (dirZ > 0 ? z + 1 - from.z : from.z - z) * tDeltaZ : 1e9;
+
+    const maxSteps = Math.min(200, Math.ceil(totalDist * 3) + 8);
+    let dist = 0;
+
+    for (let i = 0; i < maxSteps; i++) {
+      if (dist >= totalDist - 0.12) return true;
+      if (i > 0 && !(x === endX && y === endY && z === endZ)) {
+        if (y >= 0 && y < WORLD_HEIGHT) {
+          const cx = Math.floor(x / CHUNK_SIZE);
+          const cz = Math.floor(z / CHUNK_SIZE);
+          const chunk = this.chunks.get(this.chunkKey(cx, cz));
+          if (chunk) {
+            const lx = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            const lz = ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+            const blk = chunk.voxels[this.blockIndex(lx, y, lz)] as BlockIdValue;
+            if (blk !== BlockId.AIR && BLOCK_DEFS[blk]?.solid) {
+              return false;
+            }
+          } else {
+            // Unloaded chunk fallback: treat anything at or below terrain height as solid ground
+            if (y <= this.getTerrainHeight(x, z)) {
+              return false;
+            }
+          }
+        }
+      }
+
+      if (tMaxX < tMaxY) {
+        if (tMaxX < tMaxZ) {
+          x += stepX;
+          dist = tMaxX;
+          tMaxX += tDeltaX;
+        } else {
+          z += stepZ;
+          dist = tMaxZ;
+          tMaxZ += tDeltaZ;
+        }
+      } else if (tMaxY < tMaxZ) {
+        y += stepY;
+        dist = tMaxY;
+        tMaxY += tDeltaY;
+      } else {
+        z += stepZ;
+        dist = tMaxZ;
+        tMaxZ += tDeltaZ;
+      }
+    }
+    return true;
+  }
+
+  /** Detect whether a world coordinate is sheltered underground (cave, tunnel, or underground dungeon) */
+  public isPointUnderground(wx: number, wy: number, wz: number): boolean {
+    const ix = Math.floor(wx);
+    const iy = Math.floor(wy);
+    const iz = Math.floor(wz);
+    const surfaceY = this.getTerrainHeight(ix, iz);
+    if (iy >= surfaceY) return false;
+    const maxCheck = Math.min(WORLD_HEIGHT - 1, Math.max(surfaceY + 1, iy + 18));
+    for (let y = iy + 2; y <= maxCheck; y++) {
+      if (this.isSolidAt(ix, y, iz)) return true;
+    }
+    return false;
   }
 
   public isNearBlockSet(set: Set<string>, x: number, y: number, z: number, radius: number): boolean {

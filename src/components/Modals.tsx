@@ -24,6 +24,12 @@ import {
   Lock,
   Backpack,
   Save,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Gem,
+  FlaskConical,
+  TrendingDown,
 } from 'lucide-react';
 import {
   BLOCK_DEFS,
@@ -31,14 +37,20 @@ import {
   BLUEPRINTS,
   ChatMessage,
   CustomBlueprint,
+  DIFFICULTY_SETTINGS,
+  DifficultyLevel,
   GameMode,
   GamePhase,
+  getTechForRecipe,
+  isRecipeTechUnlocked,
+  ModularDifficultyConfig,
   PLANETS,
   QUALITY_SETTINGS,
   QualityPreset,
   RECIPES,
   RemotePlayerInfo,
 } from '../game/types';
+import { ModularDifficultyEditor } from './ModularDifficultyEditor';
 
 interface CraftModalProps {
   gameMode: GameMode;
@@ -55,8 +67,12 @@ interface CraftModalProps {
   weaponTier: number;
   o2TankTier: number;
   hasBuiltShip: boolean;
+  angelitas: number;
+  unlockedTechs: string[];
   tilePreviews: Record<number, string>;
   onCraft: (recipeId: string) => void;
+  onUnlockTech: (techId: string) => void;
+  onOpenTechTree: () => void;
   onDeployBlueprint: (blueprintId: string) => void;
   onDeleteBlueprint: (blueprintId: string) => void;
   onOpenBlueprintStudio: () => void;
@@ -80,8 +96,12 @@ export const CraftModal: React.FC<CraftModalProps> = ({
   weaponTier,
   o2TankTier,
   hasBuiltShip,
+  angelitas,
+  unlockedTechs,
   tilePreviews,
   onCraft,
+  onUnlockTech,
+  onOpenTechTree,
   onDeployBlueprint,
   onDeleteBlueprint,
   onOpenBlueprintStudio,
@@ -188,6 +208,17 @@ export const CraftModal: React.FC<CraftModalProps> = ({
             </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenTechTree}
+              className="px-2.5 py-1.5 rounded-lg bg-fuchsia-950/75 hover:bg-fuchsia-900/80 border border-fuchsia-500/45 text-fuchsia-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-fuchsia-400" />
+              Tecnologias (L)
+              <span className="font-mono-num text-[10px] px-1 py-0.5 rounded bg-fuchsia-500/25 text-fuchsia-100">
+                {angelitas} Ang.
+              </span>
+            </button>
             <button
               type="button"
               onClick={onOpenInventory}
@@ -300,6 +331,15 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                 isCreative ||
                 recipe.ingredients.every((ing) => (inventory[ing.block] || 0) >= ing.count);
               const benchLocked = recipe.requiresBench && !isCreative && !nearCraftingBench;
+              const reqTech = getTechForRecipe(recipe.id);
+              const techUnlocked = isRecipeTechUnlocked(recipe.id, unlockedTechs, gameMode);
+              const techLocked = Boolean(reqTech && !techUnlocked);
+              const techPrereqsMet = reqTech
+                ? reqTech.requiresTechIds.every((reqId) => unlockedTechs.includes(reqId))
+                : true;
+              const canResearchNow = Boolean(
+                techLocked && reqTech && techPrereqsMet && angelitas >= reqTech.angelitaCost,
+              );
 
               let upgradeStatus: 'ready' | 'installed' | 'prereq' = 'ready';
               if (recipe.outputUpgrade) {
@@ -310,17 +350,20 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                 else if (targetTier > current + 1) upgradeStatus = 'prereq';
               }
 
-              const canCraft = !benchLocked && hasIngredients && upgradeStatus === 'ready';
+              const canCraft =
+                !techLocked && !benchLocked && hasIngredients && upgradeStatus === 'ready';
 
               return (
                 <div
                   key={recipe.id}
                   className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border ${
-                    benchLocked
-                      ? 'bg-[#0b1020] border-slate-800/80 opacity-80'
-                      : !recipe.requiresBench
-                        ? 'bg-[#0f172a] border-emerald-500/30'
-                        : 'bg-[#0f172a] border-slate-800'
+                    techLocked
+                      ? 'bg-[#120b20] border-fuchsia-500/35'
+                      : benchLocked
+                        ? 'bg-[#0b1020] border-slate-800/80 opacity-80'
+                        : !recipe.requiresBench
+                          ? 'bg-[#0f172a] border-emerald-500/30'
+                          : 'bg-[#0f172a] border-slate-800'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -349,6 +392,12 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                             Bancada
                           </span>
                         )}
+                        {techLocked && reqTech && (
+                          <span className="px-1.5 py-0.5 rounded bg-fuchsia-950/90 border border-fuchsia-500/45 text-[10px] font-bold text-fuchsia-200 flex items-center gap-1">
+                            <Gem className="w-2.5 h-2.5 text-fuchsia-400" />
+                            Tec: {reqTech.name} ({reqTech.angelitaCost} Ang.)
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-400 mt-0.5">{recipe.description}</p>
                       <div className="flex flex-wrap gap-3 mt-1.5 text-xs font-mono-num">
@@ -367,30 +416,52 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!canCraft}
-                    onClick={() => onCraft(recipe.id)}
-                    className={`px-4 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap ${
-                      upgradeStatus === 'installed'
-                        ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/60 cursor-default'
+                  {upgradeStatus !== 'installed' && techLocked && reqTech ? (
+                    canResearchNow ? (
+                      <button
+                        type="button"
+                        onClick={() => onUnlockTech(reqTech.id)}
+                        className="px-3.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Gem className="w-3.5 h-3.5" />
+                        Pesquisar ({reqTech.angelitaCost} Ang.)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenTechTree}
+                        className="px-3.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap bg-fuchsia-950/80 hover:bg-fuchsia-900/80 border border-fuchsia-500/45 text-fuchsia-200 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FlaskConical className="w-3.5 h-3.5 text-fuchsia-400" />
+                        {techPrereqsMet ? `Falta ${reqTech.angelitaCost - angelitas} Ang.` : 'Ver Pré-req. (L)'}
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!canCraft}
+                      onClick={() => onCraft(recipe.id)}
+                      className={`px-4 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap ${
+                        upgradeStatus === 'installed'
+                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/60 cursor-default'
+                          : benchLocked
+                            ? 'bg-amber-950/60 text-amber-300/80 border border-amber-500/30 cursor-not-allowed'
+                            : canCraft
+                              ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {upgradeStatus === 'installed'
+                        ? 'Instalado'
                         : benchLocked
-                          ? 'bg-amber-950/60 text-amber-300/80 border border-amber-500/30 cursor-not-allowed'
-                          : canCraft
-                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
-                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    }`}
-                  >
-                    {upgradeStatus === 'installed'
-                      ? 'Instalado'
-                      : benchLocked
-                        ? 'Requer Bancada'
-                        : upgradeStatus === 'prereq'
-                          ? 'Requer Nv. anterior'
-                          : recipe.outputUpgrade
-                            ? 'Melhorar'
-                            : 'Fabricar'}
-                  </button>
+                          ? 'Requer Bancada'
+                          : upgradeStatus === 'prereq'
+                            ? 'Requer Nv. anterior'
+                            : recipe.outputUpgrade
+                              ? 'Melhorar'
+                              : 'Fabricar'}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -703,12 +774,15 @@ export const CoopModal: React.FC<CoopModalProps> = ({
 interface PauseModalProps {
   phase: GamePhase;
   gameMode: GameMode;
-  difficulty: 'light' | 'balanced' | 'hard';
+  difficulty: DifficultyLevel;
+  modularDifficulty: ModularDifficultyConfig;
   dayCycleMinutes: number;
   quality: QualityPreset;
   showTouchControls: boolean;
   lastAutoSaveAt: number | null;
+  lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null;
   onChangeQuality: (q: QualityPreset) => void;
+  onChangeModularDifficulty: (patch: Partial<ModularDifficultyConfig>) => void;
   onToggleTouchControls: () => void;
   onManualSave: () => void;
   onResume: () => void;
@@ -728,41 +802,77 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   phase,
   gameMode,
   difficulty,
+  modularDifficulty,
   dayCycleMinutes,
   quality,
   showTouchControls,
   lastAutoSaveAt,
+  lastDeathLevelLoss,
   onChangeQuality,
+  onChangeModularDifficulty,
   onToggleTouchControls,
   onManualSave,
   onResume,
   onRespawn,
   onReturnToTitle,
 }) => {
+  const [showDifficultyRules, setShowDifficultyRules] = useState(false);
   const isGameOver = phase === 'gameover';
-  const diffLabel = difficulty === 'light' ? 'Leve' : difficulty === 'hard' ? 'Alto' : 'Equilibrado';
+  const diffLabel = DIFFICULTY_SETTINGS[difficulty]?.label ?? 'Equilibrado';
+
+  const gameOverTitle =
+    modularDifficulty.deathPenalty === 'keep'
+      ? 'Traje Crítico — Itens Preservados'
+      : 'Traje Crítico — Túmulo Tecnológico Criado';
+
+  const gameOverDescription =
+    modularDifficulty.deathPenalty === 'keep'
+      ? 'Sua regra de dificuldade modular mantém todo o seu inventário intacto ao retornar para a cápsula.'
+      : modularDifficulty.deathPenalty === 'tomb_timed'
+        ? 'Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Você tem 24 minutos para recuperá-lo!'
+        : 'Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Ele permanece no planeta até você recuperá-lo.';
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/75">
-      <div className="w-full max-w-sm bg-[#080d1a] border border-slate-700 rounded-xl p-6 shadow-2xl space-y-5">
+      <div
+        className={`w-full ${
+          showDifficultyRules && !isGameOver ? 'max-w-md' : 'max-w-sm'
+        } max-h-[90vh] overflow-y-auto bg-[#080d1a] border border-slate-700 rounded-xl p-6 shadow-2xl space-y-4`}
+      >
         <div>
           <h2 className="font-display font-bold text-xl text-slate-100">
             {isGameOver
-              ? 'Traje Crítico — Túmulo Tecnológico Criado'
+              ? gameOverTitle
               : gameMode === 'creative'
                 ? 'Modo Criativo Pausado'
                 : 'Expedição Pausada'}
           </h2>
           <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
             {isGameOver
-              ? difficulty === 'hard'
-                ? 'Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Na dificuldade Alto, você tem 24 minutos para recuperá-lo!'
-                : `Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Na dificuldade ${diffLabel}, seu túmulo permanece para sempre até você recuperá-lo.`
+              ? gameOverDescription
               : `Dificuldade: ${diffLabel} · Ciclo Dia/Noite: ${dayCycleMinutes} min.${
                   lastAutoSaveAt ? ` · Auto-save: ${formatSaveTimestamp(lastAutoSaveAt)}` : ''
                 }`}
           </p>
         </div>
+
+        {isGameOver && lastDeathLevelLoss && (
+          <div className="p-3 rounded-lg bg-rose-950/55 border border-rose-500/45 flex items-start gap-2.5">
+            <TrendingDown className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="text-xs leading-snug">
+              <div className="font-display font-bold text-rose-200">
+                {lastDeathLevelLoss.fromLevel > lastDeathLevelLoss.toLevel
+                  ? `Penalidade de Morte: -1 Nível (Nv. ${lastDeathLevelLoss.fromLevel} → Nv. ${lastDeathLevelLoss.toLevel})`
+                  : `Penalidade de Morte: Nível ${lastDeathLevelLoss.toLevel} (mínimo)`}
+              </div>
+              <p className="text-rose-200/80 mt-0.5">
+                {lastDeathLevelLoss.fromLevel > lastDeathLevelLoss.toLevel
+                  ? 'A cada morte você regride 1 nível. Suas tecnologias pesquisadas permanecem desbloqueadas.'
+                  : 'Você já está no Nível 1. Continue evoluindo para ganhar novos pontos de habilidade.'}
+              </p>
+            </div>
+          </div>
+        )}
 
         {!isGameOver && (
           <div className="space-y-3">
@@ -783,6 +893,34 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 ))}
               </div>
             </div>
+
+            {gameMode === 'survival' && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDifficultyRules((v) => !v)}
+                  className="w-full py-2 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-sky-400" />
+                    Regras de Dificuldade ({diffLabel})
+                  </span>
+                  {showDifficultyRules ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+                {showDifficultyRules && (
+                  <ModularDifficultyEditor
+                    value={modularDifficulty}
+                    onChange={(next) => onChangeModularDifficulty(next)}
+                    variant="pause"
+                    compact
+                  />
+                )}
+              </div>
+            )}
 
             <button
               type="button"
