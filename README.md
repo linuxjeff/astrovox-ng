@@ -1,7 +1,7 @@
 # ASTROVOX NG
 
 <!-- AUTO-BADGES:START -->
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.0.0-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.1.0-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
 <!-- AUTO-BADGES:END -->
 
 **ASTROVOX NG** é um jogo 3D espacial em voxel de sobrevivência, exploração galáctica, construção de bases e naves modulares andáveis, combate com armas procedurais, diplomacia de facções humanas, economia interestelar estilo *No Man's Sky* e multiplayer cooperativo online em tempo real.
@@ -33,7 +33,7 @@
 ## Panorama do Projeto (Sincronizado Automaticamente)
 
 <!-- AUTO-STATS:START -->
-> **Última sincronização automática:** 2026-12-17 · **Versão atual:** `v1.0.0` · **Referência Git:** Sincronização local (sem histórico `.git` inicializado)
+> **Última sincronização automática:** 2026-12-17 · **Versão atual:** `v1.1.0` · **Referência Git:** `main` @ `169e0e5`
 
 | Sistema / Conteúdo | Quantidade Atual no Código |
 | :--- | :--- |
@@ -364,6 +364,12 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
 > Esta seção é atualizada automaticamente a cada nova versão gerada por `scripts/auto-version.mjs`, GitHub Actions ou novas tags `v*` no Git.
 
 <!-- AUTO-RELEASES:START -->
+### v1.1.0 — 2026-12-17
+- feat: add automated release workflow, semantic versioning, and multiplayer ship systems (`169e0e5`)
+- feat: add orbital navigation, tech/skill trees, and planetary expansions (`a7aed5d`)
+- feat: update title to ASTROVOX NG and improve title screen ui (`cb610fe`)
+- **Instaladores Desktop:** `ASTROVOX-v1.1.0-debian13-amd64.deb` · `ASTROVOX-v1.1.0-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.1.0-windows-x64-setup.exe`
+
 ### v1.0.0 — 2026-12-17
 - **Barra Rápida Física para Armas e Multiferramenta:** A Multiferramenta e todas as Armas Procedurais agora são itens físicos que precisam ser colocados na Barra Rápida (`1`–`9`) para minerar ou disparar, preservando os atalhos `1`–`9`, Scroll, `Tab`/`G` e `R`.
 - **Sistema de Armaduras:** 4 slots de equipamento (*Capacete*, *Peitoral*, *Perneiras*, *Botas*), 4 conjuntos completos (16 peças fabricáveis na aba *Armaduras* em `C` e saqueáveis em POIs/masmorras), redução de dano %, bônus 4/4, desgaste e reparo no Inventário (`I`).
