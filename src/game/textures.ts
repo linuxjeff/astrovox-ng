@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BLOCK_DEFS, BlockIdValue } from './types';
 
 export const ATLAS_COLS = 4;
-export const ATLAS_ROWS = 6;
+export const ATLAS_ROWS = 8;
 export const TILE_PX = 16;
 
 function seededRand(seed: number): () => number {
@@ -429,6 +429,183 @@ function drawTile(ctx: CanvasRenderingContext2D, tileIndex: number) {
       ctx.fillRect(ox + 10, oy + 11, 2, 1);
       break;
     }
+    case 24: {
+      // Coal Ore (dark basalt + glossy jet-black anthracite seams)
+      noisyFill(84, 86, 94, 16, 0.12);
+      const seams = [
+        [2, 2, 4, 3],
+        [9, 3, 5, 3],
+        [3, 8, 5, 4],
+        [10, 10, 4, 4],
+      ];
+      for (const [sx, sy, sw, sh] of seams) {
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(ox + sx, oy + sy, sw, sh);
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(ox + sx, oy + sy, sw - 1, 1);
+        px(sx + 1, sy + 1, '#4b5563');
+      }
+      break;
+    }
+    case 25: {
+      // Uranium Ore (deep slate rock + glowing neon-lime radioactive crystal veins)
+      noisyFill(66, 72, 82, 16, 0.1);
+      const veins = [
+        [2, 3], [3, 3], [3, 4], [4, 4],
+        [10, 2], [11, 2], [11, 3], [12, 3],
+        [4, 10], [5, 10], [5, 11], [6, 11],
+        [11, 10], [12, 10], [12, 11], [13, 12],
+      ];
+      for (const [vx, vy] of veins) {
+        px(vx, vy, '#a3e635');
+        if (vy + 1 < TILE_PX) px(vx, vy + 1, '#4d7c0f');
+      }
+      px(3, 3, '#ecfccb');
+      px(11, 2, '#ecfccb');
+      px(5, 10, '#ecfccb');
+      break;
+    }
+    case 26: {
+      // Water Pump / Hydroelectric Turbine (steel housing + cyan pressurized water intake & impeller)
+      fill('#334155');
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(ox, oy, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 14, TILE_PX, 2);
+      ctx.fillRect(ox, oy, 2, TILE_PX);
+      ctx.fillRect(ox + 14, oy, 2, TILE_PX);
+      // Blue hydro chamber
+      ctx.fillStyle = '#0369a1';
+      ctx.fillRect(ox + 2, oy + 2, 12, 12);
+      ctx.fillStyle = '#06b6d4';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      // Bronze/silver turbine cross impeller
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(ox + 7, oy + 3, 2, 10);
+      ctx.fillRect(ox + 3, oy + 7, 10, 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
+      break;
+    }
+    case 27: {
+      // Wind Turbine Pylon / Nacelle (clean white-silver aerospace housing + cyan accent & rotor hub)
+      fill('#e2e8f0');
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(ox, oy, TILE_PX, 1);
+      ctx.fillRect(ox, oy + 15, TILE_PX, 1);
+      ctx.fillRect(ox, oy, 1, TILE_PX);
+      ctx.fillRect(ox + 15, oy, 1, TILE_PX);
+      // Vertical louver & cyan stripe
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(ox + 2, oy + 2, 12, 12);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(ox + 1, oy + 6, 14, 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(ox + 2, oy + 6, 12, 1);
+      // Rotor generator core
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox + 5, oy + 9, 6, 4);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(ox + 6, oy + 10, 4, 2);
+      break;
+    }
+    case 28: {
+      // Coal Thermoelectric Generator (dark heavy iron furnace + blazing orange firebox + steam pipe)
+      fill('#1e293b');
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(ox, oy, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 14, TILE_PX, 2);
+      ctx.fillRect(ox, oy, 2, TILE_PX);
+      ctx.fillRect(ox + 14, oy, 2, TILE_PX);
+      // Top exhaust vents
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 3, oy + 3, 10, 2);
+      // Blazing coal grate
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(ox + 3, oy + 6, 10, 6);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(ox + 4, oy + 7, 8, 4);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(ox + 5, oy + 8, 6, 2);
+      // Iron grate bars
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(ox + 6, oy + 6, 1, 6);
+      ctx.fillRect(ox + 9, oy + 6, 1, 6);
+      break;
+    }
+    case 29: {
+      // Nuclear Fission Reactor (radiation yellow/black containment + glowing green Cherenkov rods)
+      fill('#1e293b');
+      // Hazard yellow & black border
+      for (let i = 0; i < TILE_PX; i += 2) {
+        const c = (i / 2) % 2 === 0 ? '#facc15' : '#0f172a';
+        ctx.fillStyle = c;
+        ctx.fillRect(ox + i, oy, 2, 2);
+        ctx.fillRect(ox + i, oy + 14, 2, 2);
+      }
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox, oy + 2, 2, 12);
+      ctx.fillRect(ox + 14, oy + 2, 2, 12);
+      // Cherenkov green fuel rod core
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      ctx.fillStyle = '#84cc16';
+      ctx.fillRect(ox + 4, oy + 4, 2, 8);
+      ctx.fillRect(ox + 7, oy + 4, 2, 8);
+      ctx.fillRect(ox + 10, oy + 4, 2, 8);
+      ctx.fillStyle = '#ecfccb';
+      ctx.fillRect(ox + 7, oy + 5, 2, 6);
+      break;
+    }
+    case 30: {
+      // Nuclear Fusion Reactor (dark titanium tokamak casing + incandescent cyan-magenta plasma torus)
+      fill('#0f172a');
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(ox, oy, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 14, TILE_PX, 2);
+      ctx.fillRect(ox, oy, 2, TILE_PX);
+      ctx.fillRect(ox + 14, oy, 2, TILE_PX);
+      // Magnetic containment ring
+      ctx.fillStyle = '#701a75';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      ctx.fillStyle = '#d946ef';
+      ctx.fillRect(ox + 4, oy + 4, 8, 8);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(ox + 5, oy + 5, 6, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      // Four magnetic field coils
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(ox + 7, oy + 2, 2, 2);
+      ctx.fillRect(ox + 7, oy + 12, 2, 2);
+      ctx.fillRect(ox + 2, oy + 7, 2, 2);
+      ctx.fillRect(ox + 12, oy + 7, 2, 2);
+      break;
+    }
+    case 31: {
+      // Pressurized Ship Airlock Door (passable translucent cyan forcefield + heavy bulkhead frame)
+      ctx.clearRect(ox, oy, TILE_PX, TILE_PX);
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.22)';
+      ctx.fillRect(ox + 2, oy + 2, 12, 12);
+      // Horizontal laser energy scanlines
+      ctx.fillStyle = 'rgba(103, 232, 249, 0.5)';
+      ctx.fillRect(ox + 2, oy + 5, 12, 1);
+      ctx.fillRect(ox + 2, oy + 8, 12, 1);
+      ctx.fillRect(ox + 2, oy + 11, 12, 1);
+      // Heavy metallic bulkhead door frame + amber caution markers
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(ox, oy, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 14, TILE_PX, 2);
+      ctx.fillRect(ox, oy, 2, TILE_PX);
+      ctx.fillRect(ox + 14, oy, 2, TILE_PX);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox + 2, oy, 3, 1);
+      ctx.fillRect(ox + 11, oy, 3, 1);
+      ctx.fillRect(ox + 2, oy + 15, 3, 1);
+      ctx.fillRect(ox + 11, oy + 15, 3, 1);
+      break;
+    }
     default: {
       fill('#334155');
       break;
@@ -440,8 +617,54 @@ export interface VoxelAtlasResources {
   texture: THREE.CanvasTexture;
   opaqueMaterial: THREE.MeshStandardMaterial;
   transparentMaterial: THREE.MeshStandardMaterial;
+  waterTexture: THREE.CanvasTexture;
+  waterMaterial: THREE.MeshStandardMaterial;
   tilePreviews: Record<number, string>;
   dispose: () => void;
+}
+
+function createProceduralWaterCanvas(): HTMLCanvasElement {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const wctx = c.getContext('2d')!;
+
+  // Tileable caustic & wave pattern (white/bright-cyan grayscale base so planet waterTint colors it cleanly)
+  const img = wctx.createImageData(size, size);
+  const data = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * Math.PI * 2;
+      const v = (y / size) * Math.PI * 2;
+      const wave1 = Math.sin(u * 2 + Math.cos(v * 2) * 0.9);
+      const wave2 = Math.cos(v * 3 - Math.sin(u * 2 + v) * 0.85);
+      const caustic = Math.pow(Math.max(0, (wave1 + wave2) * 0.5), 2.2);
+      const shimmer = Math.sin(u * 4 + v * 3) * 0.08;
+      const lum = Math.max(0.62, Math.min(1.0, 0.78 + caustic * 0.24 + shimmer));
+
+      const r = Math.round(212 * lum + caustic * 42);
+      const g = Math.round(244 * lum + caustic * 18);
+      const b = Math.round(255 * lum);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.min(255, r);
+      data[idx + 1] = Math.min(255, g);
+      data[idx + 2] = Math.min(255, b);
+      data[idx + 3] = 255;
+    }
+  }
+  wctx.putImageData(img, 0, 0);
+
+  // Subtle bright foam highlights that wrap seamlessly
+  wctx.fillStyle = 'rgba(235, 252, 255, 0.34)';
+  for (let i = 0; i < 6; i++) {
+    const rx = (i * 19 + 5) % size;
+    const ry = (i * 29 + 11) % size;
+    wctx.fillRect(rx, ry, 7, 1);
+    wctx.fillRect((rx + 2) % size, (ry + 1) % size, 4, 1);
+  }
+  return c;
 }
 
 export function createVoxelAtlas(maxAnisotropy: number): VoxelAtlasResources {
@@ -481,6 +704,27 @@ export function createVoxelAtlas(maxAnisotropy: number): VoxelAtlasResources {
     depthWrite: false,
   });
 
+  const waterCanvas = createProceduralWaterCanvas();
+  const waterTexture = new THREE.CanvasTexture(waterCanvas);
+  waterTexture.colorSpace = THREE.SRGBColorSpace;
+  waterTexture.wrapS = THREE.RepeatWrapping;
+  waterTexture.wrapT = THREE.RepeatWrapping;
+  waterTexture.magFilter = THREE.LinearFilter;
+  waterTexture.minFilter = THREE.LinearMipmapLinearFilter;
+  waterTexture.anisotropy = Math.min(4, maxAnisotropy);
+  waterTexture.needsUpdate = true;
+
+  const waterMaterial = new THREE.MeshStandardMaterial({
+    map: waterTexture,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.76,
+    roughness: 0.12,
+    metalness: 0.18,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
   const tilePreviews: Record<number, string> = {};
   const iconCanvas = document.createElement('canvas');
   iconCanvas.width = 32;
@@ -490,11 +734,18 @@ export function createVoxelAtlas(maxAnisotropy: number): VoxelAtlasResources {
 
   for (const def of Object.values(BLOCK_DEFS)) {
     if (def.id === 0) continue;
-    const tileIdx = def.tiles[1];
-    const col = tileIdx % ATLAS_COLS;
-    const row = Math.floor(tileIdx / ATLAS_COLS);
     ictx.clearRect(0, 0, 32, 32);
-    ictx.drawImage(canvas, col * TILE_PX, row * TILE_PX, TILE_PX, TILE_PX, 0, 0, 32, 32);
+    if (def.id === 24) {
+      // Dedicated tinted water icon preview
+      ictx.drawImage(waterCanvas, 0, 0, waterCanvas.width, waterCanvas.height, 0, 0, 32, 32);
+      ictx.fillStyle = 'rgba(14, 165, 233, 0.35)';
+      ictx.fillRect(0, 0, 32, 32);
+    } else {
+      const tileIdx = def.tiles[1];
+      const col = tileIdx % ATLAS_COLS;
+      const row = Math.floor(tileIdx / ATLAS_COLS);
+      ictx.drawImage(canvas, col * TILE_PX, row * TILE_PX, TILE_PX, TILE_PX, 0, 0, 32, 32);
+    }
     tilePreviews[def.id as BlockIdValue] = iconCanvas.toDataURL();
   }
 
@@ -502,11 +753,15 @@ export function createVoxelAtlas(maxAnisotropy: number): VoxelAtlasResources {
     texture,
     opaqueMaterial,
     transparentMaterial,
+    waterTexture,
+    waterMaterial,
     tilePreviews,
     dispose: () => {
       texture.dispose();
       opaqueMaterial.dispose();
       transparentMaterial.dispose();
+      waterTexture.dispose();
+      waterMaterial.dispose();
     },
   };
 }

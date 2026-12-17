@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# ASTROVOX NG — Hook automático de pré-commit
+# Atualiza métricas, módulos e releases no README.md sempre que houver alterações no repositório.
+
+if [ -f "scripts/update-readme.mjs" ] && [ -f "README.md" ]; then
+  node scripts/update-readme.mjs >/dev/null 2>&1 || true
+  if ! git diff --quiet -- README.md 2>/dev/null; then
+    git add README.md
+  fi
+fi

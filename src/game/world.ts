@@ -104,6 +104,7 @@ export interface ChunkData {
   voxels: Uint8Array;
   opaqueMesh: THREE.Mesh | null;
   transparentMesh: THREE.Mesh | null;
+  waterMesh: THREE.Mesh | null;
   dirty: boolean;
 }
 
@@ -130,6 +131,14 @@ export interface ScannedShipStructure {
   cargoPodCount: number;
   hasO2Gen: boolean;
   hasSolar: boolean;
+  hasCraftingBench: boolean;
+  hasHydroponics: boolean;
+  hasDoor: boolean;
+  solarCount: number;
+  coalGenCount: number;
+  fissionCount: number;
+  fusionCount: number;
+  interiorWalkableCount: number;
   cargoCapacity: number;
   minThrusters: number;
   readyToMount: boolean;
@@ -248,6 +257,7 @@ export class VoxelWorld {
   private overridesByChunk = new Map<string, Map<string, number>>();
   private opaqueMaterial: THREE.MeshStandardMaterial;
   private transparentMaterial: THREE.MeshStandardMaterial;
+  private waterMaterial: THREE.MeshStandardMaterial;
   private castShadows = true;
 
   /** Cached positions of active functional blocks for fast survival & ship checks */
@@ -263,17 +273,25 @@ export class VoxelWorld {
   public hydroponics = new Set<string>();
   public craftingBenches = new Set<string>();
   public storageCrates = new Set<string>();
+  public waterPumps = new Set<string>();
+  public windTurbines = new Set<string>();
+  public coalGenerators = new Set<string>();
+  public fissionReactors = new Set<string>();
+  public fusionReactors = new Set<string>();
+  public shipDoors = new Set<string>();
 
   constructor(
     planetId: PlanetId,
     opaqueMaterial: THREE.MeshStandardMaterial,
     transparentMaterial: THREE.MeshStandardMaterial,
+    waterMaterial: THREE.MeshStandardMaterial,
     castShadows: boolean,
   ) {
     this.planetId = planetId;
     this.planet = PLANETS[planetId];
     this.opaqueMaterial = opaqueMaterial;
     this.transparentMaterial = transparentMaterial;
+    this.waterMaterial = waterMaterial;
     this.castShadows = castShadows;
     this.group = new THREE.Group();
     this.group.name = 'voxel-world';
@@ -413,11 +431,24 @@ export class VoxelWorld {
       }
     }
 
-    // Gentle crash-landing impact basin around (4, 4) — keep original height=11 so spawn/pod stay exact
+    // Gentle crash-landing impact basin around (4, 4) — always kept above planetary seaLevel
+    const seaLevel = this.planet.seaLevel;
     if (distFromSpawn < 15) {
       const blendSpawn = smoothstep(Math.max(0, (distFromSpawn - 4.8) / 10.2));
-      const crashFloor = distFromSpawn < 3.6 ? 10 : 11;
+      const minDry = seaLevel > 0 ? Math.max(11, seaLevel + 1) : 11;
+      const crashFloor = distFromSpawn < 3.6 ? Math.max(10, minDry - 1) : minDry;
       h = crashFloor * (1 - blendSpawn) + h * blendSpawn;
+    }
+
+    // Keep the starter planetary village comfortably above sea level on oceanic worlds
+    if (seaLevel > 0) {
+      const starterVillage = PLANET_VILLAGES[this.planetId];
+      const distVillage = Math.hypot(wx - starterVillage.x, wz - starterVillage.z);
+      if (distVillage < 18) {
+        const vBlend = smoothstep(Math.max(0, (distVillage - 9) / 9));
+        const targetDry = Math.max(h, seaLevel + 1.5);
+        h = targetDry * (1 - vBlend) + h * vBlend;
+      }
     }
 
     return Math.max(4, Math.min(48, Math.round(h)));
@@ -684,12 +715,20 @@ export class VoxelWorld {
               this.planetId === 'aether' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'crystal_grove'
                 ? 0.875
                 : 0.915;
+            const uraniumThreshold =
+              y <= 11
+                ? this.planetId === 'nyx' || this.planetId === 'kronos' || this.planetId === 'vespera'
+                  ? 0.855
+                  : 0.885
+                : 1.1;
             if (r > goldThreshold) block = BlockId.GOLD_ORE;
             else if (r > crystalBase) block = BlockId.ENERGY_CRYSTAL;
+            else if (r > uraniumThreshold) block = BlockId.URANIUM_ORE;
             else if (r > 0.835) block = BlockId.TITANIUM_ORE;
-            else if ((this.planetId === 'gliese' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'glacier') && r > 0.77) {
+            else if (r > 0.785 && y >= 5) block = BlockId.COAL_ORE;
+            else if ((this.planetId === 'gliese' || this.planetId === 'nyx' || this.planetId === 'thalassa' || biome.id === 'glacier') && r > 0.74) {
               block = BlockId.OXYGEN_ICE;
-            } else if ((biome.magmaFloor || this.planetId === 'vespera' || this.planetId === 'solaris') && y <= 5 && r > 0.72) {
+            } else if ((biome.magmaFloor || this.planetId === 'vespera' || this.planetId === 'solaris') && y <= 5 && r > 0.7) {
               block = BlockId.MAGMA_ROCK;
             }
           }
@@ -712,7 +751,9 @@ export class VoxelWorld {
                 setLocal(lx, y, lz, BlockId.OXYGEN_ICE);
               } else if (floorRoll > 0.945) {
                 setLocal(lx, y + 1, lz, BlockId.ENERGY_CRYSTAL);
-              } else if (floorRoll < 0.045) {
+              } else if (floorRoll < 0.032) {
+                setLocal(lx, y, lz, y <= 8 ? BlockId.URANIUM_ORE : BlockId.COAL_ORE);
+              } else if (floorRoll < 0.062) {
                 setLocal(lx, y, lz, y <= 8 ? BlockId.GOLD_ORE : BlockId.TITANIUM_ORE);
               }
             } else if (below === BlockId.AIR) {
@@ -722,6 +763,23 @@ export class VoxelWorld {
               if (ceilRoll > crystalCeilThresh) {
                 setLocal(lx, y, lz, BlockId.ENERGY_CRYSTAL);
               }
+            }
+          }
+        }
+
+        // Natural planetary water system: surface lakes/rivers/seas + subterranean cave pools
+        const seaLevel = this.planet.seaLevel;
+        const isSubmerged = seaLevel > 0 && surfaceY < seaLevel;
+        if (isSubmerged) {
+          for (let y = surfaceY + 1; y <= seaLevel; y++) {
+            setLocal(lx, y, lz, BlockId.WATER);
+          }
+        }
+        if (allowCaves && seaLevel >= 8) {
+          const caveWaterCap = Math.min(5, seaLevel - 4);
+          for (let y = 2; y <= Math.min(caveWaterCap, surfaceY - 3); y++) {
+            if (voxels[this.blockIndex(lx, y, lz)] === BlockId.AIR) {
+              setLocal(lx, y, lz, BlockId.WATER);
             }
           }
         }
@@ -746,8 +804,8 @@ export class VoxelWorld {
           continue;
         }
 
-        // Grounded natural surface biome flora (food), ice (water), crystal spires & ore boulders
-        if (distSpawn > 9 && slope <= 2) {
+        // Grounded natural surface biome flora (food), ice (water), crystal spires & ore boulders (skip underwater)
+        if (!isSubmerged && distSpawn > 9 && slope <= 2) {
           const featureRoll = hash2(wx, wz, seed + 888);
           const crystalCut = 1 - biome.crystalChance;
           if (featureRoll > crystalCut && surfaceY < 36) {
@@ -808,6 +866,10 @@ export class VoxelWorld {
       placeGrounded(6, 8, BlockId.ALIEN_FLORA);
       placeGrounded(10, 3, BlockId.TITANIUM_ORE);
       placeGrounded(10, 4, BlockId.ENERGY_CRYSTAL);
+      // Starter coal seam near spawn so players can build thermoelectric power early
+      placeGrounded(5, 10, BlockId.COAL_ORE);
+      placeGrounded(6, 10, BlockId.COAL_ORE);
+      placeGrounded(5, 11, BlockId.COAL_ORE);
       // Grounded meteorite fragment near spawn for asteroid stone/ore discovery
       placeGrounded(12, 11, BlockId.ASTEROID_STONE);
       placeGrounded(13, 11, BlockId.ASTEROID_STONE);
@@ -838,6 +900,7 @@ export class VoxelWorld {
       voxels,
       opaqueMesh: null,
       transparentMesh: null,
+      waterMesh: null,
       dirty: true,
     };
     this.chunks.set(this.chunkKey(cx, cz), chunk);
@@ -858,6 +921,12 @@ export class VoxelWorld {
     this.hydroponics.delete(key);
     this.craftingBenches.delete(key);
     this.storageCrates.delete(key);
+    this.waterPumps.delete(key);
+    this.windTurbines.delete(key);
+    this.coalGenerators.delete(key);
+    this.fissionReactors.delete(key);
+    this.fusionReactors.delete(key);
+    this.shipDoors.delete(key);
 
     if (blockId === BlockId.O2_GENERATOR) this.o2Generators.add(key);
     else if (blockId === BlockId.SOLAR_PANEL) this.solarPanels.add(key);
@@ -871,6 +940,12 @@ export class VoxelWorld {
     else if (blockId === BlockId.HYDROPONICS) this.hydroponics.add(key);
     else if (blockId === BlockId.CRAFTING_BENCH) this.craftingBenches.add(key);
     else if (blockId === BlockId.STORAGE_CRATE) this.storageCrates.add(key);
+    else if (blockId === BlockId.WATER_PUMP) this.waterPumps.add(key);
+    else if (blockId === BlockId.WIND_TURBINE) this.windTurbines.add(key);
+    else if (blockId === BlockId.COAL_GENERATOR) this.coalGenerators.add(key);
+    else if (blockId === BlockId.FISSION_REACTOR) this.fissionReactors.add(key);
+    else if (blockId === BlockId.FUSION_REACTOR) this.fusionReactors.add(key);
+    else if (blockId === BlockId.SHIP_DOOR) this.shipDoors.add(key);
   }
 
   /** Flood-fill connected ship-compatible blocks starting from an HV Core, SV Cockpit, or CV Bridge Core */
@@ -900,6 +975,13 @@ export class VoxelWorld {
     let cargoPodCount = 0;
     let hasO2Gen = false;
     let hasSolar = false;
+    let hasCraftingBench = false;
+    let hasHydroponics = false;
+    let hasDoor = false;
+    let solarCount = 0;
+    let coalGenCount = 0;
+    let fissionCount = 0;
+    let fusionCount = 0;
 
     const dirs: Array<[number, number, number]> = [
       [1, 0, 0],
@@ -923,7 +1005,15 @@ export class VoxelWorld {
       else if (blk === BlockId.JUMP_DRIVE) jumpDriveCount++;
       else if (blk === BlockId.CARGO_POD) cargoPodCount++;
       else if (blk === BlockId.O2_GENERATOR) hasO2Gen = true;
-      else if (blk === BlockId.SOLAR_PANEL) hasSolar = true;
+      else if (blk === BlockId.SOLAR_PANEL) {
+        hasSolar = true;
+        solarCount++;
+      } else if (blk === BlockId.CRAFTING_BENCH) hasCraftingBench = true;
+      else if (blk === BlockId.HYDROPONICS) hasHydroponics = true;
+      else if (blk === BlockId.SHIP_DOOR) hasDoor = true;
+      else if (blk === BlockId.COAL_GENERATOR) coalGenCount++;
+      else if (blk === BlockId.FISSION_REACTOR) fissionCount++;
+      else if (blk === BlockId.FUSION_REACTOR) fusionCount++;
 
       for (const [dx, dy, dz] of dirs) {
         const nx = cx + dx;
@@ -946,6 +1036,44 @@ export class VoxelWorld {
       }
     }
 
+    // Count walkable interior floor cells (solid floor block beneath 2 vertical non-solid cells inside ship bounds)
+    let interiorWalkableCount = 0;
+    const voxMap = new Map<string, number>();
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const v of voxels) {
+      voxMap.set(`${v.dx},${v.dy},${v.dz}`, v.block);
+      if (v.dx < minX) minX = v.dx;
+      if (v.dx > maxX) maxX = v.dx;
+      if (v.dy < minY) minY = v.dy;
+      if (v.dy > maxY) maxY = v.dy;
+      if (v.dz < minZ) minZ = v.dz;
+      if (v.dz > maxZ) maxZ = v.dz;
+    }
+    const isSolidShipCell = (dx: number, dy: number, dz: number) => {
+      const b = voxMap.get(`${dx},${dy},${dz}`);
+      return b !== undefined && (BLOCK_DEFS[b]?.solid ?? false);
+    };
+    for (const v of voxels) {
+      if (!(BLOCK_DEFS[v.block]?.solid ?? false)) continue;
+      if (v.dx <= minX || v.dx >= maxX || v.dz <= minZ || v.dz >= maxZ) continue;
+      if (!isSolidShipCell(v.dx, v.dy + 1, v.dz) && !isSolidShipCell(v.dx, v.dy + 2, v.dz)) {
+        // Check if covered by roof or surrounded on at least 2 sides
+        let hasRoof = false;
+        for (let ry = v.dy + 3; ry <= maxY; ry++) {
+          if (voxMap.has(`${v.dx},${ry},${v.dz}`)) {
+            hasRoof = true;
+            break;
+          }
+        }
+        if (hasRoof) interiorWalkableCount++;
+      }
+    }
+
     const cargoCapacity = spec.baseCargo + cargoPodCount * spec.cargoPerPod;
     return {
       coreX,
@@ -959,6 +1087,14 @@ export class VoxelWorld {
       cargoPodCount,
       hasO2Gen,
       hasSolar,
+      hasCraftingBench,
+      hasHydroponics,
+      hasDoor,
+      solarCount,
+      coalGenCount,
+      fissionCount,
+      fusionCount,
+      interiorWalkableCount,
       cargoCapacity,
       minThrusters: spec.minThrusters,
       readyToMount: thrusterCount >= spec.minThrusters,
@@ -1004,6 +1140,8 @@ export class VoxelWorld {
       jumpDriveCount: scanned.jumpDriveCount,
       cargoPodCount: scanned.cargoPodCount,
       cargoCapacity: scanned.cargoCapacity,
+      interiorWalkableCount: scanned.interiorWalkableCount,
+      reactorCount: scanned.coalGenCount + scanned.fissionCount + scanned.fusionCount,
       readyToMount: scanned.readyToMount,
     };
   }
@@ -1184,6 +1322,31 @@ export class VoxelWorld {
     return BLOCK_DEFS[id]?.solid ?? false;
   }
 
+  public isWaterAt(wx: number, wy: number, wz: number): boolean {
+    return this.getBlock(wx, wy, wz) === BlockId.WATER;
+  }
+
+  public isNearWater(wx: number, wy: number, wz: number, radius = 2.6): boolean {
+    const ix = Math.floor(wx);
+    const iy = Math.floor(wy);
+    const iz = Math.floor(wz);
+    const r = Math.ceil(radius);
+    const rSq = radius * radius;
+    for (let dy = -2; dy <= 2; dy++) {
+      const y = iy + dy;
+      if (y < 0 || y >= WORLD_HEIGHT) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dz = -r; dz <= r; dz++) {
+          const dSq = (ix + dx + 0.5 - wx) ** 2 + (y + 0.5 - wy) ** 2 + (iz + dz + 0.5 - wz) ** 2;
+          if (dSq <= rSq && this.getBlock(ix + dx, y, iz + dz) === BlockId.WATER) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   public setBlock(wx: number, wy: number, wz: number, blockId: BlockIdValue, recordOverride = true): boolean {
     const ix = Math.floor(wx);
     const iy = Math.floor(wy);
@@ -1316,6 +1479,11 @@ export class VoxelWorld {
       chunk.transparentMesh.geometry.dispose();
       chunk.transparentMesh = null;
     }
+    if (chunk.waterMesh) {
+      this.group.remove(chunk.waterMesh);
+      chunk.waterMesh.geometry.dispose();
+      chunk.waterMesh = null;
+    }
   }
 
   private getVoxelColorTint(blockId: number, wx: number, y: number, wz: number): [number, number, number] {
@@ -1358,8 +1526,16 @@ export class VoxelWorld {
     const trCol: number[] = [];
     const trIdx: number[] = [];
 
+    const wtPos: number[] = [];
+    const wtNorm: number[] = [];
+    const wtUv: number[] = [];
+    const wtCol: number[] = [];
+    const wtIdx: number[] = [];
+
     const baseWx = chunk.cx * CHUNK_SIZE;
     const baseWz = chunk.cz * CHUNK_SIZE;
+    const seaLevel = this.planet.seaLevel;
+    const waterTint = this.planet.waterTint;
 
     const isOpaqueSolid = (wx: number, wy: number, wz: number): boolean => {
       const id = this.getBlock(wx, wy, wz);
@@ -1378,6 +1554,53 @@ export class VoxelWorld {
 
           const wx = baseWx + lx;
           const wz = baseWz + lz;
+
+          if (id === BlockId.WATER) {
+            const aboveIsWater = this.getBlock(wx, y + 1, wz) === BlockId.WATER;
+            const topY = aboveIsWater ? 1.0 : 0.86;
+            const depthDrop = seaLevel > 0 ? Math.max(0, seaLevel - y) : 0;
+            const depthShade = Math.max(0.56, 1.0 - depthDrop * 0.085);
+
+            for (let f = 0; f < 6; f++) {
+              const face = FACES[f];
+              const nx = wx + face.dir[0];
+              const ny = y + face.dir[1];
+              const nz = wz + face.dir[2];
+
+              const neighborId = this.getBlock(nx, ny, nz);
+              if (neighborId === BlockId.WATER) continue;
+              const nDef = BLOCK_DEFS[neighborId];
+              if (nDef && nDef.solid && !nDef.transparent) continue;
+
+              const baseVert = wtPos.length / 3;
+              const faceShade = face.shade * depthShade * (f === 0 ? 1.08 : 0.92);
+
+              for (let c = 0; c < 4; c++) {
+                const corner = face.corners[c];
+                const cy = corner[1] === 1 ? topY : 0;
+                const vx = wx + corner[0];
+                const vy = y + cy;
+                const vz = wz + corner[2];
+                wtPos.push(vx, vy, vz);
+                wtNorm.push(face.dir[0], face.dir[1], face.dir[2]);
+                wtCol.push(
+                  Math.min(1.25, waterTint[0] * faceShade),
+                  Math.min(1.25, waterTint[1] * faceShade),
+                  Math.min(1.25, waterTint[2] * faceShade),
+                );
+                if (f === 0 || f === 1) {
+                  wtUv.push(vx * 0.25, vz * 0.25);
+                } else if (f === 2 || f === 3) {
+                  wtUv.push(vz * 0.25, vy * 0.25);
+                } else {
+                  wtUv.push(vx * 0.25, vy * 0.25);
+                }
+              }
+              wtIdx.push(baseVert, baseVert + 1, baseVert + 2, baseVert, baseVert + 2, baseVert + 3);
+            }
+            continue;
+          }
+
           const tint = this.getVoxelColorTint(id, wx, y, wz);
 
           const targetPos = def.transparent ? trPos : opPos;
@@ -1476,6 +1699,21 @@ export class VoxelWorld {
       chunk.transparentMesh = mesh;
       this.group.add(mesh);
     }
+
+    if (wtPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(wtPos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(wtNorm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(wtUv, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(wtCol, 3));
+      geo.setIndex(wtIdx);
+      geo.computeBoundingSphere();
+
+      const mesh = new THREE.Mesh(geo, this.waterMaterial);
+      mesh.renderOrder = 3;
+      chunk.waterMesh = mesh;
+      this.group.add(mesh);
+    }
   }
 
   /** Fast 3D DDA voxel raycast — zero triangle overhead, super responsive on mobile & low-end PCs */
@@ -1505,7 +1743,7 @@ export class VoxelWorld {
       if (dist > maxDistance) break;
       if (y >= 0 && y < WORLD_HEIGHT) {
         const blk = this.getBlock(x, y, z);
-        if (blk !== BlockId.AIR) {
+        if (blk !== BlockId.AIR && blk !== BlockId.WATER) {
           return { x, y, z, nx, ny, nz, blockId: blk, distance: dist };
         }
       }
@@ -1653,6 +1891,22 @@ export class VoxelWorld {
       const dy = by + 0.5 - y;
       const dz = bz + 0.5 - z;
       if (dx * dx + dy * dy + dz * dz <= rSq) return true;
+    }
+    return false;
+  }
+
+  /** Checks whether any natural BlockId.WATER voxel exists within integer Manhattan/Euclidean radius of (bx, by, bz) */
+  public isWaterNearBlock(bx: number, by: number, bz: number, radius = 3): boolean {
+    const rSq = radius * radius;
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        for (let dy = -2; dy <= 1; dy++) {
+          if (dx * dx + dy * dy + dz * dz > rSq) continue;
+          if (this.getBlock(bx + dx, by + dy, bz + dz) === BlockId.WATER) {
+            return true;
+          }
+        }
+      }
     }
     return false;
   }

@@ -198,11 +198,16 @@ export function sortSlotRange(slots: MaybeInventorySlot[], startIdx = 0, endIdx 
   }
 
   const ordered = Array.from(totals.entries()).sort(([a], [b]) => {
-    const aSpecial = a.startsWith('item:');
-    const bSpecial = b.startsWith('item:');
-    if (aSpecial !== bSpecial) return aSpecial ? -1 : 1;
-    if (a === 'item:angelita') return -1;
-    if (b === 'item:angelita') return 1;
+    const rank = (id: InventoryItemId): number => {
+      if (id === 'item:multitool') return 0;
+      if (id.startsWith('weapon:')) return 1;
+      if (id.startsWith('armor:')) return 2;
+      if (id === 'item:angelita') return 3;
+      if (id.startsWith('item:')) return 4;
+      return 5;
+    };
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
     const aBlock = itemIdToBlock(a);
     const bBlock = itemIdToBlock(b);
     if (aBlock !== null && bBlock !== null) return aBlock - bBlock;
@@ -225,6 +230,7 @@ export interface DerivedInventoryCounts {
   inventory: Record<number, number>;
   waterCount: number;
   foodCount: number;
+  o2TankCount: number;
   ammoCount: number;
   energyCellCount: number;
   orbitalFuelCells: number;
@@ -237,6 +243,7 @@ export function deriveInventorySnapshot(slots: MaybeInventorySlot[]): DerivedInv
   const inventory: Record<number, number> = {};
   let waterCount = 0;
   let foodCount = 0;
+  let o2TankCount = 0;
   let ammoCount = 0;
   let energyCellCount = 0;
   let orbitalFuelCells = 0;
@@ -260,6 +267,9 @@ export function deriveInventorySnapshot(slots: MaybeInventorySlot[]): DerivedInv
         break;
       case 'food':
         foodCount += s.count;
+        break;
+      case 'o2_tank':
+        o2TankCount += s.count;
         break;
       case 'ammo':
         ammoCount += s.count;
@@ -287,6 +297,7 @@ export function deriveInventorySnapshot(slots: MaybeInventorySlot[]): DerivedInv
     inventory,
     waterCount,
     foodCount,
+    o2TankCount,
     ammoCount,
     energyCellCount,
     orbitalFuelCells,

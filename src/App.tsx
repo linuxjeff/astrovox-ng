@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { SkipForward } from 'lucide-react';
+import { ArsenalModal } from './components/ArsenalModal';
 import { BlueprintStudioModal } from './components/BlueprintStudioModal';
+import { FactionsModal } from './components/FactionsModal';
 import { GameHud } from './components/GameHud';
 import { InventoryModal } from './components/InventoryModal';
 import { LevelBenchModal, ProgressionTab } from './components/LevelBenchModal';
 import { CoopModal, CraftModal, PauseModal } from './components/Modals';
 import { PlanetaryMapModal } from './components/PlanetaryMapModal';
+import { PowerGridModal } from './components/PowerGridModal';
 import { ShipModal } from './components/ShipModal';
 import { StorageModal } from './components/StorageModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TradeModal } from './components/TradeModal';
+import { computeArmorBonuses, createEmptyArmorLoadout } from './game/armor';
 import { AstroVoxEngine } from './game/engine';
+import { createInitialStandings } from './game/factions';
 import {
   ChatMessage,
   DEFAULT_DAY_CYCLE_MINUTES,
@@ -24,6 +29,7 @@ import {
   PLANETS,
   QualityPreset,
   RemotePlayerInfo,
+  STAR_SYSTEMS,
   VendorHubKind,
 } from './game/types';
 
@@ -61,6 +67,11 @@ const INITIAL_HUD: HudSnapshot = {
   lastDeathLevelLoss: null,
   angelitas: 0,
   credits: 50,
+  factionStandings: createInitialStandings(),
+  activeMissions: [],
+  completedMissionsCount: 0,
+  tradeCargo: {},
+  currentSystemId: 'kepler_sys',
   maxHealth: 100,
   health: 100,
   oxygen: 60,
@@ -71,12 +82,23 @@ const INITIAL_HUD: HudSnapshot = {
   energy: 100,
   waterCount: 2,
   foodCount: 2,
+  o2TankCount: 2,
+  plantedCropCount: 0,
+  matureCropCount: 0,
+  targetedCrop: null,
   activeTool: 'miner',
-  miningTier: 1,
+  holdingMultitool: false,
+  miningTier: 0,
   miningCharge: 100,
-  energyCellCount: 1,
+  energyCellCount: 0,
   weaponTier: 1,
-  ammoCount: 24,
+  ammoCount: 0,
+  weaponsArsenal: [],
+  equippedWeaponId: null,
+  armorLoadout: createEmptyArmorLoadout(),
+  armorBonuses: computeArmorBonuses(createEmptyArmorLoadout()),
+  breathableAtmosphere: true,
+  climateLabel: 'Temperado · 22°C',
   playfield: 'planet',
   canExitAtmosphere: false,
   canReenterPlanet: false,
@@ -85,6 +107,7 @@ const INITIAL_HUD: HudSnapshot = {
   targetedEnemy: null,
   wantedLevel: 0,
   wantedState: 'clear',
+  wantedFactionId: null,
   wantedTimer: 0,
   wantedMaxTimer: 22,
   wantedHostilesRemaining: 0,
@@ -96,7 +119,7 @@ const INITIAL_HUD: HudSnapshot = {
   inOrbit: false,
   shipCoords: null,
   missionObjective:
-    'Etapa 1/4 · Minere Basalto/Regolito/Gelo ou explore Cápsulas (M) para melhorar o Extrator para Nv. 2',
+    'Etapa 1/5 · Colete 4 Basalto e 4 Regolito à mão (Clique Esq.) e fabrique a Multiferramenta Nv. 1 em C',
   introCaption: null,
   nearLootPoi: null,
   nearDungeonVault: null,
@@ -122,14 +145,51 @@ const INITIAL_HUD: HudSnapshot = {
   trackedMarkerId: null,
   jetpackActive: false,
   inShip: false,
+  inShipInterior: false,
+  shipInteriorPrompt: null,
+  boardedShip: null,
+  nearRemoteShipName: null,
   nearShip: false,
   nearBaseO2: true,
   nearHydroponics: false,
   nearSolar: false,
+  powerGrid: {
+    context: 'base',
+    solarKw: 0,
+    windKw: 0,
+    hydroKw: 0,
+    coalKw: 0,
+    fissionKw: 0,
+    fusionKw: 0,
+    totalGenerationKw: 0,
+    totalDemandKw: 0,
+    netKw: 0,
+    batteryKwh: 0,
+    maxBatteryKwh: 120,
+    waterSupplyActive: false,
+    waterPumpsCount: 0,
+    windTurbinesCount: 0,
+    solarPanelsCount: 0,
+    coalGensCount: 0,
+    fissionReactorsCount: 0,
+    fusionReactorsCount: 0,
+    coalFuelSec: 0,
+    uraniumFuelSec: 0,
+    deuteriumWaterSec: 0,
+    fissionTempC: 24,
+    fissionWaterCooled: false,
+    coalSteamBoost: false,
+    fusionIgnited: false,
+    windSpeedPct: 0,
+    sunEfficiencyPct: 0,
+  },
   planetId: 'kepler',
   currentBiomeName: 'Planícies Minerais',
   currentBiomeColor: '#38bdf8',
   isUnderground: false,
+  inWater: false,
+  isUnderwater: false,
+  canCollectWater: false,
   timeOfDay: 0.35,
   isNight: false,
   altitude: 2,
@@ -153,12 +213,15 @@ type ActiveModalType =
   | 'inventory'
   | 'storage'
   | 'craft'
+  | 'power'
   | 'map'
   | 'coop'
   | 'ship'
   | 'blueprints'
   | 'levels'
-  | 'trade';
+  | 'trade'
+  | 'arsenal'
+  | 'factions';
 
 export default function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +275,12 @@ export default function App() {
         onOpenStorage: () => {
           setActiveModal('storage');
         },
+        onOpenPowerGrid: () => {
+          setActiveModal('power');
+        },
+        onOpenShipModal: () => {
+          setActiveModal('ship');
+        },
       },
       detectInitialQuality(),
     );
@@ -244,6 +313,7 @@ export default function App() {
 
       if (e.code === 'KeyI') toggleModal('inventory');
       else if (e.code === 'KeyC') toggleModal('craft');
+      else if (e.code === 'KeyP') toggleModal('power');
       else if (e.code === 'KeyM') toggleModal('map');
       else if (e.code === 'KeyB') toggleModal('ship');
       else if (e.code === 'KeyN') toggleModal('blueprints');
@@ -251,6 +321,8 @@ export default function App() {
         setProgressionTab('skills');
         toggleModal('levels');
       }
+      else if (e.code === 'KeyK') toggleModal('arsenal');
+      else if (e.code === 'KeyJ') toggleModal('factions');
       else if (e.code === 'KeyT') toggleModal('coop');
     };
     window.addEventListener('keydown', onKeyDown);
@@ -349,17 +421,26 @@ export default function App() {
             openModal('levels');
           }}
           onDrinkWater={() => engineRef.current?.drinkWater()}
+          onCollectWater={() => engineRef.current?.collectWaterFromWorld()}
           onEatFood={() => engineRef.current?.eatFood()}
+          onUseO2Tank={() => engineRef.current?.useO2Tank()}
+          onInteractCrop={() => engineRef.current?.tryInteractTargetedCrop()}
           onOpenInventory={() => openModal('inventory')}
+          onOpenArsenal={() => openModal('arsenal')}
+          onOpenFactions={() => openModal('factions')}
           onOpenCraft={() => openModal('craft')}
           onInteractTarget={() => engineRef.current?.triggerPlaceBlock()}
           onOpenBlueprints={() => openModal('blueprints')}
+          onOpenPowerGrid={() => openModal('power')}
           onOpenMap={() => openModal('map')}
           onOpenShip={() => openModal('ship')}
           onOpenCoop={() => openModal('coop')}
           onPause={() => engineRef.current?.pauseGame()}
           onToggleMute={handleToggleMute}
           onToggleShip={() => engineRef.current?.toggleSpaceshipMode()}
+          onEnterShipInterior={() => engineRef.current?.enterShipInterior()}
+          onExitShipInterior={() => engineRef.current?.exitShipInteriorToWorld()}
+          onShipInteriorInteract={() => engineRef.current?.triggerShipInteriorInteract()}
           onEnterOrbit={() => engineRef.current?.enterOrbitPlayfield()}
           onReenterPlanet={() => engineRef.current?.reenterPlanetAtmosphere()}
           onToggleCreativeFly={() => engineRef.current?.toggleCreativeFly()}
@@ -378,12 +459,36 @@ export default function App() {
           slots={hud.inventorySlots}
           selectedSlot={hud.selectedSlot}
           inventory={hud.inventory}
+          weaponsArsenal={hud.weaponsArsenal}
+          miningTier={hud.miningTier}
+          miningCharge={hud.miningCharge}
+          armorLoadout={hud.armorLoadout}
+          armorBonuses={hud.armorBonuses}
           nearCraftingBench={hud.nearCraftingBench}
           tilePreviews={tilePreviews}
           onUpdateSlots={(nextSlots) => engineRef.current?.setInventorySlots(nextSlots)}
           onSortBackpack={() => engineRef.current?.sortPlayerInventory()}
+          onEquipArmorSlot={(slotIdx) => engineRef.current?.equipArmorFromSlot(slotIdx)}
+          onUnequipArmorSlot={(slot) => engineRef.current?.unequipArmorSlot(slot)}
+          onRepairArmorSlot={(slot) => engineRef.current?.repairArmorSlot(slot)}
           onCraft={(id) => engineRef.current?.craftRecipe(id)}
           onOpenCraft={() => setActiveModal('craft')}
+          onClose={closeModal}
+        />
+      )}
+
+      {phase === 'playing' && activeModal === 'arsenal' && (
+        <ArsenalModal
+          gameMode={hud.gameMode}
+          weapons={hud.weaponsArsenal}
+          equippedWeaponId={hud.equippedWeaponId}
+          inventorySlots={hud.inventorySlots}
+          inventory={hud.inventory}
+          ammoCount={hud.ammoCount}
+          weaponTier={hud.weaponTier}
+          onEquipWeapon={(id) => engineRef.current?.equipWeapon(id)}
+          onRepairWeapon={(id) => engineRef.current?.repairWeapon(id)}
+          onScrapWeapon={(id) => engineRef.current?.scrapWeapon(id)}
           onClose={closeModal}
         />
       )}
@@ -424,16 +529,37 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeModal === 'factions' && (
+        <FactionsModal
+          open
+          standings={hud.factionStandings}
+          activeMissions={hud.activeMissions}
+          completedMissionsCount={hud.completedMissionsCount}
+          currentControllingFaction={
+            (STAR_SYSTEMS[hud.currentSystemId] ?? STAR_SYSTEMS.kepler_sys).controllingFaction
+          }
+          onAcceptMission={(id) => engineRef.current?.acceptMission(id)}
+          onAbandonMission={(id) => engineRef.current?.abandonMission(id)}
+          onClaimMission={(id) => engineRef.current?.claimMission(id)}
+          onClose={closeModal}
+        />
+      )}
+
       {phase === 'playing' && activeModal === 'trade' && (
         <TradeModal
           hub={tradeHub}
           planetId={hud.planetId}
+          currentSystemId={hud.currentSystemId}
           gameMode={hud.gameMode}
           credits={hud.credits}
           inventory={hud.inventory}
+          tradeCargo={hud.tradeCargo}
+          factionStandings={hud.factionStandings}
           tilePreviews={tilePreviews}
           onBuyOffer={(id) => engineRef.current?.buyShopOffer(id)}
           onSellRaw={(blockId, amount) => engineRef.current?.sellRawResource(blockId, amount)}
+          onBuyCommodity={(id, qty) => engineRef.current?.buyCommodity(id, qty)}
+          onSellCommodity={(id, qty) => engineRef.current?.sellCommodity(id, qty)}
           onOpenLevelBench={() => {
             setProgressionTab('tech');
             setActiveModal('levels');
@@ -491,15 +617,28 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeModal === 'power' && (
+        <PowerGridModal
+          hud={hud}
+          onLoadFuel={(kind) => engineRef.current?.loadPowerFuel(kind)}
+          onRunElectrolyzer={(output) => engineRef.current?.runElectrolyzer(output)}
+          onOpenCraft={() => setActiveModal('craft')}
+          onClose={closeModal}
+        />
+      )}
+
       {phase === 'playing' && activeModal === 'ship' && (
         <ShipModal
           activeShip={hud.activeShip}
           nearbyBuildableShip={hud.nearbyBuildableShip}
+          inShipInterior={hud.inShipInterior}
           inventory={hud.inventory}
           orbitalFuelCells={hud.orbitalFuelCells}
           jumpFuelCells={hud.jumpFuelCells}
           tilePreviews={tilePreviews}
           onMountNearbyShip={() => engineRef.current?.mountNearbyBuildableShip()}
+          onEnterShipInterior={() => engineRef.current?.enterShipInterior()}
+          onOpenPowerGrid={() => setActiveModal('power')}
           onDismantleShip={() => engineRef.current?.dismantleActiveShipForEditing()}
           onRefuelOrbital={() => engineRef.current?.refuelShipOrbital()}
           onRefuelJump={() => engineRef.current?.refuelShipJump()}

@@ -2,11 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Backpack,
+  Footprints,
   Hammer,
+  Shield,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
+import {
+  ARMOR_DEF_LIST,
+  ARMOR_DEFS,
+  ARMOR_SLOT_LABELS,
+  ARMOR_SLOTS,
+  ARMOR_SETS,
+  ArmorBonuses,
+  ArmorLoadout,
+  ArmorSlot,
+  getArmorDurabilityPct,
+} from '../game/armor';
 import {
   addItemToSlots,
   cloneSlots,
@@ -14,7 +28,9 @@ import {
   quickTransferSlot,
 } from '../game/inventory';
 import {
+  armorToItemId,
   BLOCK_DEFS,
+  BlockId,
   blockToItemId,
   GameMode,
   getInventoryItemMeta,
@@ -22,12 +38,17 @@ import {
   INVENTORY_SIZE,
   InventoryItemId,
   InventorySlot,
+  itemIdToArmor,
+  itemIdToSpecial,
+  itemIdToWeapon,
   MaybeInventorySlot,
+  MINING_TIERS,
   RECIPES,
   SPECIAL_ITEM_DEFS,
   SpecialItemId,
   specialToItemId,
 } from '../game/types';
+import { getWeaponDurabilityPct, ProceduralWeapon } from '../game/weapons';
 import { ItemIcon } from './ItemIcon';
 
 interface InventoryModalProps {
@@ -35,10 +56,18 @@ interface InventoryModalProps {
   slots: MaybeInventorySlot[];
   selectedSlot: number;
   inventory: Record<number, number>;
+  weaponsArsenal: ProceduralWeapon[];
+  miningTier: number;
+  miningCharge: number;
+  armorLoadout: ArmorLoadout;
+  armorBonuses: ArmorBonuses;
   nearCraftingBench: boolean;
   tilePreviews: Record<number, string>;
   onUpdateSlots: (nextSlots: MaybeInventorySlot[]) => void;
   onSortBackpack: () => void;
+  onEquipArmorSlot: (slotIndex: number) => void;
+  onUnequipArmorSlot: (slot: ArmorSlot) => void;
+  onRepairArmorSlot: (slot: ArmorSlot) => void;
   onCraft: (recipeId: string) => void;
   onOpenCraft: () => void;
   onClose: () => void;
@@ -51,10 +80,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   slots,
   selectedSlot,
   inventory,
+  weaponsArsenal,
+  miningTier,
+  miningCharge,
+  armorLoadout,
+  armorBonuses,
   nearCraftingBench,
   tilePreviews,
   onUpdateSlots,
   onSortBackpack,
+  onEquipArmorSlot,
+  onUnequipArmorSlot,
+  onRepairArmorSlot,
   onCraft,
   onOpenCraft,
   onClose,
@@ -107,6 +144,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
     if (!isRightClick && e.shiftKey) {
       if (!current) return;
+      if (itemIdToArmor(current.itemId)) {
+        returnHeldToInventory();
+        onEquipArmorSlot(idx);
+        return;
+      }
       const moved =
         idx < HOTBAR_SIZE
           ? quickTransferSlot(next, idx, next, HOTBAR_SIZE, INVENTORY_SIZE)
@@ -130,7 +172,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         return;
       }
       if (current.itemId === held.itemId) {
-        const maxStack = getInventoryItemMeta(current.itemId).maxStack;
+        const maxStack = getInventoryItemMeta(current.itemId, weaponsArsenal).maxStack;
         if (current.count < maxStack) {
           const take = Math.min(maxStack - current.count, held.count);
           next[idx] = { itemId: current.itemId, count: current.count + take };
@@ -144,6 +186,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       next[idx] = { itemId: held.itemId, count: held.count };
       setHeld({ itemId: current.itemId, count: current.count });
       onUpdateSlots(next);
+      return;
+    }
+
+    // Right-click on armor item when not holding anything: equip directly!
+    if (!held && current && itemIdToArmor(current.itemId)) {
+      onEquipArmorSlot(idx);
       return;
     }
 
@@ -167,7 +215,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     }
 
     if (current.itemId === held.itemId) {
-      const maxStack = getInventoryItemMeta(current.itemId).maxStack;
+      const maxStack = getInventoryItemMeta(current.itemId, weaponsArsenal).maxStack;
       if (current.count < maxStack) {
         next[idx] = { itemId: current.itemId, count: current.count + 1 };
         const rem = held.count - 1;
@@ -185,7 +233,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
   const handleCreativePick = (itemId: InventoryItemId, e: React.MouseEvent) => {
     e.preventDefault();
-    const maxStack = getInventoryItemMeta(itemId).maxStack;
+    const maxStack = getInventoryItemMeta(itemId, weaponsArsenal).maxStack;
     if (e.shiftKey) {
       const next = cloneSlots(slots);
       addItemToSlots(next, itemId, maxStack, 0, INVENTORY_SIZE);
@@ -200,14 +248,48 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       .filter((b) => b.id !== 0)
       .map((b) => blockToItemId(b.id)),
     ...(Object.keys(SPECIAL_ITEM_DEFS) as SpecialItemId[]).map((id) => specialToItemId(id)),
+    ...ARMOR_DEF_LIST.map((a) => armorToItemId(a.id)),
   ];
 
   const inspectedItemId = held?.itemId ?? hoveredItem;
-  const inspectedMeta = inspectedItemId ? getInventoryItemMeta(inspectedItemId) : null;
+  const inspectedMeta = inspectedItemId
+    ? getInventoryItemMeta(inspectedItemId, weaponsArsenal)
+    : null;
+  const inspectedSpecial = inspectedItemId ? itemIdToSpecial(inspectedItemId) : null;
+  const inspectedArmorId = inspectedItemId ? itemIdToArmor(inspectedItemId) : null;
+  const inspectedWeaponId = inspectedItemId ? itemIdToWeapon(inspectedItemId) : null;
+  const inspectedWeapon = inspectedWeaponId
+    ? weaponsArsenal.find((w) => w.id === inspectedWeaponId) ?? null
+    : null;
+
+  const titaniumCount = inventory[BlockId.TITANIUM_ORE] || 0;
+  const crystalCount = inventory[BlockId.ENERGY_CRYSTAL] || 0;
 
   const renderSlot = (idx: number, isHotbar: boolean) => {
     const slot = slots[idx];
     const isActiveHotbar = isHotbar && idx === selectedSlot;
+    const isMultitool = Boolean(slot && itemIdToSpecial(slot.itemId) === 'multitool');
+    const weaponId = slot ? itemIdToWeapon(slot.itemId) : null;
+    const weapon = weaponId ? weaponsArsenal.find((w) => w.id === weaponId) ?? null : null;
+    const armorId = slot ? itemIdToArmor(slot.itemId) : null;
+    const armorDef = armorId ? ARMOR_DEFS[armorId] : null;
+    const isUniqueItem = isMultitool || Boolean(weaponId) || Boolean(armorId);
+    const barPct = isMultitool
+      ? miningCharge
+      : weapon
+        ? getWeaponDurabilityPct(weapon)
+        : null;
+    const barColor =
+      barPct === null
+        ? '#38bdf8'
+        : barPct <= 0
+          ? '#f43f5e'
+          : barPct <= 25
+            ? '#f59e0b'
+            : isMultitool
+              ? '#38bdf8'
+              : '#22c55e';
+
     return (
       <button
         key={idx}
@@ -231,10 +313,38 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         )}
         {slot && (
           <>
-            <ItemIcon itemId={slot.itemId} tilePreviews={tilePreviews} size="md" />
-            <span className="absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold text-slate-100 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] pointer-events-none">
-              {slot.count}
-            </span>
+            <ItemIcon
+              itemId={slot.itemId}
+              tilePreviews={tilePreviews}
+              weaponsArsenal={weaponsArsenal}
+              size="md"
+            />
+            {isMultitool && (
+              <span className="absolute top-0.5 right-1 font-mono-num text-[8px] font-bold text-sky-300 pointer-events-none">
+                N{Math.max(1, miningTier)}
+              </span>
+            )}
+            {armorDef && (
+              <span
+                className="absolute bottom-0.5 right-1 font-mono-num text-[8px] font-bold pointer-events-none"
+                style={{ color: ARMOR_SETS[armorDef.tier].color }}
+              >
+                N{armorDef.tier}
+              </span>
+            )}
+            {!isUniqueItem && (
+              <span className="absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold text-slate-100 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] pointer-events-none">
+                {slot.count}
+              </span>
+            )}
+            {barPct !== null && (
+              <div className="absolute bottom-1 left-1.5 right-1.5 h-1 rounded-full bg-slate-950/90 overflow-hidden pointer-events-none">
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${Math.max(0, Math.min(100, barPct))}%`, backgroundColor: barColor }}
+                />
+              </div>
+            )}
           </>
         )}
       </button>
@@ -247,13 +357,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       onMouseMove={(e) => setMousePos({ x: e.clientX, y: e.clientY })}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             <Backpack className="w-5 h-5 text-sky-400" />
             <h2 className="font-display font-bold text-base text-slate-100">
-              Inventário do Explorador
+              Inventário & Armadura do Explorador
             </h2>
             {isCreative && (
               <span className="px-2 py-0.5 rounded bg-purple-950 border border-purple-500/50 text-[10px] font-bold text-purple-200">
@@ -301,11 +411,169 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Armor & Shielding Equipment Panel */}
+          <div className="p-3 rounded-xl bg-[#0b1326] border border-sky-500/35 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
+                <Shield className="w-4 h-4 text-sky-400" />
+                <span>Armadura & Blindagem do Traje</span>
+                <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-sky-950 border border-sky-500/45 text-sky-300">
+                  DEF {armorBonuses.defensePct}%
+                </span>
+                {armorBonuses.activeSetTier && (
+                  <span
+                    className="text-[10px] font-bold px-2 py-0.5 rounded border"
+                    style={{
+                      color: ARMOR_SETS[armorBonuses.activeSetTier].color,
+                      borderColor: `${ARMOR_SETS[armorBonuses.activeSetTier].color}66`,
+                      backgroundColor: `${ARMOR_SETS[armorBonuses.activeSetTier].color}18`,
+                    }}
+                  >
+                    Conjunto 4/4: {ARMOR_SETS[armorBonuses.activeSetTier].name}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono-num text-slate-300">
+                {armorBonuses.bonusHealth > 0 && (
+                  <span className="text-rose-300">+{armorBonuses.bonusHealth} Vida</span>
+                )}
+                {armorBonuses.bonusOxygen > 0 && (
+                  <span className="text-sky-300">+{armorBonuses.bonusOxygen} O₂</span>
+                )}
+                {armorBonuses.jetpackDrainMult < 1 && (
+                  <span className="text-amber-300">
+                    -{Math.round((1 - armorBonuses.jetpackDrainMult) * 100)}% Jet
+                  </span>
+                )}
+                {armorBonuses.moveSpeedMult > 1 && (
+                  <span className="text-emerald-300">
+                    +{Math.round((armorBonuses.moveSpeedMult - 1) * 100)}% Vel
+                  </span>
+                )}
+                {armorBonuses.equippedCount === 0 && (
+                  <span className="text-slate-500">Fabrique armaduras em C ou ache em baús</span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {ARMOR_SLOTS.map((slot) => {
+                const piece = armorLoadout[slot];
+                const def = piece ? ARMOR_DEFS[piece.defId] : null;
+                const setMeta = def ? ARMOR_SETS[def.tier] : null;
+                const durPct = piece && def ? getArmorDurabilityPct(piece) : 0;
+                const isDamaged = Boolean(piece && def && piece.durability < def.maxDurability);
+                const repairTi = def ? def.repairTitanium : 0;
+                const repairCr = def ? def.repairCrystal : 0;
+                const canRepair =
+                  isDamaged &&
+                  (isCreative || (titaniumCount >= repairTi && crystalCount >= repairCr));
+                const SlotIcon = slot === 'boots' ? Footprints : Shield;
+
+                return (
+                  <div
+                    key={slot}
+                    onMouseEnter={() => setHoveredItem(def ? armorToItemId(def.id) : null)}
+                    onMouseLeave={() => setHoveredItem(null)}
+                    className={`p-2 rounded-lg border flex flex-col justify-between gap-1.5 ${
+                      piece && def && setMeta
+                        ? 'bg-[#0f1930] border-slate-700'
+                        : 'bg-[#060a14] border-slate-800/80'
+                    }`}
+                    style={
+                      piece && setMeta
+                        ? { borderColor: `${setMeta.color}66` }
+                        : undefined
+                    }
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {def ? (
+                        <ItemIcon
+                          itemId={armorToItemId(def.id)}
+                          tilePreviews={tilePreviews}
+                          size="sm"
+                        />
+                      ) : (
+                        <div className="w-5 h-5 rounded bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
+                          <SlotIcon className="w-3 h-3 text-slate-600" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide leading-none">
+                          {ARMOR_SLOT_LABELS[slot]}
+                        </div>
+                        <div
+                          className="text-[11px] font-bold truncate mt-0.5"
+                          style={{ color: setMeta ? setMeta.color : '#64748b' }}
+                        >
+                          {def ? def.shortName : 'Vazio'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {piece && def ? (
+                      <>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[9px] font-mono-num">
+                            <span className={durPct <= 20 ? 'text-rose-400 font-bold' : 'text-slate-300'}>
+                              {durPct <= 0 ? 'QUEBRADA' : `DEF +${def.defensePct}%`}
+                            </span>
+                            <span className="text-slate-400">{durPct}%</span>
+                          </div>
+                          <div className="h-1 w-full rounded-full bg-slate-900 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${durPct}%`,
+                                backgroundColor:
+                                  durPct <= 20 ? '#f43f5e' : durPct <= 50 ? '#f59e0b' : '#22c55e',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onUnequipArmorSlot(slot)}
+                            className="flex-1 py-0.5 px-1.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer"
+                          >
+                            Remover
+                          </button>
+                          {isDamaged && (
+                            <button
+                              type="button"
+                              disabled={!canRepair}
+                              onClick={() => onRepairArmorSlot(slot)}
+                              title={`Consertar (${repairTi} Ti${repairCr > 0 ? ` + ${repairCr} Cr` : ''})`}
+                              className={`py-0.5 px-1.5 rounded text-[10px] font-bold flex items-center gap-0.5 ${
+                                canRepair
+                                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+                                  : 'bg-slate-900 text-slate-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <Wrench className="w-2.5 h-2.5" />
+                              {isCreative ? 'Rep.' : `${repairTi}Ti`}
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-[10px] text-slate-600 leading-tight">
+                        Shift+Clique ou Botão Dir. em uma peça na mochila para equipar.
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {tab === 'creative' && isCreative ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>
-                  Clique em qualquer item para pegar <strong>×64</strong> no cursor, ou{' '}
+                  Clique em qualquer item para pegar no cursor, ou{' '}
                   <strong>Shift+Clique</strong> para enviar direto à mochila.
                 </span>
                 {held && (
@@ -321,7 +589,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               </div>
               <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5 max-h-52 overflow-y-auto pr-1">
                 {creativeCatalog.map((itemId) => {
-                  const meta = getInventoryItemMeta(itemId);
+                  const meta = getInventoryItemMeta(itemId, weaponsArsenal);
                   return (
                     <button
                       key={itemId}
@@ -332,7 +600,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       title={meta.name}
                       className="aspect-square rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 hover:border-purple-400 flex items-center justify-center cursor-pointer"
                     >
-                      <ItemIcon itemId={itemId} tilePreviews={tilePreviews} size="md" />
+                      <ItemIcon
+                        itemId={itemId}
+                        tilePreviews={tilePreviews}
+                        weaponsArsenal={weaponsArsenal}
+                        size="md"
+                      />
                     </button>
                   );
                 })}
@@ -438,9 +711,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           {/* Hotbar 1x9 (slots 0..8) */}
           <div className="space-y-1.5 pt-2 border-t border-slate-800">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-sky-300">Barra Rápida (Teclas 1–9)</span>
+              <span className="font-semibold text-sky-300">
+                Barra Rápida (Teclas 1–9 · Coloque Multiferramenta e Armas aqui)
+              </span>
               <span className="text-[11px] text-slate-400 hidden sm:inline">
-                Esq: Pegar/Mover · Dir: Dividir/Colocar 1 · Shift+Clique: Trocar Barra ↔ Mochila
+                Shift+Clique: Barra ↔ Mochila / Equipar Armadura
               </span>
             </div>
             <div className="grid grid-cols-9 gap-1.5">
@@ -452,13 +727,29 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           <div className="px-3.5 py-2.5 rounded-lg bg-[#050811] border border-slate-800 min-h-[52px] flex items-center justify-between gap-3">
             {inspectedMeta ? (
               <div className="min-w-0">
-                <div className="text-xs font-bold text-slate-100 flex items-center gap-2">
+                <div className="text-xs font-bold text-slate-100 flex flex-wrap items-center gap-2">
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: inspectedMeta.accentColor }}
                   />
-                  <span>{inspectedMeta.name}</span>
-                  {held && (
+                  <span>
+                    {inspectedSpecial === 'multitool'
+                      ? `${MINING_TIERS[Math.max(1, miningTier)]?.name || 'Multiferramenta'} (${miningCharge}%)`
+                      : inspectedMeta.name}
+                  </span>
+                  {inspectedWeapon && (
+                    <span className="font-mono-num text-[10px] text-amber-300">
+                      Integridade {getWeaponDurabilityPct(inspectedWeapon)}% · Consertos{' '}
+                      {Math.max(0, inspectedWeapon.maxRepairs - inspectedWeapon.repairsUsed)}/
+                      {inspectedWeapon.maxRepairs}
+                    </span>
+                  )}
+                  {inspectedArmorId && (
+                    <span className="text-[10px] text-emerald-300">
+                      · Shift+Clique ou Botão Dir. para equipar
+                    </span>
+                  )}
+                  {held && held.count > 1 && (
                     <span className="font-mono-num text-[11px] text-sky-400">
                       (Segurando ×{held.count})
                     </span>
@@ -470,8 +761,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               </div>
             ) : (
               <p className="text-[11px] text-slate-500">
-                Passe o mouse ou clique em qualquer item para reorganizar sua Barra Rápida e Mochila.
-                Angelitas ocupam espaço aqui e ficam no Túmulo Tecnológico se você morrer.
+                Coloque a Multiferramenta e suas Armas na Barra Rápida (1–9) para usá-las com os atalhos Tab/1–9.
+                Armaduras podem ser equipadas com Shift+Clique ou Botão Direito.
               </p>
             )}
           </div>
@@ -487,10 +778,17 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             top: mousePos.y + 12,
           }}
         >
-          <ItemIcon itemId={held.itemId} tilePreviews={tilePreviews} size="md" />
-          <span className="absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold text-white">
-            {held.count}
-          </span>
+          <ItemIcon
+            itemId={held.itemId}
+            tilePreviews={tilePreviews}
+            weaponsArsenal={weaponsArsenal}
+            size="md"
+          />
+          {held.count > 1 && (
+            <span className="absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold text-white">
+              {held.count}
+            </span>
+          )}
         </div>
       )}
     </div>

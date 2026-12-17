@@ -6,6 +6,7 @@ import {
   CelestialSky,
   createAstronautModel,
   createCelestialSky,
+  createCropVisualModel,
   createDroneModel,
   createDungeonVisualModel,
   createHeldToolsModel,
@@ -18,8 +19,11 @@ import {
   createPoiBeaconModel,
   createSpaceshipModel,
   createTechTombModel,
+  createWindTurbineRotorMesh,
   createWreckageModel,
+  CropVisualEntity,
   DungeonVisualEntity,
+  getShipVoxelBounds,
   HeldToolsEntity,
   ModularShipEntity,
   OrbitalSiteEntity,
@@ -31,10 +35,60 @@ import {
   SentinelDrone,
   SpaceshipEntity,
   TechTombEntity,
+  updateCropVisualModel,
   VillageHubEntity,
+  WindTurbineProp,
   WreckageEntity,
 } from './entities';
+import {
+  CROP_DEFS,
+  getCropStage,
+  isSeedSpecialId,
+  makeCropKey,
+  PlantedCropData,
+  sanitizePlantedCrop,
+  SEED_TO_CROP,
+  SeedItemId,
+  TargetedCropHud,
+} from './farming';
 import { CoopClient } from './network';
+import {
+  ActiveMission,
+  ALL_FACTIONS,
+  clampStanding,
+  createInitialStandings,
+  FactionId,
+  getStandingTier,
+  HUMAN_FACTION_IDS,
+  HumanFactionId,
+  isFactionHostileToPlayer,
+  MAX_ACTIVE_MISSIONS,
+  MISSION_TEMPLATE_BY_ID,
+  MissionObjectiveKind,
+  sanitizeActiveMissions,
+  sanitizeStandings,
+  StandingMap,
+} from './factions';
+import {
+  COMMODITY_BY_ID,
+  getSystemMarketQuotes,
+  sanitizeTradeCargo,
+  STAR_ECONOMIES,
+  TradeCargoMap,
+} from './economy';
+import {
+  ARMOR_DEFS,
+  ARMOR_SLOT_LABELS,
+  ARMOR_SLOTS,
+  ArmorBonuses,
+  ArmorLoadout,
+  ArmorSlot,
+  computeArmorBonuses,
+  createArmorPiece,
+  createEmptyArmorLoadout,
+  pickLootArmorDef,
+  sanitizeArmorLoadout,
+} from './armor';
 import { createVoxelAtlas, VoxelAtlasResources } from './textures';
 import {
   addItemToSlots,
@@ -51,12 +105,14 @@ import {
   ActiveDungeonHud,
   ActiveToolMode,
   ANGELITA_XP_VALUE,
+  armorToItemId,
   AutoSaveSummary,
   BLOCK_DEFS,
   BlockId,
   BlockIdValue,
   blockToItemId,
   BLUEPRINTS,
+  BoardedShipHud,
   ChatMessage,
   CustomBlueprint,
   DEFAULT_DAY_CYCLE_MINUTES,
@@ -84,8 +140,10 @@ import {
   INVENTORY_SIZE,
   InventoryItemId,
   isRecipeTechUnlocked,
+  itemIdToArmor,
   itemIdToBlock,
   itemIdToSpecial,
+  itemIdToWeapon,
   MapMarker,
   MarkerIconType,
   MaybeInventorySlot,
@@ -97,23 +155,28 @@ import {
   O2_TANK_TIERS,
   ORBITAL_STATION_POS,
   OrbitalSiteStatusInfo,
-  PLANET_ORDER,
+  isValidPlanetId,
   PLANET_VILLAGES,
   PLANETS,
   PlanetId,
   PlayfieldType,
   PoiStatusInfo,
+  PowerGridHud,
   PRODUCIBLE_BLOCK_IDS,
   QUALITY_SETTINGS,
   QualityPreset,
   RAW_SELL_PRICES,
   RECIPES,
   RemotePlayerInfo,
+  SharedShipInfo,
   SHIP_CLASS_SPECS,
   SHIP_PART_BLOCKS,
+  ShipInteriorPrompt,
   ShipSummaryHud,
+  ShipVoxel,
   SHOP_OFFERS,
   SKILL_TREE,
+  SPECIAL_ITEM_DEFS,
   specialToItemId,
   STAR_SYSTEMS,
   STORAGE_SLOT_COUNT,
@@ -126,8 +189,22 @@ import {
   WANTED_LEVEL_LABELS,
   WantedState,
   WEAPON_TIERS,
+  weaponToItemId,
   xpRequiredForLevel,
 } from './types';
+import {
+  generateProceduralWeapon,
+  getWeaponDurabilityPct,
+  getWeaponRepairCost,
+  getWeaponScrapYield,
+  MAX_ARSENAL_SIZE,
+  MAX_WEAPON_REPAIRS,
+  ProceduralWeapon,
+  sanitizeProceduralWeapon,
+  WEAPON_ARCHETYPE_META,
+  WEAPON_RARITY_META,
+  WeaponDropSource,
+} from './weapons';
 import { VoxelHit, VoxelWorld } from './world';
 
 const STORAGE_PREFIX = 'astrovox_save_v3_';
@@ -142,6 +219,7 @@ const TOMBS_STORAGE_KEY = 'astrovox_tech_tombs_v1';
 const PROGRESSION_STORAGE_KEY = 'astrovox_progression_v1';
 const SETTINGS_STORAGE_KEY = 'astrovox_settings_v1';
 const BASE_STORAGES_KEY = 'astrovox_base_storages_v1';
+const CROPS_STORAGE_KEY = 'astrovox_planted_crops_v1';
 const ORBIT_ALTITUDE_Y = 54;
 const ORBIT_EXIT_ALTITUDE_Y = 78;
 
@@ -183,6 +261,19 @@ interface AutoSavePayload {
   credits: number;
   unlockedSkills?: string[];
   unlockedTechs?: string[];
+  coalFuelSec?: number;
+  uraniumFuelSec?: number;
+  deuteriumWaterSec?: number;
+  gridBatteryKwh?: number;
+  weaponsArsenal?: ProceduralWeapon[];
+  equippedWeaponId?: string | null;
+  armorLoadout?: ArmorLoadout;
+  plantedCrops?: PlantedCropData[];
+  factionStandings?: StandingMap;
+  activeMissions?: ActiveMission[];
+  completedMissionsCount?: number;
+  visitedSystemIds?: string[];
+  tradeCargo?: TradeCargoMap;
 }
 
 export function getAutoSaveSummary(): AutoSaveSummary | null {
@@ -194,7 +285,7 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
       !parsed ||
       typeof parsed.savedAt !== 'number' ||
       !parsed.planetId ||
-      !PLANET_ORDER.includes(parsed.planetId)
+      !isValidPlanetId(parsed.planetId)
     ) {
       return null;
     }
@@ -264,6 +355,8 @@ export interface EngineCallbacks {
   onOpenLevelBench?: () => void;
   onOpenCraft?: (viaBench: boolean) => void;
   onOpenStorage?: () => void;
+  onOpenPowerGrid?: () => void;
+  onOpenShipModal?: () => void;
 }
 
 export class AstroVoxEngine {
@@ -324,14 +417,21 @@ export class AstroVoxEngine {
   private orbitalTransitionText: string | null = null;
   private shipWeaponCooldown = 0;
   private hoverTargetOffset = 2.2;
-  // No Man's Sky-style Zirax Wanted Level (0..5)
+  // Wanted Level (0..5) for pursuing faction or pirates
   private wantedLevel = 0;
   private wantedState: WantedState = 'clear';
+  private wantedFactionId: FactionId | null = null;
   private wantedTimer = 0;
   private wantedMaxTimer = 22;
   private wantedReinforceTimer = 0;
   private wantedContactTimer = 0;
   private wantedSuppressedTimer = 0;
+  // 4 Human Factions (start neutral), Pirates, 80 Mission Types & NMS Galactic Trade Cargo
+  private factionStandings: StandingMap = createInitialStandings();
+  private activeMissions: ActiveMission[] = [];
+  private completedMissionsCount = 0;
+  private visitedSystemIds = new Set<string>(['kepler_sys']);
+  private tradeCargo: TradeCargoMap = {};
   private techTombs: TechTombData[] = [];
   private tombEntities = new Map<string, TechTombEntity>();
   private nearTomb: TechTombHud | null = null;
@@ -375,7 +475,51 @@ export class AstroVoxEngine {
   private shipYaw = Math.PI * 0.25;
   private shipVel = new THREE.Vector3();
   private inShip = false;
+  private inShipInterior = false;
+  private shipLocalPos = new THREE.Vector3(0, 1.05, 0);
+  private shipLocalVel = new THREE.Vector3();
+  private shipOnGround = true;
+  private shipInteriorPrompt: ShipInteriorPrompt | null = null;
+  private shipSolidLookup = new Map<string, BlockIdValue>();
   private fuelWarningCooldown = 0;
+
+  // Multi-source Power & Water Grid simulation state (Solar, Wind, Hydro, Coal, Fission, Fusion)
+  private coalFuelSec = 0;
+  private uraniumFuelSec = 0;
+  private deuteriumWaterSec = 0;
+  private gridBatteryKwh = 25;
+  private fissionTempC = 28;
+  private windTurbineProps = new Map<string, WindTurbineProp>();
+  private powerGridSnapshot: PowerGridHud = {
+    context: 'base',
+    solarKw: 0,
+    windKw: 0,
+    hydroKw: 0,
+    coalKw: 0,
+    fissionKw: 0,
+    fusionKw: 0,
+    totalGenerationKw: 0,
+    totalDemandKw: 0,
+    netKw: 0,
+    batteryKwh: 25,
+    maxBatteryKwh: 100,
+    waterSupplyActive: false,
+    waterPumpsCount: 0,
+    windTurbinesCount: 0,
+    solarPanelsCount: 0,
+    coalGensCount: 0,
+    fissionReactorsCount: 0,
+    fusionReactorsCount: 0,
+    coalFuelSec: 0,
+    uraniumFuelSec: 0,
+    deuteriumWaterSec: 0,
+    fissionTempC: 28,
+    fissionWaterCooled: false,
+    coalSteamBoost: false,
+    fusionIgnited: false,
+    windSpeedPct: 50,
+    sunEfficiencyPct: 80,
+  };
 
   // Survival vitals & starter emergency kit (zero building/ship blocks!)
   private health = 100;
@@ -386,22 +530,33 @@ export class AstroVoxEngine {
   private energy = 100;
   private waterCount = 2; // Garrafas de água
   private foodCount = 2; // Rações iniciais
+  private o2TankCount = 2; // Tanques de O₂ portáteis iniciais
 
   // Dual ship fuel cells carried by the player (starts at 0 — craft or loot!)
   private orbitalFuelCells = 0;
   private jumpFuelCells = 0;
 
-  // Extraction Tool & Level 1 Firearm state
+  // Extraction Tool (starts at Tier 0 = bare hands; craft Multitool Tier 1 in C!) & Firearm state
   private activeTool: ActiveToolMode = 'miner';
-  private miningTier = 1; // Extrator Nv. 1
+  private miningTier = 0; // 0 = Mãos (Coleta Manual) -> fabrique Multiferramenta Nv. 1 em C
   private miningCharge = 100; // Célula ativa (%)
-  private energyCellCount = 1; // Célula de energia reserva
-  private weaponTier = 1; // Pistola de Plasma Nv. 1
-  private ammoCount = 24; // Munição inicial
+  private energyCellCount = 0; // Célula de energia reserva
+  private weaponTier = 1; // Calibração de Arma Nv. 1
+  private ammoCount = 0; // Munição inicial
+  private weaponsArsenal: ProceduralWeapon[] = [];
+  private equippedWeaponId: string | null = null;
+  private armorLoadout: ArmorLoadout = createEmptyArmorLoadout();
   private fireCooldown = 0;
   private weaponRecoil = 0;
   private muzzleFlashTimer = 0;
   private projectiles: PlasmaBoltEntity[] = [];
+
+  // Planetary & Hydroponic Crop Farming system
+  private plantedCrops = new Map<string, PlantedCropData>();
+  private cropEntities = new Map<string, CropVisualEntity>();
+  private targetedCrop: TargetedCropHud | null = null;
+  private cropSaveAcc = 0;
+  private cropDirty = false;
 
   // Exploration POIs, Underground Dungeons & Planetary Map Markers
   private poiBeacons: PoiBeaconEntity[] = [];
@@ -438,6 +593,10 @@ export class AstroVoxEngine {
   private statusBanner: string | null = null;
   private statusBannerTimer = 0;
   private warningCooldown = 0;
+  private inWater = false;
+  private isUnderwater = false;
+  private canCollectWater = false;
+  private waterCollectCooldown = 0;
 
   // Sentinel Drones (nighttime + POI/Dungeon guardians)
   private drones: SentinelDrone[] = [];
@@ -451,6 +610,31 @@ export class AstroVoxEngine {
   private connected = false;
   private remotePlayersMeta = new Map<string, RemotePlayerInfo>();
   private remoteMeshes = new Map<string, AstronautEntity>();
+  private remoteLocalOffsets = new Map<string, { x: number; y: number; z: number; yaw: number }>();
+  private remoteShips = new Map<
+    string,
+    {
+      info: SharedShipInfo;
+      mesh: ModularShipEntity;
+      solidLookup: Map<string, BlockIdValue>;
+      targetPos: THREE.Vector3;
+      targetYaw: number;
+      vel: THREE.Vector3;
+      thrusting: boolean;
+      lastPacketMs: number;
+    }
+  >();
+  private ownShipPilotId: string | null = null;
+  private ownShipPilotName: string | null = null;
+  private ownShipRemoteTargetPos = new THREE.Vector3();
+  private ownShipRemoteTargetYaw = 0;
+  private ownShipRemoteVel = new THREE.Vector3();
+  private ownShipRemoteThrusting = false;
+  private ownShipRemoteLastMs = 0;
+  private boardedRemoteShipId: string | null = null;
+  private pilotingRemoteShipId: string | null = null;
+  private remoteShipVel = new THREE.Vector3();
+  private lastShipYawForInterior = 0;
   private chatMessages: ChatMessage[] = [];
   private worldEpochMs = Date.now() - 48_000;
   private serverOffsetMs = 0;
@@ -570,6 +754,7 @@ export class AstroVoxEngine {
       this.planetId,
       this.atlas.opaqueMaterial,
       this.atlas.transparentMaterial,
+      this.atlas.waterMaterial,
       !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
     );
     this.loadLocalPlanetEdits(this.planetId);
@@ -582,6 +767,7 @@ export class AstroVoxEngine {
     this.loadExplorationPersistence();
     this.loadCustomBlueprints();
     this.loadTombsPersistence();
+    this.loadCropsPersistence();
     // Crashed Wreckage in the impact crater (visible on title & after crash)
     this.wreckage = createWreckageModel();
     this.wreckage.group.position.copy(this.wreckPos);
@@ -636,10 +822,22 @@ export class AstroVoxEngine {
         this.callbacks.onChatUpdate([...this.chatMessages]);
 
         this.clearRemotePlayers();
+        this.clearRemoteShips();
         for (const p of data.players) {
           if (p.id !== data.selfId) {
             this.upsertRemotePlayer(p);
           }
+        }
+        for (const s of data.ships) {
+          if (s.ownerId !== data.selfId) {
+            this.upsertRemoteShip(s);
+          } else {
+            this.ownShipPilotId = s.pilotId;
+            this.ownShipPilotName = s.pilotName;
+          }
+        }
+        if (this.activeShip) {
+          this.syncOwnShipUpsert();
         }
         if (data.planetId === this.planetId && data.blocks.length > 0) {
           this.world.applyBlockOverrides(data.blocks);
@@ -666,7 +864,7 @@ export class AstroVoxEngine {
             mesh.targetYaw = p.yaw;
             mesh.jetpackActive = p.jetpack;
             mesh.inShip = p.inShip;
-            mesh.group.visible = p.planetId === this.planetId;
+            mesh.group.visible = p.planetId === this.planetId && (p.playfield ?? 'planet') === this.playfield;
           }
         }
       },
@@ -680,6 +878,124 @@ export class AstroVoxEngine {
         if (planetId === this.planetId) {
           this.world.setBlock(x, y, z, blockId as BlockIdValue, true);
         }
+      },
+      onShipUpserted: (ship) => {
+        const ownId = this.getOwnSharedShipId();
+        if (ownId && ship.id === ownId) {
+          this.ownShipPilotId = ship.pilotId;
+          this.ownShipPilotName = ship.pilotName;
+          return;
+        }
+        this.upsertRemoteShip(ship);
+      },
+      onShipUpdated: (upd) => {
+        const ownId = this.getOwnSharedShipId();
+        if (ownId && upd.shipId === ownId) {
+          // Another player is piloting our own ship!
+          if (!this.inShip || this.pilotingRemoteShipId !== null) {
+            this.ownShipRemoteTargetPos.set(upd.x, upd.y, upd.z);
+            this.ownShipRemoteTargetYaw = upd.yaw;
+            this.ownShipRemoteVel.set(upd.vx, upd.vy, upd.vz);
+            this.ownShipRemoteThrusting = upd.thrusting;
+            this.ownShipRemoteLastMs = performance.now();
+            if (this.inShipInterior && !this.boardedRemoteShipId) {
+              if (upd.planetId !== this.planetId || upd.playfield !== this.playfield) {
+                this.followShipPlayfieldTransition(upd.planetId, upd.playfield, upd.x, upd.y, upd.z);
+              }
+            }
+          }
+          return;
+        }
+        const rs = this.remoteShips.get(upd.shipId);
+        if (!rs) return;
+        const changedSpace = rs.info.planetId !== upd.planetId || rs.info.playfield !== upd.playfield;
+        rs.info.planetId = upd.planetId;
+        rs.info.playfield = upd.playfield;
+        rs.info.x = upd.x;
+        rs.info.y = upd.y;
+        rs.info.z = upd.z;
+        rs.info.yaw = upd.yaw;
+        rs.info.vx = upd.vx;
+        rs.info.vy = upd.vy;
+        rs.info.vz = upd.vz;
+        rs.info.thrusting = upd.thrusting;
+        if (this.pilotingRemoteShipId !== upd.shipId) {
+          rs.targetPos.set(upd.x, upd.y, upd.z);
+          rs.targetYaw = upd.yaw;
+          rs.vel.set(upd.vx, upd.vy, upd.vz);
+          rs.thrusting = upd.thrusting;
+          rs.lastPacketMs = performance.now();
+          if (changedSpace) {
+            rs.mesh.group.position.set(upd.x, upd.y, upd.z);
+            rs.mesh.group.rotation.y = upd.yaw;
+          }
+          if (this.inShipInterior && this.boardedRemoteShipId === upd.shipId && changedSpace) {
+            this.followShipPlayfieldTransition(upd.planetId, upd.playfield, upd.x, upd.y, upd.z);
+          }
+        }
+      },
+      onShipRemoved: (shipId) => {
+        if (this.boardedRemoteShipId === shipId || this.pilotingRemoteShipId === shipId) {
+          this.inShip = false;
+          this.inShipInterior = false;
+          this.boardedRemoteShipId = null;
+          this.pilotingRemoteShipId = null;
+          this.shipInteriorPrompt = null;
+          this.audio.setThrustIntensity(0);
+          if (this.playfield === 'planet') {
+            this.playerPos.y = Math.max(this.playerPos.y, this.world.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 1.1);
+          }
+          this.showBanner('A nave compartilhada foi desmontada pelo comandante.');
+          this.emitHud();
+        }
+        this.removeRemoteShip(shipId);
+      },
+      onShipPilotChanged: (shipId, pilotId, pilotName) => {
+        const selfId = this.coop.getSelfId();
+        const ownId = this.getOwnSharedShipId();
+        if (ownId && shipId === ownId) {
+          this.ownShipPilotId = pilotId;
+          this.ownShipPilotName = pilotName;
+          if (pilotId && pilotId !== selfId && this.inShipInterior && !this.boardedRemoteShipId) {
+            this.showBanner(`${pilotName} assumiu o comando da sua nave! Você pode andar livremente pelo interior.`);
+          } else if (!pilotId && this.inShipInterior && !this.boardedRemoteShipId) {
+            this.showBanner('Cadeira de comando livre! Pressione F para pilotar sua nave.');
+          }
+          this.emitHud();
+          return;
+        }
+        const rs = this.remoteShips.get(shipId);
+        if (!rs) return;
+        rs.info.pilotId = pilotId;
+        rs.info.pilotName = pilotName;
+        if (pilotId === selfId) {
+          this.pilotingRemoteShipId = shipId;
+          this.boardedRemoteShipId = shipId;
+          this.inShipInterior = false;
+          this.shipInteriorPrompt = null;
+          this.inShip = true;
+          this.yaw = rs.mesh.group.rotation.y;
+          this.remoteShipVel.set(0, 0, 0);
+          this.audio.playCraft();
+          this.showBanner(
+            `Você assumiu o comando da nave de ${rs.info.ownerName}! WASD Voar · X Andar Dentro · F Soltar`,
+          );
+        } else if (this.pilotingRemoteShipId === shipId) {
+          this.pilotingRemoteShipId = null;
+          this.inShip = false;
+          this.audio.setThrustIntensity(0);
+        } else if (this.inShipInterior && this.boardedRemoteShipId === shipId) {
+          if (pilotId && pilotName) {
+            this.showBanner(`${pilotName} assumiu o comando! Você pode caminhar pela nave enquanto voam.`);
+          } else {
+            this.showBanner('Cadeira de comando livre! Pressione F para pilotar ou continue explorando a bordo.');
+          }
+        }
+        this.emitHud();
+      },
+      onShipPilotDenied: (_shipId, pilotName) => {
+        this.audio.playTierDeny();
+        this.showBanner(`${pilotName} já está pilotando esta nave! Continue caminhando a bordo (X).`);
       },
       onChatMessage: (entry) => {
         this.chatMessages = [...this.chatMessages.slice(-29), entry];
@@ -822,6 +1138,11 @@ export class AstroVoxEngine {
     this.playfield = 'planet';
     this.wantedSuppressedTimer = 0;
     this.resetWantedLevel();
+    this.factionStandings = createInitialStandings();
+    this.activeMissions = [];
+    this.completedMissionsCount = 0;
+    this.visitedSystemIds = new Set<string>([PLANETS[this.planetId].systemId]);
+    this.tradeCargo = {};
     this.applyPlayfieldVisibility();
 
     if (this.isOnlineRoom) {
@@ -847,9 +1168,17 @@ export class AstroVoxEngine {
       this.miningTier = 4;
       this.miningCharge = 100;
       this.weaponTier = 2;
+      this.armorLoadout = createEmptyArmorLoadout();
       this.slots = createEmptySlots(INVENTORY_SIZE);
-      for (let i = 0; i < CREATIVE_HOTBAR.length; i++) {
-        this.slots[i] = { itemId: blockToItemId(CREATIVE_HOTBAR[i]), count: 64 };
+      const cStarter1 = generateProceduralWeapon({ planetId: this.planetId, source: 'starter', playerLevel: 1, seed: 10101 });
+      const cStarter2 = generateProceduralWeapon({ planetId: this.planetId, source: 'dungeon', playerLevel: 3, seed: 20202, rarityBoost: 0.25 });
+      const cStarter3 = generateProceduralWeapon({ planetId: this.planetId, source: 'orbital', playerLevel: 5, seed: 30303, rarityBoost: 0.45 });
+      this.weaponsArsenal = [cStarter1, cStarter2, cStarter3];
+      this.equippedWeaponId = cStarter2.id;
+      this.slots[0] = { itemId: specialToItemId('multitool'), count: 1 };
+      this.slots[1] = { itemId: weaponToItemId(cStarter2.id), count: 1 };
+      for (let i = 0; i < Math.min(CREATIVE_HOTBAR.length, HOTBAR_SIZE - 2); i++) {
+        this.slots[2 + i] = { itemId: blockToItemId(CREATIVE_HOTBAR[i]), count: 64 };
       }
       this.slots[9] = { itemId: specialToItemId('water'), count: 64 };
       this.slots[10] = { itemId: specialToItemId('food'), count: 64 };
@@ -858,32 +1187,48 @@ export class AstroVoxEngine {
       this.slots[13] = { itemId: specialToItemId('orbital_fuel'), count: 64 };
       this.slots[14] = { itemId: specialToItemId('jump_fuel'), count: 64 };
       this.slots[15] = { itemId: specialToItemId('angelita'), count: 16 };
+      this.slots[16] = { itemId: specialToItemId('o2_tank'), count: 16 };
+      this.slots[17] = { itemId: specialToItemId('seed_fungo'), count: 16 };
+      this.slots[18] = { itemId: specialToItemId('seed_fruta'), count: 16 };
+      this.slots[19] = { itemId: specialToItemId('seed_alga'), count: 16 };
+      this.slots[20] = { itemId: specialToItemId('seed_angelita'), count: 16 };
+      this.slots[21] = { itemId: weaponToItemId(cStarter1.id), count: 1 };
+      this.slots[22] = { itemId: weaponToItemId(cStarter3.id), count: 1 };
+      this.slots[23] = { itemId: armorToItemId('armor_helmet_4'), count: 1 };
+      this.slots[24] = { itemId: armorToItemId('armor_chest_4'), count: 1 };
+      this.slots[25] = { itemId: armorToItemId('armor_legs_4'), count: 1 };
+      this.slots[26] = { itemId: armorToItemId('armor_boots_4'), count: 1 };
       this.syncDerivedCountsFromSlots();
       this.selectedSlot = 0;
+      this.syncToolFromSelectedSlot();
       this.finishCrashIntro(true);
       return;
     }
 
-    // Survival Mode: clean zero-start survival kit in Minecraft-style hotbar & crash-landing intro!
+    // Survival Mode: pure emergency survival start — ONLY water, rations, and 2 portable O2 tanks!
+    // Multi-tool Tier 1 must be crafted by hand (4 Basalto + 4 Regolito in C), and procedural weapons are found on planets.
     this.creativeFly = false;
+    this.armorLoadout = createEmptyArmorLoadout();
     this.health = this.getMaxHealth();
     this.o2TankTier = 1;
     this.oxygen = this.getMaxOxygen();
     this.thirst = 100;
     this.hunger = 100;
     this.energy = 100;
-    this.miningTier = 1;
+    this.activeTool = 'miner';
+    this.miningTier = 0;
     this.miningCharge = 100;
     this.weaponTier = 1;
     this.slots = createEmptySlots(INVENTORY_SIZE);
     this.slots[0] = { itemId: specialToItemId('water'), count: 2 };
     this.slots[1] = { itemId: specialToItemId('food'), count: 2 };
-    this.slots[2] = { itemId: specialToItemId('energy_cell'), count: 1 };
-    this.slots[3] = { itemId: specialToItemId('ammo'), count: 24 };
-    this.slots[4] = { itemId: specialToItemId('angelita'), count: 2 };
+    this.slots[2] = { itemId: specialToItemId('o2_tank'), count: 2 };
+    this.weaponsArsenal = [];
+    this.equippedWeaponId = null;
     this.lastDeathLevelLoss = null;
     this.syncDerivedCountsFromSlots();
     this.selectedSlot = 0;
+    this.syncToolFromSelectedSlot();
 
     // Stage the crash-landing intro cutscene!
     this.phase = 'intro';
@@ -944,6 +1289,19 @@ export class AstroVoxEngine {
         credits: this.credits,
         unlockedSkills: Array.from(this.unlockedSkills),
         unlockedTechs: Array.from(this.unlockedTechs),
+        coalFuelSec: Math.round(this.coalFuelSec),
+        uraniumFuelSec: Math.round(this.uraniumFuelSec),
+        deuteriumWaterSec: Math.round(this.deuteriumWaterSec),
+        gridBatteryKwh: Math.round(this.gridBatteryKwh),
+        weaponsArsenal: this.weaponsArsenal.map((w) => ({ ...w })),
+        equippedWeaponId: this.equippedWeaponId,
+        armorLoadout: sanitizeArmorLoadout(this.armorLoadout),
+        plantedCrops: Array.from(this.plantedCrops.values()).map((c) => ({ ...c })),
+        factionStandings: { ...this.factionStandings },
+        activeMissions: this.activeMissions.map((m) => ({ ...m })),
+        completedMissionsCount: this.completedMissionsCount,
+        visitedSystemIds: Array.from(this.visitedSystemIds),
+        tradeCargo: { ...this.tradeCargo },
       };
       localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
       this.lastAutoSaveAt = savedAt;
@@ -953,6 +1311,7 @@ export class AstroVoxEngine {
       this.saveExplorationPersistence();
       this.saveStoragesPersistence();
       this.saveTombsPersistence();
+      this.saveCropsPersistence();
       this.saveSettingsPersistence();
       if (!silent) {
         this.audio.playCraft();
@@ -971,7 +1330,7 @@ export class AstroVoxEngine {
       const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
       if (!raw) return false;
       const saved = JSON.parse(raw) as Partial<AutoSavePayload>;
-      if (!saved || !saved.planetId || !PLANET_ORDER.includes(saved.planetId)) return false;
+      if (!saved || !saved.planetId || !isValidPlanetId(saved.planetId)) return false;
 
       this.audio.unlock();
       this.playerName =
@@ -1005,11 +1364,22 @@ export class AstroVoxEngine {
           saved.unlockedTechs.filter((id): id is string => typeof id === 'string'),
         );
       }
+      if (typeof saved.coalFuelSec === 'number' && saved.coalFuelSec >= 0) this.coalFuelSec = saved.coalFuelSec;
+      if (typeof saved.uraniumFuelSec === 'number' && saved.uraniumFuelSec >= 0) this.uraniumFuelSec = saved.uraniumFuelSec;
+      if (typeof saved.deuteriumWaterSec === 'number' && saved.deuteriumWaterSec >= 0) {
+        this.deuteriumWaterSec = saved.deuteriumWaterSec;
+      }
+      if (typeof saved.gridBatteryKwh === 'number' && saved.gridBatteryKwh >= 0) {
+        this.gridBatteryKwh = saved.gridBatteryKwh;
+      }
+      this.inShipInterior = false;
       this.lastDeathLevelLoss = null;
 
+      this.armorLoadout = sanitizeArmorLoadout(saved.armorLoadout);
       this.creativeFly = this.gameMode === 'creative' ? Boolean(saved.creativeFly) : false;
       this.o2TankTier = Math.max(1, Math.min(3, Number(saved.o2TankTier) || 1));
-      this.miningTier = Math.max(1, Math.min(4, Number(saved.miningTier) || 1));
+      const rawMiningTier = Number(saved.miningTier);
+      this.miningTier = Number.isFinite(rawMiningTier) ? Math.max(0, Math.min(4, Math.trunc(rawMiningTier))) : 0;
       this.weaponTier = Math.max(1, Math.min(2, Number(saved.weaponTier) || 1));
       this.health = THREE.MathUtils.clamp(Number(saved.health) || this.getMaxHealth(), 1, this.getMaxHealth());
       this.oxygen = THREE.MathUtils.clamp(Number(saved.oxygen) || this.getMaxOxygen(), 0, this.getMaxOxygen());
@@ -1025,7 +1395,44 @@ export class AstroVoxEngine {
       } else {
         this.slots = createEmptySlots(INVENTORY_SIZE);
       }
+      if (Array.isArray(saved.weaponsArsenal)) {
+        const cleaned: ProceduralWeapon[] = [];
+        for (const rawW of saved.weaponsArsenal) {
+          const w = sanitizeProceduralWeapon(rawW);
+          if (w && cleaned.length < MAX_ARSENAL_SIZE) cleaned.push(w);
+        }
+        this.weaponsArsenal = cleaned;
+        this.equippedWeaponId =
+          typeof saved.equippedWeaponId === 'string' && cleaned.some((w) => w.id === saved.equippedWeaponId)
+            ? saved.equippedWeaponId
+            : cleaned[0]?.id ?? null;
+      } else {
+        this.weaponsArsenal = [];
+        this.equippedWeaponId = null;
+      }
+      this.ensureToolAndWeaponItemsInSlots();
       this.syncDerivedCountsFromSlots();
+      this.syncToolFromSelectedSlot();
+      if (Array.isArray(saved.plantedCrops)) {
+        this.plantedCrops.clear();
+        for (const rawC of saved.plantedCrops) {
+          const cleanC = sanitizePlantedCrop(rawC);
+          if (cleanC) this.plantedCrops.set(cleanC.key, cleanC);
+        }
+      }
+      this.factionStandings = sanitizeStandings(saved.factionStandings);
+      this.activeMissions = sanitizeActiveMissions(saved.activeMissions);
+      this.completedMissionsCount =
+        typeof saved.completedMissionsCount === 'number' && saved.completedMissionsCount >= 0
+          ? Math.floor(saved.completedMissionsCount)
+          : 0;
+      this.visitedSystemIds = new Set<string>(
+        Array.isArray(saved.visitedSystemIds)
+          ? saved.visitedSystemIds.filter((s): s is string => typeof s === 'string')
+          : [PLANETS[saved.planetId].systemId],
+      );
+      this.visitedSystemIds.add(PLANETS[saved.planetId].systemId);
+      this.tradeCargo = sanitizeTradeCargo(saved.tradeCargo);
 
       this.clearDrones();
       this.clearProjectiles();
@@ -1047,6 +1454,7 @@ export class AstroVoxEngine {
           targetPlanet,
           this.atlas.opaqueMaterial,
           this.atlas.transparentMaterial,
+          this.atlas.waterMaterial,
           !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
         );
         this.loadLocalPlanetEdits(targetPlanet);
@@ -1339,16 +1747,165 @@ export class AstroVoxEngine {
     this.emitHud();
   }
 
+  private getArmorBonuses(): ArmorBonuses {
+    return computeArmorBonuses(this.armorLoadout);
+  }
+
   private getMaxHealth(): number {
-    return getLevelBonuses(this.playerLevel).maxHealth + this.getActiveSkillBonuses().bonusHealth;
+    return (
+      getLevelBonuses(this.playerLevel).maxHealth +
+      this.getActiveSkillBonuses().bonusHealth +
+      this.getArmorBonuses().bonusHealth
+    );
   }
 
   private getMaxOxygen(): number {
     return (
       (O2_TANK_TIERS[this.o2TankTier]?.maxOxygen ?? 60) +
       getLevelBonuses(this.playerLevel).bonusOxygen +
-      this.getActiveSkillBonuses().bonusOxygen
+      this.getActiveSkillBonuses().bonusOxygen +
+      this.getArmorBonuses().bonusOxygen
     );
+  }
+
+  /** Ensures every crafted multitool and owned procedural weapon exists as an inventory item */
+  private ensureToolAndWeaponItemsInSlots() {
+    const validWeaponIds = new Set(this.weaponsArsenal.map((w) => w.id));
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      if (!s) continue;
+      const wId = itemIdToWeapon(s.itemId);
+      if (wId && !validWeaponIds.has(wId)) {
+        this.slots[i] = null;
+      }
+    }
+    if (this.miningTier >= 1 && countItemInSlots(this.slots, specialToItemId('multitool')) === 0) {
+      addItemToSlots(this.slots, specialToItemId('multitool'), 1, 0, INVENTORY_SIZE);
+    }
+    for (const w of this.weaponsArsenal) {
+      const wItem = weaponToItemId(w.id);
+      if (countItemInSlots(this.slots, wItem) === 0) {
+        addItemToSlots(this.slots, wItem, 1, 0, INVENTORY_SIZE);
+      }
+    }
+  }
+
+  public isHoldingMultitool(): boolean {
+    if (this.miningTier < 1) return false;
+    const slot = this.slots[this.selectedSlot];
+    return Boolean(slot && slot.itemId === specialToItemId('multitool'));
+  }
+
+  public getSelectedHotbarWeapon(): ProceduralWeapon | null {
+    const slot = this.slots[this.selectedSlot];
+    if (!slot) return null;
+    const wId = itemIdToWeapon(slot.itemId);
+    if (!wId) return null;
+    return this.weaponsArsenal.find((w) => w.id === wId) ?? null;
+  }
+
+  private getEffectiveMiningTier(): number {
+    if (this.gameMode === 'creative') return 4;
+    return this.isHoldingMultitool() ? this.miningTier : 0;
+  }
+
+  private syncToolFromSelectedSlot() {
+    const heldWeapon = this.getSelectedHotbarWeapon();
+    if (heldWeapon) {
+      this.activeTool = 'weapon';
+      this.equippedWeaponId = heldWeapon.id;
+    } else {
+      this.activeTool = 'miner';
+    }
+    this.miningKey = '';
+    this.miningElapsed = 0;
+    this.syncHeldToolVisuals();
+  }
+
+  public equipArmorFromSlot(slotIndex: number): boolean {
+    if (slotIndex < 0 || slotIndex >= this.slots.length) return false;
+    const slot = this.slots[slotIndex];
+    if (!slot) return false;
+    const defId = itemIdToArmor(slot.itemId);
+    if (!defId) return false;
+    const def = ARMOR_DEFS[defId];
+    if (!def) return false;
+
+    const prevPiece = this.armorLoadout[def.slot];
+    const newPiece = createArmorPiece(def.id);
+    if (!newPiece) return false;
+
+    this.armorLoadout[def.slot] = newPiece;
+    this.slots[slotIndex] = prevPiece ? { itemId: armorToItemId(prevPiece.defId), count: 1 } : null;
+    this.syncDerivedCountsFromSlots();
+    this.syncToolFromSelectedSlot();
+    const maxHp = this.getMaxHealth();
+    const maxO2 = this.getMaxOxygen();
+    this.health = Math.min(maxHp, this.health + Math.max(0, def.bonusHealth));
+    this.oxygen = Math.min(maxO2, this.oxygen + Math.max(0, def.bonusOxygen));
+    this.audio.playCellReload();
+    const bonuses = this.getArmorBonuses();
+    this.showBanner(
+      `Armadura equipada: ${def.name} · Defesa Total: ${bonuses.defensePct}%${bonuses.activeSetName ? ` (Conjunto ${bonuses.activeSetName}!)` : ''}`,
+    );
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  public unequipArmorSlot(slot: ArmorSlot): boolean {
+    const piece = this.armorLoadout[slot];
+    if (!piece) return false;
+    const itemId = armorToItemId(piece.defId);
+    // Prefer backpack slots first, then hotbar
+    let leftover = addItemToSlots(this.slots, itemId, 1, HOTBAR_SIZE, INVENTORY_SIZE);
+    if (leftover > 0) {
+      leftover = addItemToSlots(this.slots, itemId, 1, 0, HOTBAR_SIZE);
+    }
+    if (leftover > 0) {
+      this.audio.playTierDeny();
+      this.showBanner('Inventário cheio! Libere um espaço antes de remover a armadura.');
+      return false;
+    }
+    this.armorLoadout[slot] = null;
+    this.health = Math.min(this.getMaxHealth(), this.health);
+    this.oxygen = Math.min(this.getMaxOxygen(), this.oxygen);
+    this.syncDerivedCountsFromSlots();
+    this.audio.playBlockPlace();
+    this.showBanner(`${ARMOR_SLOT_LABELS[slot]} removido para o inventário.`);
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  public repairArmorSlot(slot: ArmorSlot): boolean {
+    const piece = this.armorLoadout[slot];
+    if (!piece) return false;
+    const def = ARMOR_DEFS[piece.defId];
+    if (!def) return false;
+    if (piece.durability >= piece.maxDurability) {
+      this.showBanner(`${def.name} já está com 100% de integridade.`);
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      const hasTi = (this.inventory[BlockId.TITANIUM_ORE] || 0) >= def.repairTitanium;
+      const hasCr = (this.inventory[BlockId.ENERGY_CRYSTAL] || 0) >= def.repairCrystal;
+      if (!hasTi || !hasCr) {
+        this.audio.playTierDeny();
+        this.showBanner(
+          `Faltam recursos para reparar ${def.name}: precisa ${def.repairTitanium} Titânio${def.repairCrystal > 0 ? ` + ${def.repairCrystal} Cristal` : ''}.`,
+        );
+        return false;
+      }
+      if (def.repairTitanium > 0) this.removeBlock(BlockId.TITANIUM_ORE, def.repairTitanium);
+      if (def.repairCrystal > 0) this.removeBlock(BlockId.ENERGY_CRYSTAL, def.repairCrystal);
+    }
+    piece.durability = piece.maxDurability;
+    this.audio.playCellReload();
+    this.showBanner(`${def.name} reparada para 100%!`);
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
   }
 
   private syncDerivedCountsFromSlots() {
@@ -1356,6 +1913,7 @@ export class AstroVoxEngine {
     this.inventory = derived.inventory;
     this.waterCount = derived.waterCount;
     this.foodCount = derived.foodCount;
+    this.o2TankCount = derived.o2TankCount;
     this.ammoCount = derived.ammoCount;
     this.energyCellCount = derived.energyCellCount;
     this.orbitalFuelCells = derived.orbitalFuelCells;
@@ -1384,8 +1942,17 @@ export class AstroVoxEngine {
     return this.removeItem(blockToItemId(blockId), count, preferredSlot);
   }
 
+  private countBlock(blockId: BlockIdValue): number {
+    return countItemInSlots(this.slots, blockToItemId(blockId));
+  }
+
   public isNearCraftingBench(): boolean {
     if (this.gameMode === 'creative') return true;
+    const interiorCtx = this.getInteriorShipContext();
+    if (this.inShipInterior && interiorCtx?.hasCraftingBench) return true;
+    if (this.isNearOwnShip() && this.activeShip?.hasCraftingBench) return true;
+    const nearRem = this.findNearestRemoteShip(6.5);
+    if (nearRem?.info.hasCraftingBench) return true;
     if (this.playfield === 'orbit') {
       return Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28);
     }
@@ -1408,6 +1975,7 @@ export class AstroVoxEngine {
   public setInventorySlots(nextSlots: MaybeInventorySlot[]) {
     this.slots = normalizeSlots(nextSlots, INVENTORY_SIZE);
     this.syncDerivedCountsFromSlots();
+    this.syncToolFromSelectedSlot();
     this.emitHud();
   }
 
@@ -1581,6 +2149,25 @@ export class AstroVoxEngine {
 
     this.saveProgressionPersistence();
     this.saveFullAutoSave(true);
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId && !this.pilotingRemoteShipId) {
+      this.coop.sendShipUpdate(
+        {
+          shipId: ownId,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          x: this.shipPos.x,
+          y: this.shipPos.y,
+          z: this.shipPos.z,
+          yaw: this.shipYaw,
+          vx: this.shipVel.x,
+          vy: this.shipVel.y,
+          vz: this.shipVel.z,
+          thrusting: true,
+        },
+        true,
+      );
+    }
     this.emitHud();
     return true;
   }
@@ -1621,6 +2208,25 @@ export class AstroVoxEngine {
     this.showBanner(`Habilidade desbloqueada: ${node.name} (${node.effectSummary})!`);
     this.saveProgressionPersistence();
     this.saveFullAutoSave(true);
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId && !this.pilotingRemoteShipId && this.activeShip) {
+      this.coop.sendShipUpdate(
+        {
+          shipId: ownId,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          x: this.shipPos.x,
+          y: this.shipPos.y,
+          z: this.shipPos.z,
+          yaw: this.shipYaw,
+          vx: this.shipVel.x,
+          vy: this.shipVel.y,
+          vz: this.shipVel.z,
+          thrusting: this.inShip,
+        },
+        true,
+      );
+    }
     this.emitHud();
     return true;
   }
@@ -1888,10 +2494,12 @@ export class AstroVoxEngine {
   }
 
   private syncHeldToolVisuals() {
-    this.heldTools.minerGroup.visible = this.activeTool === 'miner';
-    this.heldTools.weaponGroup.visible = this.activeTool === 'weapon';
+    const holdingMt = this.isHoldingMultitool();
+    const heldWeapon = this.getSelectedHotbarWeapon();
+    this.heldTools.minerGroup.visible = holdingMt;
+    this.heldTools.weaponGroup.visible = Boolean(heldWeapon);
 
-    const mInfo = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
+    const mInfo = MINING_TIERS[this.miningTier] || MINING_TIERS[0];
     this.heldTools.minerGlowMat.color.set(mInfo.color);
     this.heldTools.minerGlowMat.emissive.set(mInfo.color);
 
@@ -1903,28 +2511,287 @@ export class AstroVoxEngine {
       this.heldTools.minerCellMat.emissive.setHex(0x10b981);
     }
 
-    const wInfo = WEAPON_TIERS[this.weaponTier] || WEAPON_TIERS[1];
-    this.heldTools.weaponCoilMat.color.set(wInfo.color);
-    this.heldTools.weaponCoilMat.emissive.set(wInfo.color);
-    this.heldTools.weaponBarrel.scale.set(1, this.weaponTier >= 2 ? 1.45 : 1.0, 1);
+    const eqWeapon = heldWeapon ?? this.getEquippedWeapon();
+    if (eqWeapon) {
+      const broken = eqWeapon.durability <= 0;
+      const coilHex = broken ? '#475569' : eqWeapon.boltColor;
+      this.heldTools.weaponCoilMat.color.set(coilHex);
+      this.heldTools.weaponCoilMat.emissive.set(coilHex);
+      this.heldTools.weaponCoilMat.emissiveIntensity = broken ? 0.1 : 1.05;
+      const [bx, by, bz] = WEAPON_ARCHETYPE_META[eqWeapon.archetype].barrelScale;
+      this.heldTools.weaponBarrel.scale.set(bx, by, bz);
+    } else {
+      const wInfo = WEAPON_TIERS[this.weaponTier] || WEAPON_TIERS[1];
+      this.heldTools.weaponCoilMat.color.set(wInfo.color);
+      this.heldTools.weaponCoilMat.emissive.set(wInfo.color);
+      this.heldTools.weaponBarrel.scale.set(1, this.weaponTier >= 2 ? 1.45 : 1.0, 1);
+    }
+  }
+
+  public getEquippedWeapon(): ProceduralWeapon | null {
+    const hotbarWeapon = this.getSelectedHotbarWeapon();
+    if (hotbarWeapon) return hotbarWeapon;
+    if (this.weaponsArsenal.length === 0) return null;
+    if (this.equippedWeaponId) {
+      const found = this.weaponsArsenal.find((w) => w.id === this.equippedWeaponId);
+      if (found) return found;
+    }
+    this.equippedWeaponId = this.weaponsArsenal[0].id;
+    return this.weaponsArsenal[0];
+  }
+
+  private grantProceduralWeapon(source: WeaponDropSource, rarityBoost = 0): ProceduralWeapon | null {
+    const weapon = generateProceduralWeapon({
+      planetId: this.planetId,
+      source,
+      playerLevel: this.playerLevel,
+      rarityBoost,
+    });
+    if (this.weaponsArsenal.length >= MAX_ARSENAL_SIZE) {
+      // Auto-scrap incoming weapon if arsenal is full so player still gains resources
+      const scrap = getWeaponScrapYield(weapon);
+      this.addBlock(BlockId.TITANIUM_ORE, scrap.titanium);
+      this.addBlock(BlockId.ENERGY_CRYSTAL, scrap.crystal);
+      this.credits += scrap.credits;
+      return null;
+    }
+    this.weaponsArsenal.unshift(weapon);
+    const wItem = weaponToItemId(weapon.id);
+    // Prefer an empty hotbar slot first so looted weapons are immediately accessible, else backpack
+    const remHotbar = addItemToSlots(this.slots, wItem, 1, 0, HOTBAR_SIZE);
+    if (remHotbar > 0) {
+      addItemToSlots(this.slots, wItem, 1, HOTBAR_SIZE, INVENTORY_SIZE);
+    }
+    this.syncDerivedCountsFromSlots();
+    const cur = this.getEquippedWeapon();
+    if (!cur || cur.durability <= 0) {
+      this.equippedWeaponId = weapon.id;
+    }
+    this.syncToolFromSelectedSlot();
+    this.recordMissionProgress('loot_weapon', 1);
+    return weapon;
+  }
+
+  public equipWeapon(weaponId: string): boolean {
+    const target = this.weaponsArsenal.find((w) => w.id === weaponId);
+    if (!target) return false;
+    const wItem = weaponToItemId(target.id);
+
+    // Put the weapon on the hotbar (or select it if already on the hotbar)
+    let hotbarIdx = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === wItem);
+    if (hotbarIdx === -1) {
+      const bagIdx = this.slots.findIndex((s, i) => i >= HOTBAR_SIZE && s?.itemId === wItem);
+      const emptyHotbar = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && !s);
+      if (bagIdx !== -1) {
+        const dstIdx = emptyHotbar !== -1 ? emptyHotbar : this.selectedSlot;
+        const tmp = this.slots[dstIdx];
+        this.slots[dstIdx] = this.slots[bagIdx];
+        this.slots[bagIdx] = tmp;
+        hotbarIdx = dstIdx;
+      } else {
+        const dstIdx = emptyHotbar !== -1 ? emptyHotbar : this.selectedSlot;
+        const displaced = this.slots[dstIdx];
+        if (displaced) {
+          addItemToSlots(this.slots, displaced.itemId, displaced.count, HOTBAR_SIZE, INVENTORY_SIZE);
+        }
+        this.slots[dstIdx] = { itemId: wItem, count: 1 };
+        hotbarIdx = dstIdx;
+      }
+      this.syncDerivedCountsFromSlots();
+    }
+
+    this.selectedSlot = hotbarIdx;
+    this.equippedWeaponId = target.id;
+    this.syncToolFromSelectedSlot();
+    const pct = getWeaponDurabilityPct(target);
+    this.showBanner(
+      `Na Barra (Slot ${hotbarIdx + 1}): ${target.name} (${WEAPON_RARITY_META[target.rarity].label} · ${pct}% · ${MAX_WEAPON_REPAIRS - target.repairsUsed}/3 consertos)`,
+    );
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  public cycleEquippedWeapon(): boolean {
+    const hotbarWeapons: number[] = [];
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      const s = this.slots[i];
+      if (s && itemIdToWeapon(s.itemId)) hotbarWeapons.push(i);
+    }
+    if (hotbarWeapons.length === 0) return false;
+    const curPos = hotbarWeapons.indexOf(this.selectedSlot);
+    const nextSlot = hotbarWeapons[(curPos + 1) % hotbarWeapons.length];
+    this.selectHotbarSlot(nextSlot);
+    return true;
+  }
+
+  public repairWeapon(weaponId: string): boolean {
+    const w = this.weaponsArsenal.find((item) => item.id === weaponId);
+    if (!w) return false;
+    if (w.repairsUsed >= w.maxRepairs) {
+      this.audio.playTierDeny();
+      this.showBanner(
+        `${w.name} atingiu o limite máximo de ${w.maxRepairs} consertos! Desmonte por recursos no Arsenal (K).`,
+      );
+      return false;
+    }
+    if (w.durability >= w.maxDurability) {
+      this.showBanner(`${w.name} já está com 100% de durabilidade.`);
+      return false;
+    }
+    const cost = getWeaponRepairCost(w);
+    if (this.gameMode !== 'creative') {
+      const hasTi = (this.inventory[cost.titaniumBlock] || 0) >= cost.titanium;
+      const hasCr = (this.inventory[cost.crystalBlock] || 0) >= cost.crystal;
+      if (!hasTi || !hasCr) {
+        this.audio.playTierDeny();
+        this.showBanner(
+          `Recursos insuficientes para consertar ${w.name}: precisa ${cost.titanium} Titânio e ${cost.crystal} Cristal de Energia.`,
+        );
+        return false;
+      }
+      this.removeBlock(cost.titaniumBlock, cost.titanium);
+      this.removeBlock(cost.crystalBlock, cost.crystal);
+    }
+
+    w.durability = w.maxDurability;
+    w.repairsUsed = Math.min(w.maxRepairs, w.repairsUsed + 1);
+    const remaining = w.maxRepairs - w.repairsUsed;
+    this.audio.playCellReload();
+    this.syncHeldToolVisuals();
+    this.recordMissionProgress('repair_weapon', 1);
+    this.saveFullAutoSave(true);
+    this.showBanner(
+      remaining > 0
+        ? `${w.name} consertada (100%)! Restam ${remaining} de ${w.maxRepairs} consertos.`
+        : `${w.name} consertada (100%)! ATENÇÃO: último conserto utilizado (0/${w.maxRepairs} restantes).`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public scrapWeapon(weaponId: string): boolean {
+    const idx = this.weaponsArsenal.findIndex((item) => item.id === weaponId);
+    if (idx === -1) return false;
+    const w = this.weaponsArsenal[idx];
+    const scrap = getWeaponScrapYield(w);
+    this.weaponsArsenal.splice(idx, 1);
+    this.removeItem(weaponToItemId(weaponId), 1);
+    this.addBlock(BlockId.TITANIUM_ORE, scrap.titanium);
+    this.addBlock(BlockId.ENERGY_CRYSTAL, scrap.crystal);
+    this.credits += scrap.credits;
+
+    if (this.equippedWeaponId === weaponId) {
+      this.equippedWeaponId = this.weaponsArsenal[0]?.id ?? null;
+    }
+    this.audio.playBlockBreak(true);
+    this.syncToolFromSelectedSlot();
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.showBanner(
+      `${w.name} desmontada! +${scrap.titanium} Titânio · +${scrap.crystal} Cristal · +${scrap.credits} CR`,
+    );
+    this.emitHud();
+    return true;
   }
 
   public setActiveTool(mode: ActiveToolMode) {
-    if (this.activeTool === mode) return;
-    this.activeTool = mode;
-    this.miningKey = '';
-    this.miningElapsed = 0;
-    this.syncHeldToolVisuals();
+    if (mode === 'miner') {
+      const mtIdx = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === specialToItemId('multitool'));
+      if (mtIdx !== -1) {
+        this.selectHotbarSlot(mtIdx);
+        this.showBanner(
+          `${MINING_TIERS[this.miningTier].name} selecionada na Barra (Slot ${mtIdx + 1} · ${Math.round(this.miningCharge)}% célula)`,
+        );
+        return;
+      }
+      if (this.miningTier === 0) {
+        this.activeTool = 'miner';
+        this.syncHeldToolVisuals();
+        this.showBanner(
+          'Mãos (Coleta Manual) — colete 4 Basalto + 4 Regolito e fabrique a Multiferramenta Nv. 1 (C)',
+        );
+        this.emitHud();
+        return;
+      }
+      this.audio.playTierDeny();
+      this.showBanner('Multiferramenta está na Mochila! Abra o Inventário (I) e coloque-a na Barra Rápida (1–9).');
+      this.emitHud();
+      return;
+    }
+
+    // mode === 'weapon'
+    const preferredIdx = this.equippedWeaponId
+      ? this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === weaponToItemId(this.equippedWeaponId!))
+      : -1;
+    const anyWeaponIdx =
+      preferredIdx !== -1
+        ? preferredIdx
+        : this.slots.findIndex((s, i) => i < HOTBAR_SIZE && Boolean(s && itemIdToWeapon(s.itemId)));
+    if (anyWeaponIdx !== -1) {
+      this.selectHotbarSlot(anyWeaponIdx);
+      const eqW = this.getSelectedHotbarWeapon();
+      if (eqW) {
+        this.showBanner(
+          `${eqW.name} (Slot ${anyWeaponIdx + 1} · ${getWeaponDurabilityPct(eqW)}% · ${this.ammoCount} mun.)`,
+        );
+      }
+      return;
+    }
+    this.audio.playTierDeny();
     this.showBanner(
-      mode === 'weapon'
-        ? `${WEAPON_TIERS[this.weaponTier].name} equipada (${this.ammoCount} munições)`
-        : `${MINING_TIERS[this.miningTier].name} equipado (${Math.round(this.miningCharge)}% célula)`,
+      this.weaponsArsenal.length > 0
+        ? 'Nenhuma arma na Barra Rápida! Coloque uma arma nos slots 1–9 pelo Inventário (I) ou Arsenal (K).'
+        : 'Sem armas ainda! Explore cápsulas, masmorras e inimigos nos planetas para encontrar armas.',
     );
     this.emitHud();
   }
 
   public toggleActiveTool() {
-    this.setActiveTool(this.activeTool === 'miner' ? 'weapon' : 'miner');
+    const mtIdx = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === specialToItemId('multitool'));
+    const weaponHotbarSlots: number[] = [];
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      const s = this.slots[i];
+      if (s && itemIdToWeapon(s.itemId)) weaponHotbarSlots.push(i);
+    }
+
+    const holdingWeapon = Boolean(this.getSelectedHotbarWeapon());
+    const holdingMt = this.isHoldingMultitool();
+
+    if (holdingWeapon) {
+      if (mtIdx !== -1) {
+        this.setActiveTool('miner');
+      } else if (weaponHotbarSlots.length > 1) {
+        this.cycleEquippedWeapon();
+      } else {
+        this.setActiveTool('miner');
+      }
+      return;
+    }
+
+    if (holdingMt) {
+      if (weaponHotbarSlots.length > 0) {
+        this.setActiveTool('weapon');
+      } else {
+        this.setActiveTool('weapon');
+      }
+      return;
+    }
+
+    // Holding a block / consumable / empty slot: jump to Multitool first if on hotbar, else Weapon
+    if (mtIdx !== -1) {
+      this.setActiveTool('miner');
+    } else if (weaponHotbarSlots.length > 0) {
+      this.setActiveTool('weapon');
+    } else {
+      this.audio.playTierDeny();
+      this.showBanner(
+        this.miningTier === 0 && this.weaponsArsenal.length === 0
+          ? 'Fabrique a Multiferramenta Nv. 1 (C) ou encontre armas nos planetas e coloque na Barra Rápida!'
+          : 'Coloque a Multiferramenta ou uma Arma na Barra Rápida (slots 1–9 em I) para usar o atalho Tab!',
+      );
+      this.emitHud();
+    }
   }
 
   public reloadMiningCell(preferredSlot?: number): boolean {
@@ -1952,25 +2819,75 @@ export class AstroVoxEngine {
     if (this.phase !== 'playing' || this.inShip) return false;
     if (this.fireCooldown > 0) return false;
 
+    const eqWeapon = this.getSelectedHotbarWeapon();
+    if (!eqWeapon) {
+      this.audio.playTierDeny();
+      this.showBanner(
+        this.weaponsArsenal.length > 0
+          ? 'Selecione uma arma na Barra Rápida (1–9 ou Tab) para disparar!'
+          : 'Sem arma equipada! Encontre armas em cápsulas, masmorras ou inimigos nos planetas.',
+      );
+      return false;
+    }
+
+    if (eqWeapon.durability <= 0) {
+      this.audio.playTierDeny();
+      const canRepair = eqWeapon.repairsUsed < eqWeapon.maxRepairs;
+      this.showBanner(
+        canRepair
+          ? `${eqWeapon.name} QUEBRADA (0%)! Abra o Arsenal (K) para consertar (${eqWeapon.maxRepairs - eqWeapon.repairsUsed}/3 restantes).`
+          : `${eqWeapon.name} ESGOTADA (3/3 consertos usados)! Troque ou desmonte no Arsenal (K).`,
+      );
+      this.fireCooldown = 0.35;
+      return false;
+    }
+
     if (this.gameMode !== 'creative' && this.ammoCount <= 0) {
       this.audio.playTierDeny();
       this.showBanner('Sem munição! Fabrique Munição de Plasma manualmente (C) ou explore cápsulas.');
       return false;
     }
 
-    const wCfg = WEAPON_TIERS[this.weaponTier] || WEAPON_TIERS[1];
+    const isCrit = Math.random() < eqWeapon.critChance;
     if (this.gameMode !== 'creative') {
-      const saveChance = this.getActiveSkillBonuses().ammoSaveChance;
-      if (saveChance <= 0 || Math.random() >= saveChance) {
+      const skillSave = this.getActiveSkillBonuses().ammoSaveChance;
+      const perkSave = eqWeapon.perkId === 'ammo_recycle' ? 0.4 : 0;
+      const totalSave = Math.min(0.75, skillSave + perkSave);
+      if (totalSave <= 0 || Math.random() >= totalSave) {
         this.removeItem(specialToItemId('ammo'), 1);
       }
+
+      // Apply procedural wear per shot!
+      const prevPct = getWeaponDurabilityPct(eqWeapon);
+      const skipWear = eqWeapon.perkId === 'crit_no_wear' && isCrit;
+      if (!skipWear) {
+        eqWeapon.durability = Math.max(0, Math.round((eqWeapon.durability - eqWeapon.wearPerShot) * 100) / 100);
+      }
+      const nextPct = getWeaponDurabilityPct(eqWeapon);
+      if (eqWeapon.durability <= 0) {
+        this.syncHeldToolVisuals();
+        const rem = eqWeapon.maxRepairs - eqWeapon.repairsUsed;
+        this.showBanner(
+          rem > 0
+            ? `${eqWeapon.name} quebrou pelo desgaste! Abra o Arsenal (K) para consertar (${rem}/3 restantes).`
+            : `${eqWeapon.name} quebrou definitivamente (3/3 consertos usados)! Equipe outra arma no Arsenal (K).`,
+        );
+      } else if (prevPct > 15 && nextPct <= 15) {
+        this.showBanner(`Atenção: ${eqWeapon.name} com desgaste crítico (${nextPct}%)!`);
+      }
     }
-    this.fireCooldown = wCfg.fireCooldown;
-    this.weaponRecoil = 0.12;
+
+    this.fireCooldown = eqWeapon.fireCooldown;
+    this.weaponRecoil =
+      eqWeapon.archetype === 'shotgun' || eqWeapon.archetype === 'launcher'
+        ? 0.22
+        : eqWeapon.archetype === 'sniper'
+          ? 0.19
+          : 0.11;
     this.muzzleFlashTimer = 0.06;
     this.heldTools.muzzleFlash.visible = true;
-    this.audio.playBlasterShot(this.weaponTier);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 0.035);
+    this.audio.playBlasterShot(eqWeapon.rarity === 'epic' || eqWeapon.rarity === 'legendary' || eqWeapon.archetype === 'sniper' ? 2 : this.weaponTier);
+    this.shakeIntensity = Math.max(this.shakeIntensity, eqWeapon.archetype === 'shotgun' || eqWeapon.archetype === 'launcher' ? 0.07 : 0.035);
 
     this.camera.getWorldDirection(_vec3A);
     _right.crossVectors(_vec3A, _up).normalize();
@@ -1980,9 +2897,39 @@ export class AstroVoxEngine {
       .addScaledVector(_vec3A, 0.55);
     spawnOrigin.y -= 0.14;
 
-    const bolt = createPlasmaBolt(spawnOrigin, _vec3A, this.weaponTier);
-    this.scene.add(bolt.mesh);
-    this.projectiles.push(bolt);
+    const calibrationMult = this.weaponTier >= 2 ? 1.2 : 1.0;
+    const perPelletDamage = eqWeapon.damage * calibrationMult * (isCrit ? eqWeapon.critMult : 1.0);
+    const boltRadius =
+      eqWeapon.archetype === 'launcher'
+        ? 0.2
+        : eqWeapon.archetype === 'sniper'
+          ? 0.13
+          : eqWeapon.archetype === 'shotgun'
+            ? 0.075
+            : 0.095;
+
+    for (let pIdx = 0; pIdx < eqWeapon.pellets; pIdx++) {
+      const dir = _vec3A.clone();
+      if (eqWeapon.spread > 0) {
+        dir.x += (Math.random() - 0.5) * eqWeapon.spread * 2;
+        dir.y += (Math.random() - 0.5) * eqWeapon.spread * 2;
+        dir.z += (Math.random() - 0.5) * eqWeapon.spread * 2;
+        dir.normalize();
+      }
+      const bolt = createPlasmaBolt(spawnOrigin, dir, this.weaponTier, false, {
+        color: isCrit ? '#fef08a' : eqWeapon.boltColor,
+        damage: perPelletDamage,
+        speed: eqWeapon.projectileSpeed,
+        radius: boltRadius,
+        life: eqWeapon.archetype === 'sniper' ? 1.9 : eqWeapon.archetype === 'shotgun' ? 0.72 : 1.35,
+        splashRadius: eqWeapon.splashRadius,
+        element: eqWeapon.element,
+        isCrit,
+      });
+      this.scene.add(bolt.mesh);
+      this.projectiles.push(bolt);
+    }
+
     this.emitHud();
     return true;
   }
@@ -2030,6 +2977,29 @@ export class AstroVoxEngine {
     return true;
   }
 
+  public collectWaterFromWorld(): boolean {
+    if (this.phase !== 'playing' || this.playfield !== 'planet' || this.inShip) return false;
+    if (this.waterCollectCooldown > 0) return false;
+    const nearWater =
+      this.inWater ||
+      this.canCollectWater ||
+      this.world.isNearWater(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z, 2.8);
+    if (!nearWater) return false;
+
+    const leftover = this.addItem(specialToItemId('water'), 1);
+    if (leftover > 0) {
+      this.showBanner('Inventário cheio! Libere um espaço para coletar Água.');
+      return false;
+    }
+    this.waterCollectCooldown = 1.05;
+    this.audio.playDrink();
+    this.particles.burst(this.playerPos.x, this.playerPos.y + 0.65, this.playerPos.z, '#38bdf8', 8);
+    this.recordMissionProgress('collect_water', 1);
+    this.showBanner('+1 Garrafa de Água coletada na fonte natural!');
+    this.emitHud();
+    return true;
+  }
+
   public eatFood(preferredSlot?: number): boolean {
     if (this.phase !== 'playing') return false;
     if (this.foodCount <= 0) {
@@ -2043,6 +3013,29 @@ export class AstroVoxEngine {
     this.health = Math.min(this.getMaxHealth(), this.health + 12);
     this.audio.playEat();
     this.showBanner('Alimentado! +45% Fome e +12% Vida.');
+    this.emitHud();
+    return true;
+  }
+
+  /** Use a portable O₂ Tank consumable (KeyZ / HUD button / Hotbar) to refill suit oxygen to 100% */
+  public useO2Tank(preferredSlot?: number): boolean {
+    if (this.phase !== 'playing') return false;
+    if (this.o2TankCount <= 0 && this.gameMode !== 'creative') {
+      this.audio.playTierDeny();
+      this.showBanner('Sem Tanque de O₂ Portátil! Fabrique manualmente com Gelo de O₂ (C) ou cultive Algas de O₂.');
+      return false;
+    }
+    const maxO2 = this.getMaxOxygen();
+    if (this.oxygen >= maxO2 - 1 && this.gameMode !== 'creative') {
+      this.showBanner('Seu oxigênio já está em 100%.');
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      this.removeItem(specialToItemId('o2_tank'), 1, preferredSlot);
+    }
+    this.oxygen = maxO2;
+    this.audio.playCellReload();
+    this.showBanner(`Tanque de O₂ usado! Oxigênio restaurado para 100% (${this.o2TankCount} restante).`);
     this.emitHud();
     return true;
   }
@@ -2100,18 +3093,44 @@ export class AstroVoxEngine {
       }
     }
 
-    // Every loot crate drops Angelita items into the player's inventory & Galactic Credits!
+    // Every loot crate drops Angelita items, Galactic Credits, and a unique procedural planet weapon!
     const angelitaGain = this.scaleLootCount(poiDef.guarded ? 5 : 3);
     const creditGain = this.scaleLootCount(poiDef.guarded ? 45 : 25);
     this.addItem(specialToItemId('angelita'), angelitaGain);
     this.credits += creditGain;
     rewardSummary.push(`+${angelitaGain} Angelitas`, `+${creditGain} CR`);
+    const droppedWeapon = this.grantProceduralWeapon('poi', poiDef.guarded ? 0.12 : 0);
+    if (droppedWeapon) {
+      rewardSummary.push(`Arma: ${droppedWeapon.name} [${WEAPON_RARITY_META[droppedWeapon.rarity].label}]`);
+    }
+    if (Math.random() < 0.45) {
+      const armorDef = pickLootArmorDef('poi', poiDef.guarded ? 2 : 1);
+      if (this.addItem(armorToItemId(armorDef.id), 1) === 0) {
+        rewardSummary.push(`Armadura: ${armorDef.shortName}`);
+      }
+    }
+    // Exploration POIs also supply portable O2 tanks or crop seeds for planetary farming!
+    const seedRoll = Math.random();
+    if (seedRoll < 0.35) {
+      this.addItem(specialToItemId('seed_fruta'), 1);
+      rewardSummary.push('+1 Sem. Fruta Solar');
+    } else if (seedRoll < 0.65) {
+      this.addItem(specialToItemId('seed_alga'), 1);
+      rewardSummary.push('+1 Sem. Alga O₂');
+    } else if (seedRoll < 0.85) {
+      this.addItem(specialToItemId('o2_tank'), 1);
+      rewardSummary.push('+1 Tanque O₂');
+    } else {
+      this.addItem(specialToItemId('seed_angelita'), 1);
+      rewardSummary.push('+1 Sem. Flor Angelita');
+    }
     this.saveProgressionPersistence();
 
     this.particles.burst(beacon.worldPos.x, beacon.worldPos.y + 0.8, beacon.worldPos.z, poiDef.accentColor, 26);
     this.particles.burst(beacon.worldPos.x, beacon.worldPos.y + 1.2, beacon.worldPos.z, '#e879f9', 18);
     this.audio.playLootOpen();
     this.nearLootPoi = null;
+    this.recordMissionProgress('loot_poi', 1);
     this.saveFullAutoSave(true);
     this.showBanner(`${poiDef.name} saqueada! ${rewardSummary.join(' · ')}`);
     this.emitHud();
@@ -2186,6 +3205,15 @@ export class AstroVoxEngine {
       }
     }
 
+    const dungeonWeapon = this.grantProceduralWeapon('dungeon', (vis.def.tier - 1) * 0.12);
+    if (dungeonWeapon) {
+      rewardSummary.push(`Arma: ${dungeonWeapon.name} [${WEAPON_RARITY_META[dungeonWeapon.rarity].label}]`);
+    }
+    const dungeonArmor = pickLootArmorDef('dungeon', vis.def.tier);
+    if (this.addItem(armorToItemId(dungeonArmor.id), 1) === 0) {
+      rewardSummary.push(`Armadura: ${dungeonArmor.name}`);
+    }
+
     this.saveProgressionPersistence();
     this.saveFullAutoSave(true);
 
@@ -2194,7 +3222,220 @@ export class AstroVoxEngine {
     this.particles.burst(vis.vaultWorldPos.x, vis.vaultWorldPos.y + 0.8, vis.vaultWorldPos.z, '#34d399', 20);
     this.audio.playDungeonUnlock();
     this.nearDungeonVault = null;
+    this.recordMissionProgress('clear_dungeon', 1);
     this.showBanner(`Masmorra "${vis.def.name}" concluída! ${rewardSummary.join(' · ')}`);
+    this.emitHud();
+    return true;
+  }
+
+  public getCurrentStarSystemConfig() {
+    const pCfg = PLANETS[this.planetId] ?? PLANETS.kepler;
+    return STAR_SYSTEMS[pCfg.systemId] ?? STAR_SYSTEMS.kepler_sys;
+  }
+
+  private isStarterPlanet(): boolean {
+    return this.planetId === 'kepler';
+  }
+
+  private pickSurfaceUnitFaction(): FactionId {
+    const sys = this.getCurrentStarSystemConfig();
+    // STRICT RULE: Pirates NEVER spawn on the starter planet (Akua-442 / kepler)
+    if (this.isStarterPlanet()) {
+      if (Math.random() < 0.72) return sys.controllingFaction;
+      return HUMAN_FACTION_IDS[Math.floor(Math.random() * HUMAN_FACTION_IDS.length)];
+    }
+    const r = Math.random();
+    if (r < 0.48) return 'piratas';
+    if (r < 0.84) return sys.controllingFaction;
+    return HUMAN_FACTION_IDS[Math.floor(Math.random() * HUMAN_FACTION_IDS.length)];
+  }
+
+  private adjustFactionStanding(factionId: FactionId, delta: number, silent = false): number {
+    // Space Pirates are enemies of everyone and can NEVER be befriended
+    if (factionId === 'piratas' || delta === 0) return 0;
+    const prev = this.factionStandings[factionId] ?? 0;
+    const next = clampStanding(prev + delta);
+    this.factionStandings[factionId] = next;
+    const prevTier = getStandingTier(prev);
+    const nextTier = getStandingTier(next);
+    if (!silent && prevTier.id !== nextTier.id) {
+      const f = ALL_FACTIONS[factionId];
+      this.showBanner(
+        `Diplomacia com ${f.name}: agora ${nextTier.label} (${next >= 0 ? '+' : ''}${next} pts)!`,
+      );
+    }
+    return next - prev;
+  }
+
+  private recordMissionProgress(
+    kind: MissionObjectiveKind,
+    amount = 1,
+    meta?: { blockId?: number; factionId?: FactionId },
+  ) {
+    if (amount <= 0 || this.activeMissions.length === 0) return;
+    let changed = false;
+    let justCompletedTitle: string | null = null;
+    for (const m of this.activeMissions) {
+      if (m.progress >= m.targetCount) continue;
+      const tpl = MISSION_TEMPLATE_BY_ID[m.templateId];
+      if (!tpl || tpl.objectiveKind !== kind) continue;
+      if (tpl.targetBlockId !== undefined && meta?.blockId !== tpl.targetBlockId) continue;
+      if (tpl.targetFactionId !== undefined && meta?.factionId !== tpl.targetFactionId) continue;
+      const prev = m.progress;
+      m.progress = Math.min(m.targetCount, m.progress + amount);
+      if (m.progress !== prev) {
+        changed = true;
+        if (m.progress >= m.targetCount) {
+          justCompletedTitle = tpl.title;
+        }
+      }
+    }
+    if (changed && justCompletedTitle) {
+      this.audio.playCraft();
+      this.showBanner(`Missão pronta: "${justCompletedTitle}" — resgate sua recompensa em Facções (J)!`);
+    }
+  }
+
+  public acceptMission(templateId: string): boolean {
+    const tpl = MISSION_TEMPLATE_BY_ID[templateId];
+    if (!tpl) return false;
+    if (this.activeMissions.length >= MAX_ACTIVE_MISSIONS) {
+      this.audio.playTierDeny();
+      this.showBanner(`Limite de ${MAX_ACTIVE_MISSIONS} missões ativas atingido! Conclua ou abandone uma missão.`);
+      return false;
+    }
+    if (this.activeMissions.some((m) => m.templateId === templateId)) {
+      this.showBanner('Essa missão já está ativa no seu diário!');
+      return false;
+    }
+    this.activeMissions.push({
+      instanceId: `${tpl.id}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      templateId: tpl.id,
+      factionId: tpl.factionId,
+      progress: 0,
+      targetCount: tpl.targetCount,
+      acceptedAt: Date.now(),
+    });
+    this.audio.playCraft();
+    this.saveFullAutoSave(true);
+    this.showBanner(`Missão aceita (${ALL_FACTIONS[tpl.factionId].shortName}): "${tpl.title}"!`);
+    this.emitHud();
+    return true;
+  }
+
+  public abandonMission(instanceId: string): boolean {
+    const idx = this.activeMissions.findIndex((m) => m.instanceId === instanceId);
+    if (idx < 0) return false;
+    const removed = this.activeMissions.splice(idx, 1)[0];
+    const tpl = MISSION_TEMPLATE_BY_ID[removed.templateId];
+    this.saveFullAutoSave(true);
+    this.showBanner(`Missão abandonada: "${tpl?.title ?? removed.templateId}".`);
+    this.emitHud();
+    return true;
+  }
+
+  public claimMission(instanceId: string): boolean {
+    const idx = this.activeMissions.findIndex((m) => m.instanceId === instanceId);
+    if (idx < 0) return false;
+    const m = this.activeMissions[idx];
+    const tpl = MISSION_TEMPLATE_BY_ID[m.templateId];
+    if (!tpl || m.progress < m.targetCount) return false;
+
+    this.activeMissions.splice(idx, 1);
+    this.completedMissionsCount += 1;
+    this.credits += tpl.rewardCredits;
+    if (tpl.rewardAngelitas > 0) {
+      this.addItem(specialToItemId('angelita'), tpl.rewardAngelitas);
+    }
+    if (tpl.rewardItemBlockId && tpl.rewardItemQty) {
+      this.addBlock(tpl.rewardItemBlockId as BlockIdValue, tpl.rewardItemQty);
+    }
+    this.adjustFactionStanding(tpl.factionId, tpl.rewardStanding, true);
+    const fName = ALL_FACTIONS[tpl.factionId].shortName;
+    const newStanding = this.factionStandings[tpl.factionId];
+    this.audio.playShipComplete();
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.showBanner(
+      `Missão "${tpl.title}" concluída! +${tpl.rewardStanding} rep. ${fName} (${newStanding >= 0 ? '+' : ''}${newStanding}) · +${tpl.rewardCredits} CR · +${tpl.rewardAngelitas} Angelitas!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public buyCommodity(commodityId: string, qty = 1): boolean {
+    const def = COMMODITY_BY_ID[commodityId];
+    if (!def || qty <= 0) return false;
+    const sys = this.getCurrentStarSystemConfig();
+    const standing = this.factionStandings[sys.controllingFaction] ?? 0;
+    const quote = getSystemMarketQuotes(sys.index, sys.id, standing).find((q) => q.commodity.id === commodityId);
+    if (!quote || !quote.isProducedHere || quote.availableStock <= 0) {
+      this.audio.playTierDeny();
+      this.showBanner('Esta mercadoria não é produzida em excedente neste sistema estelar.');
+      return false;
+    }
+    const count = Math.max(1, Math.min(qty, quote.availableStock));
+    const totalCost = quote.buyPrice * count;
+    if (this.gameMode !== 'creative' && this.credits < totalCost) {
+      this.audio.playTierDeny();
+      this.showBanner(`Créditos insuficientes! Precisa ${totalCost} CR para comprar ${count}× ${def.name}.`);
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      this.credits -= totalCost;
+    }
+    const existing = this.tradeCargo[commodityId];
+    if (existing && existing.qty > 0) {
+      const newQty = existing.qty + count;
+      const weightedAvg = Math.round((existing.avgCost * existing.qty + quote.buyPrice * count) / newQty);
+      this.tradeCargo[commodityId] = { qty: newQty, avgCost: weightedAvg };
+    } else {
+      this.tradeCargo[commodityId] = { qty: count, avgCost: quote.buyPrice };
+    }
+    this.recordMissionProgress('trade_buy', count);
+    this.audio.playCraft();
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    const destEcon = STAR_ECONOMIES[def.demandedBy];
+    this.showBanner(
+      `Comprado ${count}× ${def.name} por ${totalCost} CR! Venda com alto lucro em estrela de ${destEcon.name}.`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public sellCommodity(commodityId: string, qty = 1): boolean {
+    const def = COMMODITY_BY_ID[commodityId];
+    const entry = this.tradeCargo[commodityId];
+    if (!def || !entry || entry.qty <= 0 || qty <= 0) return false;
+
+    const count = Math.max(1, Math.min(qty, entry.qty));
+    const sys = this.getCurrentStarSystemConfig();
+    const standing = this.factionStandings[sys.controllingFaction] ?? 0;
+    const quote = getSystemMarketQuotes(sys.index, sys.id, standing).find((q) => q.commodity.id === commodityId);
+    const unitSell = quote ? quote.sellPrice : Math.round(def.basePrice * 0.85);
+    const totalRevenue = unitSell * count;
+    const profit = (unitSell - entry.avgCost) * count;
+
+    this.credits += totalRevenue;
+    const remaining = entry.qty - count;
+    if (remaining <= 0) {
+      delete this.tradeCargo[commodityId];
+    } else {
+      this.tradeCargo[commodityId] = { qty: remaining, avgCost: entry.avgCost };
+    }
+
+    this.recordMissionProgress('trade_credits_earned', totalRevenue);
+    if (profit > 0) {
+      this.recordMissionProgress('trade_sell_profit', count);
+    }
+    this.audio.playCraft();
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    const profitTxt = profit >= 0 ? `lucro de +${profit} CR` : `prejuízo de ${profit} CR`;
+    this.showBanner(
+      `Vendido ${count}× ${def.name} por ${totalRevenue} CR (${profitTxt}) em ${sys.name}!`,
+    );
     this.emitHud();
     return true;
   }
@@ -2208,12 +3449,13 @@ export class AstroVoxEngine {
     if (site.def.guardians.length > 0 && (!this.spawnedOrbitalSiteGuards.has(site.id) || alive > 0)) {
       this.audio.playTierDeny();
       this.showBanner(
-        `Local orbital sob guarda! Derrote os ${Math.max(1, alive)} drone(s) Zirax perto de "${site.def.name}".`,
+        `Local orbital sob guarda! Derrote os ${Math.max(1, alive)} corsário(s) perto de "${site.def.name}".`,
       );
       return false;
     }
 
     this.exploredOrbitalSiteIds.add(site.id);
+    this.recordMissionProgress('explore_orbital', 1);
     site.setSiteState(false, true);
     this.saveExplorationPersistence();
 
@@ -2265,6 +3507,11 @@ export class AstroVoxEngine {
         this.addBlock(b.block, n);
         rewardSummary.push(`+${n} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
       }
+    }
+
+    const orbitalWeapon = this.grantProceduralWeapon('orbital', site.def.kind === 'monolith' ? 0.2 : 0.05);
+    if (orbitalWeapon) {
+      rewardSummary.push(`Arma: ${orbitalWeapon.name} [${WEAPON_RARITY_META[orbitalWeapon.rarity].label}]`);
     }
 
     this.saveProgressionPersistence();
@@ -2320,6 +3567,7 @@ export class AstroVoxEngine {
   public selectHotbarSlot(index: number) {
     if (index >= 0 && index < HOTBAR_SIZE) {
       this.selectedSlot = index;
+      this.syncToolFromSelectedSlot();
       this.emitHud();
     }
   }
@@ -2334,6 +3582,7 @@ export class AstroVoxEngine {
         this.slots[this.selectedSlot] = { itemId: targetItem, count: 64 };
         this.syncDerivedCountsFromSlots();
       }
+      this.syncToolFromSelectedSlot();
       this.emitHud();
       return;
     }
@@ -2341,6 +3590,7 @@ export class AstroVoxEngine {
     const existingHotbar = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === targetItem);
     if (existingHotbar !== -1) {
       this.selectedSlot = existingHotbar;
+      this.syncToolFromSelectedSlot();
       this.emitHud();
       return;
     }
@@ -2350,6 +3600,7 @@ export class AstroVoxEngine {
       this.slots[this.selectedSlot] = this.slots[existingBag];
       this.slots[existingBag] = tmp;
       this.syncDerivedCountsFromSlots();
+      this.syncToolFromSelectedSlot();
       this.emitHud();
     }
   }
@@ -2402,7 +3653,9 @@ export class AstroVoxEngine {
         ? blockToItemId(recipe.outputBlock)
         : recipe.outputConsumable
           ? specialToItemId(recipe.outputConsumable)
-          : null;
+          : recipe.outputArmor
+            ? armorToItemId(recipe.outputArmor)
+            : null;
       if (outputItem) {
         const testSlots = cloneSlots(this.slots);
         for (const ing of recipe.ingredients) {
@@ -2419,14 +3672,52 @@ export class AstroVoxEngine {
       }
     }
 
-    if (recipe.outputUpgrade) {
+    if (recipe.outputArmor) {
+      const aDef = ARMOR_DEFS[recipe.outputArmor];
+      if (aDef) {
+        // Auto-equip immediately if that armor slot is empty, otherwise put in inventory!
+        if (!this.armorLoadout[aDef.slot]) {
+          this.armorLoadout[aDef.slot] = createArmorPiece(aDef.id);
+          const maxHp = this.getMaxHealth();
+          const maxO2 = this.getMaxOxygen();
+          this.health = Math.min(maxHp, this.health + aDef.bonusHealth);
+          this.oxygen = Math.min(maxO2, this.oxygen + aDef.bonusOxygen);
+          const bonuses = this.getArmorBonuses();
+          this.audio.playShipComplete();
+          this.showBanner(
+            `Armadura fabricada e equipada: ${aDef.name} · Defesa Total: ${bonuses.defensePct}%!`,
+          );
+        } else {
+          this.addItem(armorToItemId(aDef.id), 1);
+          this.audio.playCraft();
+          this.showBanner(
+            `Fabricado: ${aDef.name} (guardado no Inventário I — clique para equipar no slot ${ARMOR_SLOT_LABELS[aDef.slot]}).`,
+          );
+        }
+      }
+    } else if (recipe.outputUpgrade) {
       const { type, targetTier } = recipe.outputUpgrade;
       if (type === 'mining') {
         this.miningTier = targetTier;
         this.miningCharge = 100;
-        this.syncHeldToolVisuals();
+        const mtItem = specialToItemId('multitool');
+        if (countItemInSlots(this.slots, mtItem) === 0) {
+          const emptyHotbar = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && !s);
+          if (emptyHotbar !== -1) {
+            this.slots[emptyHotbar] = { itemId: mtItem, count: 1 };
+            this.selectedSlot = emptyHotbar;
+          } else {
+            this.addItem(mtItem, 1);
+          }
+          this.syncDerivedCountsFromSlots();
+        }
+        this.syncToolFromSelectedSlot();
         this.audio.playShipComplete();
-        this.showBanner(`Melhorado: ${MINING_TIERS[targetTier].name}! ${MINING_TIERS[targetTier].unlocks}.`);
+        this.showBanner(
+          targetTier === 1
+            ? `Multiferramenta Nv. 1 fabricada e colocada na Barra Rápida! Selecione o slot dela (ou Tab) para minerar.`
+            : `Melhorado: ${MINING_TIERS[targetTier].name}! ${MINING_TIERS[targetTier].unlocks}.`,
+        );
       } else if (type === 'weapon') {
         this.weaponTier = targetTier;
         this.addItem(specialToItemId('ammo'), 12);
@@ -2463,6 +3754,15 @@ export class AstroVoxEngine {
       this.addItem(specialToItemId('jump_fuel'), recipe.outputCount);
       this.audio.playCraft();
       this.showBanner(`Fabricado: +${recipe.outputCount} Combustível de Salto (abasteça em B).`);
+    } else if (recipe.outputConsumable === 'o2_tank') {
+      this.addItem(specialToItemId('o2_tank'), recipe.outputCount);
+      this.audio.playCraft();
+      this.showBanner(`Fabricado: +${recipe.outputCount} Tanque de O₂ Portátil (tecla Z ou barra).`);
+    } else if (recipe.outputConsumable && isSeedSpecialId(recipe.outputConsumable)) {
+      this.addItem(specialToItemId(recipe.outputConsumable), recipe.outputCount);
+      const specMeta = SPECIAL_ITEM_DEFS[recipe.outputConsumable];
+      this.audio.playCraft();
+      this.showBanner(`Fabricado: +${recipe.outputCount} ${specMeta.name} (plante em Regolito ou Hidroponia com E / Botão Dir.).`);
     } else if (recipe.outputBlock) {
       this.addBlock(recipe.outputBlock, recipe.outputCount);
       this.assignHotbarBlock(recipe.outputBlock);
@@ -2476,6 +3776,7 @@ export class AstroVoxEngine {
       );
     }
 
+    this.recordMissionProgress('craft_items', Math.max(1, recipe.outputCount));
     this.saveFullAutoSave(true);
     this.emitHud();
     return true;
@@ -2495,7 +3796,15 @@ export class AstroVoxEngine {
       this.modularShipMesh.dispose();
       this.modularShipMesh = null;
     }
-    if (!this.activeShip) return;
+    this.shipSolidLookup.clear();
+    if (!this.activeShip) {
+      this.inShipInterior = false;
+      return;
+    }
+
+    for (const v of this.activeShip.blocks) {
+      this.shipSolidLookup.set(`${v.dx},${v.dy},${v.dz}`, v.block);
+    }
 
     const shadows = !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows;
     const mesh = createModularShipMesh(
@@ -2625,6 +3934,14 @@ export class AstroVoxEngine {
       cargoPodCount: scanned.cargoPodCount,
       hasO2Gen: scanned.hasO2Gen,
       hasSolar: scanned.hasSolar,
+      hasCraftingBench: scanned.hasCraftingBench,
+      hasHydroponics: scanned.hasHydroponics,
+      hasDoor: scanned.hasDoor,
+      solarCount: scanned.solarCount,
+      coalGenCount: scanned.coalGenCount,
+      fissionCount: scanned.fissionCount,
+      fusionCount: scanned.fusionCount,
+      interiorWalkableCount: scanned.interiorWalkableCount,
       cargoCapacity: scanned.cargoCapacity,
       orbitalFuel: stash ? Math.min(spec.maxOrbitalFuel, stash.orbitalFuel) : Math.min(spec.maxOrbitalFuel, 35),
       maxOrbitalFuel: spec.maxOrbitalFuel,
@@ -2648,10 +3965,17 @@ export class AstroVoxEngine {
     this.audio.playShipComplete();
 
     this.inShip = true;
+    this.inShipInterior = false;
+    this.boardedRemoteShipId = null;
+    this.pilotingRemoteShipId = null;
+    this.ownShipPilotId = this.coop.getSelfId();
+    this.ownShipPilotName = this.playerName;
+    this.syncOwnShipUpsert();
+    const walkTag = scanned.interiorWalkableCount > 0 ? ` · Interior caminhável (X)` : '';
     const jumpStatus =
-      scanned.jumpDriveCount > 0 ? 'Motor de Salto OK' : 'Sem Motor de Salto (só voo local/orbital)';
+      scanned.jumpDriveCount > 0 ? 'Motor de Salto OK' : 'Sem Motor de Salto';
     this.showBanner(
-      `${spec.name} montada (${scanned.voxels.length} blocos · Carga ${scanned.cargoCapacity} · ${jumpStatus})!`,
+      `${spec.name} montada (${scanned.voxels.length} blocos · Carga ${scanned.cargoCapacity} · ${jumpStatus}${walkTag})!`,
     );
     this.emitHud();
     return true;
@@ -2665,8 +3989,10 @@ export class AstroVoxEngine {
       this.showBanner('Reentre na atmosfera do planeta antes de desmontar sua nave para editar blocos!');
       return false;
     }
-    if (this.inShip) {
+    if (this.inShip || this.inShipInterior) {
       this.inShip = false;
+      this.inShipInterior = false;
+      this.shipInteriorPrompt = null;
       this.shipVel.set(0, 0, 0);
       this.audio.setThrustIntensity(0);
     }
@@ -2691,7 +4017,13 @@ export class AstroVoxEngine {
 
     const shipName = SHIP_CLASS_SPECS[this.activeShip.shipClass].name;
     this.activeShip = null;
+    this.ownShipPilotId = null;
+    this.ownShipPilotName = null;
     this.rebuildActiveShipVisual();
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId) {
+      this.coop.sendShipRemove(ownId);
+    }
     this.saveLocalPlanetEdits();
     this.saveModularShipPersistence();
 
@@ -3030,6 +4362,9 @@ export class AstroVoxEngine {
     for (const d of this.dungeonVisuals) {
       d.group.visible = !isOrbit;
     }
+    for (const crop of this.cropEntities.values()) {
+      crop.group.visible = !isOrbit;
+    }
     if (this.orbitalSpace) this.orbitalSpace.group.visible = isOrbit;
     if (this.orbitalStation) this.orbitalStation.group.visible = isOrbit;
     for (const site of this.orbitalSiteVisuals) {
@@ -3039,17 +4374,18 @@ export class AstroVoxEngine {
 
   private spawnOrbitalPatrols() {
     if (!this.orbitalSpace) return;
-    const spots = [
-      new THREE.Vector3(-48, 22, -38),
-      new THREE.Vector3(54, 18, -44),
-      new THREE.Vector3(24, 28, 48),
+    const sys = this.getCurrentStarSystemConfig();
+    const spots: Array<{ pos: THREE.Vector3; faction: FactionId }> = [
+      { pos: new THREE.Vector3(-48, 22, -38), faction: sys.controllingFaction },
+      { pos: new THREE.Vector3(54, 18, -44), faction: 'piratas' },
+      { pos: new THREE.Vector3(24, 28, 48), faction: 'piratas' },
     ];
-    for (const pos of spots) {
-      const drone = createDroneModel(this.nextDroneId++, 'zirax_space_drone');
+    for (const spot of spots) {
+      const drone = createDroneModel(this.nextDroneId++, 'zirax_space_drone', spot.faction);
       this.applyEnemyDifficultyScaling(drone);
-      drone.group.position.copy(pos);
-      drone.patrolCenter.copy(pos);
-      drone.provoked = false;
+      drone.group.position.copy(spot.pos);
+      drone.patrolCenter.copy(spot.pos);
+      drone.provoked = spot.faction === 'piratas' || isFactionHostileToPlayer(spot.faction, this.factionStandings);
       this.scene.add(drone.group);
       this.drones.push(drone);
     }
@@ -3113,6 +4449,25 @@ export class AstroVoxEngine {
       );
     }
     this.saveFullAutoSave(true);
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId && !this.pilotingRemoteShipId) {
+      this.coop.sendShipUpdate(
+        {
+          shipId: ownId,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          x: this.shipPos.x,
+          y: this.shipPos.y,
+          z: this.shipPos.z,
+          yaw: this.shipYaw,
+          vx: this.shipVel.x,
+          vy: this.shipVel.y,
+          vz: this.shipVel.z,
+          thrusting: true,
+        },
+        true,
+      );
+    }
     this.emitHud();
     return true;
   }
@@ -3166,12 +4521,31 @@ export class AstroVoxEngine {
       this.showBanner(`Reentrando na atmosfera de ${cfg.name}! Use Shift/Espaço para pousar suavemente.`);
     }
     this.saveFullAutoSave(true);
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId && !this.pilotingRemoteShipId && this.activeShip) {
+      this.coop.sendShipUpdate(
+        {
+          shipId: ownId,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          x: this.shipPos.x,
+          y: this.shipPos.y,
+          z: this.shipPos.z,
+          yaw: this.shipYaw,
+          vx: this.shipVel.x,
+          vy: this.shipVel.y,
+          vz: this.shipVel.z,
+          thrusting: this.inShip,
+        },
+        true,
+      );
+    }
     this.emitHud();
     return true;
   }
 
   public travelToPlanet(targetId: PlanetId) {
-    if (targetId === this.planetId) return;
+    if (!isValidPlanetId(targetId) || targetId === this.planetId) return;
 
     const isCreative = this.gameMode === 'creative';
     const fromSys = PLANETS[this.planetId].systemId;
@@ -3235,6 +4609,7 @@ export class AstroVoxEngine {
       targetId,
       this.atlas.opaqueMaterial,
       this.atlas.transparentMaterial,
+      this.atlas.waterMaterial,
       !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
     );
     this.loadLocalPlanetEdits(targetId);
@@ -3300,9 +4675,32 @@ export class AstroVoxEngine {
 
     if (this.isOnlineRoom) {
       this.coop.sendPlanetSwitch(targetId, this.playerPos.x, this.playerPos.y, this.playerPos.z);
+      const ownId = this.getOwnSharedShipId();
+      if (this.connected && ownId && this.activeShip && !this.pilotingRemoteShipId) {
+        this.coop.sendShipUpdate(
+          {
+            shipId: ownId,
+            planetId: this.planetId,
+            playfield: this.playfield,
+            x: this.shipPos.x,
+            y: this.shipPos.y,
+            z: this.shipPos.z,
+            yaw: this.shipYaw,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            thrusting: false,
+          },
+          true,
+        );
+      }
     }
 
     const sysName = STAR_SYSTEMS[cfg.systemId].name;
+    if (!this.visitedSystemIds.has(cfg.systemId)) {
+      this.visitedSystemIds.add(cfg.systemId);
+      this.recordMissionProgress('visit_systems', 1);
+    }
     if (arriveInOrbit) {
       this.orbitalTransitionText = `ÓRBITA DE ${cfg.name.toUpperCase()} (${sysName.toUpperCase()})`;
       this.orbitalTransitionTimer = 3.8;
@@ -3318,12 +4716,344 @@ export class AstroVoxEngine {
     this.emitHud();
   }
 
+  /** Find a clean 2-block-tall open floor cell inside any modular ship (own or shared remote) */
+  private findShipInteriorSpawnFor(
+    blocks: ShipVoxel[],
+    mesh: ModularShipEntity,
+    solidLookup: Map<string, BlockIdValue>,
+  ): THREE.Vector3 {
+    const bounds = mesh.bounds;
+    const isSolid = (dx: number, dy: number, dz: number) => {
+      const blk = solidLookup.get(`${dx},${dy},${dz}`);
+      return blk !== undefined && (BLOCK_DEFS[blk]?.solid ?? false);
+    };
+
+    let bestScore = -Infinity;
+    let bestPos: THREE.Vector3 | null = null;
+    for (const v of blocks) {
+      if (!(BLOCK_DEFS[v.block]?.solid ?? false)) continue;
+      if (isSolid(v.dx, v.dy + 1, v.dz) || isSolid(v.dx, v.dy + 2, v.dz)) continue;
+      let hasRoof = false;
+      for (let ry = v.dy + 3; ry <= bounds.maxY; ry++) {
+        if (solidLookup.has(`${v.dx},${ry},${v.dz}`)) {
+          hasRoof = true;
+          break;
+        }
+      }
+      const insideHorizontal =
+        v.dx > bounds.minX && v.dx < bounds.maxX && v.dz > bounds.minZ && v.dz < bounds.maxZ;
+      const distCenter = Math.hypot(
+        v.dx - (bounds.minX + bounds.maxX) * 0.5,
+        v.dz - (bounds.minZ + bounds.maxZ) * 0.5,
+      );
+      const score = (hasRoof ? 100 : 0) + (insideHorizontal ? 30 : 0) - distCenter * 2 - v.dy * 1.5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPos = new THREE.Vector3(
+          v.dx - bounds.offsetX + 0.5,
+          v.dy - bounds.offsetY + 1.02,
+          v.dz - bounds.offsetZ + 0.5,
+        );
+      }
+    }
+
+    if (bestPos) return bestPos;
+    return new THREE.Vector3(0, bounds.sizeY + 0.06, 0);
+  }
+
+  /** Step into (or stand up inside) your own or a friend's shared modular ship to walk around its interior deck */
+  public enterShipInterior(preferredRemoteShipId?: string): boolean {
+    if (this.phase !== 'playing') return false;
+
+    // 1. If currently piloting a remote shared ship, stand up into its interior and release the pilot seat
+    if (this.inShip && this.pilotingRemoteShipId) {
+      const rs = this.remoteShips.get(this.pilotingRemoteShipId);
+      const shipId = this.pilotingRemoteShipId;
+      this.inShip = false;
+      this.pilotingRemoteShipId = null;
+      this.audio.setThrustIntensity(0);
+      if (this.isOnlineRoom && this.connected) {
+        this.coop.sendShipPilot(shipId, 'release');
+      }
+      if (!rs) return false;
+      this.boardedRemoteShipId = shipId;
+      this.inShipInterior = true;
+      this.shipLocalVel.set(0, 0, 0);
+      this.shipOnGround = true;
+      rs.mesh.group.rotation.x = 0;
+      rs.mesh.group.rotation.z = 0;
+      this.shipLocalPos.copy(this.findShipInteriorSpawnFor(rs.info.blocks, rs.mesh, rs.solidLookup));
+      this.lastShipYawForInterior = rs.mesh.group.rotation.y;
+      this.yaw = rs.mesh.group.rotation.y;
+      this.pitch = -0.04;
+      this.audio.playCraft();
+      this.showBanner(
+        `A bordo da nave de ${rs.info.ownerName}! WASD Caminhar · E Usar Estações · F Pilotar · X Sair`,
+      );
+      this.emitHud();
+      return true;
+    }
+
+    // 2. If currently piloting our own ship, stand up inside it (releasing pilot seat so a friend can take over!)
+    if (this.inShip && this.activeShip && this.modularShipMesh) {
+      this.inShip = false;
+      this.inShipInterior = true;
+      this.boardedRemoteShipId = null;
+      this.shipVel.set(0, 0, 0);
+      this.shipLocalVel.set(0, 0, 0);
+      this.shipOnGround = true;
+      this.audio.setThrustIntensity(0);
+      const ownId = this.getOwnSharedShipId();
+      if (this.isOnlineRoom && this.connected && ownId) {
+        this.coop.sendShipPilot(ownId, 'release');
+      }
+      this.modularShipMesh.group.rotation.set(0, this.shipYaw, 0);
+      this.shipLocalPos.copy(
+        this.findShipInteriorSpawnFor(this.activeShip.blocks, this.modularShipMesh, this.shipSolidLookup),
+      );
+      this.lastShipYawForInterior = this.shipYaw;
+      this.yaw = this.shipYaw;
+      this.pitch = -0.04;
+      this.audio.playCraft();
+      const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
+      this.showBanner(
+        `A bordo da ${spec.shortName}! Outro jogador pode assumir o piloto (F) enquanto você caminha aqui dentro!`,
+      );
+      this.emitHud();
+      return true;
+    }
+
+    // 3. Standing on foot: check preferred remote ship, nearest remote ship, or own ship
+    const nearRemote = preferredRemoteShipId
+      ? this.remoteShips.get(preferredRemoteShipId) ?? null
+      : this.findNearestRemoteShip();
+    const nearOwn = this.isNearOwnShip();
+
+    let pickRemote = false;
+    if (nearRemote && !nearOwn) {
+      pickRemote = true;
+    } else if (nearRemote && nearOwn) {
+      const dRem = this.playerPos.distanceTo(nearRemote.mesh.group.position);
+      const dOwn = this.playerPos.distanceTo(this.shipPos);
+      pickRemote = dRem < dOwn;
+    }
+
+    if (pickRemote && nearRemote) {
+      this.inShip = false;
+      this.pilotingRemoteShipId = null;
+      this.boardedRemoteShipId = nearRemote.info.id;
+      this.inShipInterior = true;
+      this.shipLocalVel.set(0, 0, 0);
+      this.shipOnGround = true;
+      this.shipLocalPos.copy(
+        this.findShipInteriorSpawnFor(nearRemote.info.blocks, nearRemote.mesh, nearRemote.solidLookup),
+      );
+      this.lastShipYawForInterior = nearRemote.mesh.group.rotation.y;
+      this.yaw = nearRemote.mesh.group.rotation.y;
+      this.pitch = -0.04;
+      this.audio.playCraft();
+      const pilotTag = nearRemote.info.pilotName
+        ? `Piloto: ${nearRemote.info.pilotName} — caminhe livremente durante o voo!`
+        : 'Pressione F na cabine para pilotar ou X para sair!';
+      this.showBanner(`Você embarcou na nave de ${nearRemote.info.ownerName}! ${pilotTag}`);
+      this.emitHud();
+      return true;
+    }
+
+    if (nearOwn && this.activeShip && this.modularShipMesh) {
+      this.inShip = false;
+      this.pilotingRemoteShipId = null;
+      this.boardedRemoteShipId = null;
+      this.inShipInterior = true;
+      this.shipLocalVel.set(0, 0, 0);
+      this.shipOnGround = true;
+      this.modularShipMesh.group.rotation.set(0, this.shipYaw, 0);
+      this.shipLocalPos.copy(
+        this.findShipInteriorSpawnFor(this.activeShip.blocks, this.modularShipMesh, this.shipSolidLookup),
+      );
+      this.lastShipYawForInterior = this.shipYaw;
+      this.yaw = this.shipYaw;
+      this.pitch = -0.04;
+      this.audio.playCraft();
+      const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
+      const pilotTag =
+        this.ownShipPilotName && this.ownShipPilotId !== this.coop.getSelfId()
+          ? `Piloto: ${this.ownShipPilotName} — você pode caminhar durante o voo!`
+          : 'WASD Caminhar · E Usar Estações/Cabine · F Pilotar · X Sair';
+      this.showBanner(`A bordo da ${spec.shortName}! ${pilotTag}`);
+      this.emitHud();
+      return true;
+    }
+
+    this.showBanner('Aproxime-se da sua nave ou da nave de um amigo para entrar no interior (X).');
+    return false;
+  }
+
+  /** Disembark from the ship interior back into the planet surface or Orbital EVA */
+  public exitShipInteriorToWorld(): boolean {
+    if (!this.inShipInterior) return false;
+    const ctx = this.getInteriorShipContext();
+    this.inShipInterior = false;
+    this.boardedRemoteShipId = null;
+    this.shipInteriorPrompt = null;
+
+    if (!ctx) {
+      this.emitHud();
+      return true;
+    }
+
+    const bounds = ctx.mesh.bounds;
+    let exitLocalX = ctx.mesh.boundingRadius + 1.4;
+    let exitLocalY = 0.6;
+    let exitLocalZ = 0;
+
+    const door = ctx.blocks.find((b) => b.block === BlockId.SHIP_DOOR);
+    if (door) {
+      const lx = door.dx - bounds.offsetX + 0.5;
+      const lz = door.dz - bounds.offsetZ + 0.5;
+      const mag = Math.hypot(lx, lz);
+      if (mag > 0.2) {
+        exitLocalX = lx + (lx / mag) * 1.8;
+        exitLocalZ = lz + (lz / mag) * 1.8;
+      } else {
+        exitLocalX = lx;
+        exitLocalZ = lz + 2.0;
+      }
+      exitLocalY = Math.max(0.2, door.dy - bounds.offsetY);
+    }
+
+    const cosY = Math.cos(ctx.yaw);
+    const sinY = Math.sin(ctx.yaw);
+    const wx = ctx.pos.x + exitLocalX * cosY + exitLocalZ * sinY;
+    const wz = ctx.pos.z - exitLocalX * sinY + exitLocalZ * cosY;
+    let wy = ctx.pos.y + exitLocalY;
+
+    if (this.playfield === 'orbit' && this.orbitalStation) {
+      const ox = this.orbitalStation.dockPos.x;
+      const oz = this.orbitalStation.dockPos.z;
+      const half = this.orbitalStation.deckHalfSize;
+      if (Math.abs(wx - ox) <= half + 2 && Math.abs(wz - oz) <= half + 2) {
+        wy = this.orbitalStation.deckY + 0.14;
+      }
+    } else if (this.playfield === 'planet') {
+      const ground = this.world.getTerrainHeight(wx, wz) + 1.05;
+      wy = Math.max(ground, wy);
+    }
+
+    this.playerPos.set(wx, wy, wz);
+    this.playerVel.set(0, 0, 0);
+    if (!ctx.isRemote) this.saveModularShipPersistence();
+    this.showBanner(
+      this.playfield === 'orbit'
+        ? 'Você saiu da nave em modo EVA Zero-G! Pressione X perto dela para voltar ao interior.'
+        : 'Você saiu da nave. Pressione X perto dela para entrar a pé ou F para pilotar.',
+    );
+    this.emitHud();
+    return true;
+  }
+
+  /** Trigger context interaction inside the ship interior (Pilot, Workbench, Cargo, Power Grid, Airlock Exit) */
+  public triggerShipInteriorInteract(): boolean {
+    if (!this.inShipInterior || !this.shipInteriorPrompt) return false;
+    const kind = this.shipInteriorPrompt.kind;
+    if (kind === 'pilot') {
+      this.toggleSpaceshipMode();
+      return true;
+    }
+    if (kind === 'craft' && this.callbacks.onOpenCraft) {
+      this.exitPointerLock();
+      this.callbacks.onOpenCraft(true);
+      return true;
+    }
+    if (kind === 'cargo' && this.callbacks.onOpenShipModal) {
+      this.exitPointerLock();
+      this.callbacks.onOpenShipModal();
+      return true;
+    }
+    if (kind === 'power' && this.callbacks.onOpenPowerGrid) {
+      this.exitPointerLock();
+      this.callbacks.onOpenPowerGrid();
+      return true;
+    }
+    if (kind === 'exit') {
+      return this.exitShipInteriorToWorld();
+    }
+    return false;
+  }
+
   public toggleSpaceshipMode() {
     if (this.phase !== 'playing') return;
 
+    // 1. Walking inside a ship (own or remote) -> attempt to sit in the pilot seat!
+    if (this.inShipInterior) {
+      const ctx = this.getInteriorShipContext();
+      if (!ctx) return;
+      const selfId = this.coop.getSelfId();
+      if (ctx.pilotId && ctx.pilotId !== selfId) {
+        this.audio.playTierDeny();
+        this.showBanner(`${ctx.pilotName || 'Outro jogador'} já está pilotando! Continue caminhando pela nave.`);
+        return;
+      }
+      if (ctx.isRemote) {
+        if (this.isOnlineRoom && this.connected && ctx.shipId) {
+          this.coop.sendShipPilot(ctx.shipId, 'claim');
+          this.showBanner(`Assumindo controle da nave de ${ctx.ownerName}...`);
+        }
+        return;
+      }
+      // Own ship: claim pilot seat
+      this.inShipInterior = false;
+      this.boardedRemoteShipId = null;
+      this.pilotingRemoteShipId = null;
+      this.shipInteriorPrompt = null;
+      this.inShip = true;
+      this.shipYaw = this.yaw;
+      this.shipVel.set(0, 0, 0);
+      this.ownShipPilotId = selfId;
+      this.ownShipPilotName = this.playerName;
+      const ownId = this.getOwnSharedShipId();
+      if (this.isOnlineRoom && this.connected && ownId) {
+        this.coop.sendShipPilot(ownId, 'claim');
+      }
+      this.audio.playCraft();
+      const spec = SHIP_CLASS_SPECS[ctx.shipClass];
+      this.showBanner(`${spec.name} no comando! WASD Voar · X Andar Dentro da Nave · F Desembarcar`);
+      this.emitHud();
+      return;
+    }
+
+    // 2. Currently piloting a remote shared ship -> release seat & disembark!
+    if (this.inShip && this.pilotingRemoteShipId) {
+      const rs = this.remoteShips.get(this.pilotingRemoteShipId);
+      const shipId = this.pilotingRemoteShipId;
+      this.inShip = false;
+      this.pilotingRemoteShipId = null;
+      this.boardedRemoteShipId = null;
+      this.remoteShipVel.set(0, 0, 0);
+      this.audio.setThrustIntensity(0);
+      if (this.isOnlineRoom && this.connected) {
+        this.coop.sendShipPilot(shipId, 'release');
+      }
+      if (rs) {
+        const exitOffset = rs.mesh.boundingRadius + 1.8;
+        this.playerPos.set(rs.mesh.group.position.x + exitOffset, rs.mesh.group.position.y + 1.4, rs.mesh.group.position.z);
+      }
+      this.playerVel.set(0, 0, 0);
+      this.showBanner('Você soltou o comando da nave compartilhada. Pressione X perto dela para entrar a pé.');
+      this.emitHud();
+      return;
+    }
+
+    // 3. Currently piloting our own ship -> release pilot seat & disembark
     if (this.inShip) {
       this.inShip = false;
       this.shipVel.set(0, 0, 0);
+      const ownId = this.getOwnSharedShipId();
+      if (this.isOnlineRoom && this.connected && ownId) {
+        this.coop.sendShipPilot(ownId, 'release');
+      }
+      this.ownShipPilotId = null;
+      this.ownShipPilotName = null;
       const exitOffset = (this.modularShipMesh?.boundingRadius ?? 3) + 1.8;
       if (this.playfield === 'orbit' && this.orbitalStation) {
         const ox = this.orbitalStation.dockPos.x;
@@ -3346,38 +5076,64 @@ export class AstroVoxEngine {
       this.saveModularShipPersistence();
       this.showBanner(
         this.playfield === 'orbit'
-          ? 'Modo EVA Zero-G ativo na Órbita! Use WASD + Espaço/Shift para flutuar, negociar na Estação Polaris ou minerar asteroides.'
-          : 'Você desembarcou do veículo. Pressione B para gerenciar Carga/Combustível ou editar blocos.',
+          ? 'Modo EVA Zero-G ativo na Órbita! Use WASD + Espaço/Shift para flutuar ou apertar X p/ andar na nave.'
+          : 'Você desembarcou do veículo. Pressione X perto da nave para andar dentro ou B para gerenciar Carga/Combustível.',
       );
       this.emitHud();
       return;
     }
 
-    // 1. If standing near an already assembled modular ship, board it!
-    if (this.activeShip && this.isNearAnyShip()) {
+    // 4. Standing near our own assembled ship -> pilot it (if not already piloted by a friend!)
+    if (this.activeShip && this.isNearOwnShip()) {
+      const selfId = this.coop.getSelfId();
+      if (this.ownShipPilotId && this.ownShipPilotId !== selfId) {
+        this.enterShipInterior();
+        return;
+      }
       this.inShip = true;
+      this.inShipInterior = false;
+      this.boardedRemoteShipId = null;
+      this.pilotingRemoteShipId = null;
       this.shipYaw = this.yaw;
       this.shipVel.set(0, 0, 0);
+      this.ownShipPilotId = selfId;
+      this.ownShipPilotName = this.playerName;
+      const ownId = this.getOwnSharedShipId();
+      if (this.isOnlineRoom && this.connected && ownId) {
+        this.coop.sendShipPilot(ownId, 'claim');
+      }
       this.audio.playCraft();
       const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
       if (this.activeShip.shipClass === 'hover') {
         this.showBanner(
-          `${spec.name} ativo — WASD Planagem · Espaço/Shift Altura · Clique Esq: Canhões de Plasma · B Painel · F Sair`,
+          `${spec.name} ativo — WASD Planagem · Espaço/Shift Altura · X Andar na Nave · B Painel · F Sair`,
         );
       } else if (this.playfield === 'orbit') {
         this.showBanner(
-          `${spec.name} em Órbita — WASD + Mouse 3D · Clique Esq: Canhões (Minera Asteroides) · O Reentrar Planeta · F Sair`,
+          `${spec.name} em Órbita — WASD + Mouse 3D · X Andar Dentro da Nave · O Reentrar Planeta · F Sair`,
         );
       } else {
         this.showBanner(
-          `${spec.name} em voo — Suba acima de ${ORBIT_EXIT_ALTITUDE_Y}m ou aperte O p/ Órbita Real · Clique Esq: Canhões · F Sair`,
+          `${spec.name} em voo — Suba acima de ${ORBIT_EXIT_ALTITUDE_Y}m ou aperte O p/ Órbita · X Andar Dentro · F Sair`,
         );
       }
       this.emitHud();
       return;
     }
 
-    // 2. Otherwise, check if the player is standing next to a voxel ship they built block-by-block!
+    // 5. Standing near a friend's shared ship -> if unpiloted, claim pilot; if piloted, enter interior to walk aboard!
+    const nearRemote = this.findNearestRemoteShip();
+    if (nearRemote) {
+      if (nearRemote.info.pilotId && nearRemote.info.pilotId !== this.coop.getSelfId()) {
+        this.enterShipInterior(nearRemote.info.id);
+      } else if (this.isOnlineRoom && this.connected) {
+        this.coop.sendShipPilot(nearRemote.info.id, 'claim');
+        this.showBanner(`Embarcando como piloto na nave de ${nearRemote.info.ownerName}...`);
+      }
+      return;
+    }
+
+    // 6. Otherwise, check if the player is standing next to a voxel ship they built block-by-block!
     if (this.playfield === 'planet') {
       const buildable = this.world.findNearestBuildableShip(this.playerPos.x, this.playerPos.y, this.playerPos.z, 9.5);
       if (buildable) {
@@ -3388,7 +5144,7 @@ export class AstroVoxEngine {
 
     this.showBanner(
       this.activeShip
-        ? 'Aproxime-se do seu veículo/nave para embarcar ou construa um novo Núcleo (HV/SV/CV).'
+        ? 'Aproxime-se do seu veículo/nave para embarcar (F) ou entrar no interior (X).'
         : 'Construa um Planador (HV), Nave Pequena (SV) ou Nave Capital (CV) bloco a bloco na Bancada (C).',
     );
   }
@@ -3422,6 +5178,7 @@ export class AstroVoxEngine {
     } else {
       this.coop.disconnect();
       this.clearRemotePlayers();
+      this.clearRemoteShips();
       this.connected = false;
       this.emitNetworkUpdate();
       this.showBanner('Modo solo local ativo.');
@@ -3471,7 +5228,21 @@ export class AstroVoxEngine {
     }
   }
 
+  private isPowerBlock(blockId: number): boolean {
+    return (
+      blockId === BlockId.SOLAR_PANEL ||
+      blockId === BlockId.WATER_PUMP ||
+      blockId === BlockId.WIND_TURBINE ||
+      blockId === BlockId.COAL_GENERATOR ||
+      blockId === BlockId.FISSION_REACTOR ||
+      blockId === BlockId.FUSION_REACTOR
+    );
+  }
+
   private tryInteractTargetBlock(): boolean {
+    if (this.inShipInterior) {
+      return this.triggerShipInteriorInteract();
+    }
     if (this.inShip || !this.currentTarget) return false;
     if (this.currentTarget.blockId === BlockId.STORAGE_CRATE) {
       return this.openStorageAt(this.currentTarget.x, this.currentTarget.y, this.currentTarget.z);
@@ -3481,7 +5252,111 @@ export class AstroVoxEngine {
       this.callbacks.onOpenCraft(true);
       return true;
     }
+    if (this.isPowerBlock(this.currentTarget.blockId) && this.callbacks.onOpenPowerGrid) {
+      this.exitPointerLock();
+      this.callbacks.onOpenPowerGrid();
+      return true;
+    }
     return false;
+  }
+
+  /** Load solid/nuclear/deuterium fuel into base & ship power generators */
+  public loadPowerFuel(kind: 'coal' | 'uranium' | 'deuterium'): boolean {
+    if (this.gameMode === 'creative') {
+      if (kind === 'coal') this.coalFuelSec = Math.min(3600, this.coalFuelSec + 300);
+      else if (kind === 'uranium') this.uraniumFuelSec = Math.min(3600, this.uraniumFuelSec + 420);
+      else this.deuteriumWaterSec = Math.min(3600, this.deuteriumWaterSec + 360);
+      this.audio.playCraft();
+      this.showBanner('Combustível energético recarregado (Modo Criativo)!');
+      this.emitHud();
+      return true;
+    }
+
+    if (kind === 'coal') {
+      if (this.countBlock(BlockId.COAL_ORE) < 2) {
+        this.audio.playTierDeny();
+        this.showBanner('Necessário 2× Carvão Mineral no inventário para abastecer o Gerador a Carvão.');
+        return false;
+      }
+      this.removeBlock(BlockId.COAL_ORE, 2);
+      this.coalFuelSec = Math.min(3600, this.coalFuelSec + 180);
+      this.audio.playCraft();
+      this.showBanner('Gerador a Carvão abastecido (+3 min de queima termoelétrica)!');
+    } else if (kind === 'uranium') {
+      if (this.countBlock(BlockId.URANIUM_ORE) < 1) {
+        this.audio.playTierDeny();
+        this.showBanner('Necessário 1× Minério de Urânio no inventário (minere com Extrator Nv. 3).');
+        return false;
+      }
+      this.removeBlock(BlockId.URANIUM_ORE, 1);
+      this.uraniumFuelSec = Math.min(3600, this.uraniumFuelSec + 300);
+      this.audio.playCraft();
+      this.showBanner('Reator de Fissão carregado com Urânio (+5 min de reação nuclear)!');
+    } else {
+      if (this.waterCount >= 1) {
+        this.removeItem(specialToItemId('water'), 1);
+      } else if (this.countBlock(BlockId.OXYGEN_ICE) >= 1) {
+        this.removeBlock(BlockId.OXYGEN_ICE, 1);
+      } else if (!this.powerGridSnapshot.waterSupplyActive) {
+        this.audio.playTierDeny();
+        this.showBanner('Necessário 1× Garrafa de Água, 1× Gelo O₂ ou uma Bomba Hidrelétrica ativa para extrair Deutério!');
+        return false;
+      }
+      this.deuteriumWaterSec = Math.min(3600, this.deuteriumWaterSec + 240);
+      this.audio.playCraft();
+      this.showBanner('Reator de Fusão Tokamak abastecido com Água/Deutério (+4 min de plasma)!');
+    }
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  /** Water Electrolyzer: uses stored Grid kWh + Water to synthesize Purified Water, Energy Cells, or Hydrogen Orbital Fuel */
+  public runElectrolyzer(output: 'water' | 'energy_cell' | 'orbital_fuel'): boolean {
+    const costKwh = output === 'water' ? 12 : output === 'energy_cell' ? 18 : 24;
+    if (this.gameMode !== 'creative' && this.gridBatteryKwh < costKwh) {
+      this.audio.playTierDeny();
+      this.showBanner(`Bateria da Rede insuficiente! Necessário ${costKwh} kWh (atual: ${Math.floor(this.gridBatteryKwh)} kWh).`);
+      return false;
+    }
+
+    if (output === 'water') {
+      if (this.gameMode !== 'creative' && !this.powerGridSnapshot.waterSupplyActive && this.countBlock(BlockId.OXYGEN_ICE) < 1) {
+        this.audio.playTierDeny();
+        this.showBanner('Instale uma Bomba Hidrelétrica perto de água (ou leve 1 Gelo O₂) para purificar água na rede!');
+        return false;
+      }
+      if (this.gameMode !== 'creative' && !this.powerGridSnapshot.waterSupplyActive) {
+        this.removeBlock(BlockId.OXYGEN_ICE, 1);
+      }
+      if (this.gameMode !== 'creative') this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh - costKwh);
+      this.addItem(specialToItemId('water'), 2);
+      this.audio.playCraft();
+      this.showBanner('Eletrólise concluída: +2 Garrafas de Água Purificada!');
+    } else if (output === 'energy_cell') {
+      if (this.gameMode !== 'creative') this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh - costKwh);
+      this.addItem(specialToItemId('energy_cell'), 1);
+      this.audio.playCraft();
+      this.showBanner('Bateria da Rede condensada: +1 Célula de Energia do Extrator!');
+    } else {
+      const hasWaterSource = this.powerGridSnapshot.waterSupplyActive || this.waterCount >= 1 || this.countBlock(BlockId.OXYGEN_ICE) >= 1;
+      if (this.gameMode !== 'creative' && !hasWaterSource) {
+        this.audio.playTierDeny();
+        this.showBanner('Hidrogênio Orbital exige Bomba Hidrelétrica ativa, 1 Garrafa de Água ou 1 Gelo O₂.');
+        return false;
+      }
+      if (this.gameMode !== 'creative' && !this.powerGridSnapshot.waterSupplyActive) {
+        if (this.waterCount >= 1) this.removeItem(specialToItemId('water'), 1);
+        else this.removeBlock(BlockId.OXYGEN_ICE, 1);
+      }
+      if (this.gameMode !== 'creative') this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh - costKwh);
+      this.addItem(specialToItemId('orbital_fuel'), 1);
+      this.audio.playCraft();
+      this.showBanner('Eletrólise de Hidrogênio: +1 Célula de Combustível Orbital!');
+    }
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
   }
 
   public setTouchJump(held: boolean) {
@@ -3518,10 +5393,368 @@ export class AstroVoxEngine {
     this.statusBannerTimer = 4.6;
   }
 
-  private isNearAnyShip(): boolean {
+  private getOwnSharedShipId(): string | null {
+    const selfId = this.coop.getSelfId();
+    return selfId ? `ship_${selfId}` : null;
+  }
+
+  private syncOwnShipUpsert() {
+    if (!this.isOnlineRoom || !this.connected || !this.activeShip) return;
+    const s = this.activeShip;
+    this.coop.sendShipUpsert({
+      shipClass: s.shipClass,
+      planetId: this.planetId,
+      playfield: this.playfield,
+      x: this.shipPos.x,
+      y: this.shipPos.y,
+      z: this.shipPos.z,
+      yaw: this.shipYaw,
+      vx: this.shipVel.x,
+      vy: this.shipVel.y,
+      vz: this.shipVel.z,
+      thrusting: this.inShip && !this.pilotingRemoteShipId && this.shipVel.lengthSq() > 0.4,
+      isPiloting: this.inShip && !this.pilotingRemoteShipId,
+      blocks: s.blocks,
+      hasCraftingBench: Boolean(s.hasCraftingBench),
+      hasO2Gen: Boolean(s.hasO2Gen),
+      hasHydroponics: Boolean(s.hasHydroponics),
+      hasDoor: Boolean(s.hasDoor),
+      reactorCount: (s.coalGenCount ?? 0) + (s.fissionCount ?? 0) + (s.fusionCount ?? 0),
+      fusionCount: s.fusionCount ?? 0,
+      interiorWalkableCount: s.interiorWalkableCount ?? 0,
+    });
+  }
+
+  private upsertRemoteShip(ship: SharedShipInfo) {
+    const existing = this.remoteShips.get(ship.id);
+    if (existing) {
+      this.scene.remove(existing.mesh.group);
+      existing.mesh.dispose();
+    }
+    const solidLookup = new Map<string, BlockIdValue>();
+    for (const v of ship.blocks) {
+      solidLookup.set(`${v.dx},${v.dy},${v.dz}`, v.block);
+    }
+    const shadows = !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows;
+    const mesh = createModularShipMesh(
+      ship.blocks,
+      this.atlas.opaqueMaterial,
+      this.atlas.transparentMaterial,
+      shadows,
+    );
+    mesh.group.position.set(ship.x, ship.y, ship.z);
+    mesh.group.rotation.set(0, ship.yaw, 0);
+    mesh.group.visible =
+      ship.planetId === this.planetId && ship.playfield === this.playfield && this.phase !== 'intro';
+    this.scene.add(mesh.group);
+
+    this.remoteShips.set(ship.id, {
+      info: { ...ship },
+      mesh,
+      solidLookup,
+      targetPos: new THREE.Vector3(ship.x, ship.y, ship.z),
+      targetYaw: ship.yaw,
+      vel: new THREE.Vector3(ship.vx, ship.vy, ship.vz),
+      thrusting: ship.thrusting,
+      lastPacketMs: performance.now(),
+    });
+  }
+
+  private removeRemoteShip(shipId: string) {
+    const existing = this.remoteShips.get(shipId);
+    if (!existing) return;
+    this.scene.remove(existing.mesh.group);
+    existing.mesh.dispose();
+    this.remoteShips.delete(shipId);
+  }
+
+  private clearRemoteShips() {
+    for (const rs of this.remoteShips.values()) {
+      this.scene.remove(rs.mesh.group);
+      rs.mesh.dispose();
+    }
+    this.remoteShips.clear();
+    if (this.boardedRemoteShipId || this.pilotingRemoteShipId) {
+      this.boardedRemoteShipId = null;
+      this.pilotingRemoteShipId = null;
+      this.inShip = false;
+      this.inShipInterior = false;
+      this.shipInteriorPrompt = null;
+    }
+  }
+
+  private findNearestRemoteShip(extraReach = 4.5) {
+    let best: (typeof this.remoteShips extends Map<string, infer V> ? V : never) | null = null;
+    let bestDist = Infinity;
+    for (const rs of this.remoteShips.values()) {
+      if (rs.info.planetId !== this.planetId || rs.info.playfield !== this.playfield) continue;
+      const reach = rs.mesh.boundingRadius + extraReach;
+      const dist = this.playerPos.distanceTo(rs.mesh.group.position);
+      if (dist <= reach && dist < bestDist) {
+        bestDist = dist;
+        best = rs;
+      }
+    }
+    return best;
+  }
+
+  private isNearOwnShip(): boolean {
     if (!this.activeShip) return false;
     const reach = (this.modularShipMesh?.boundingRadius ?? 3.5) + 4.5;
     return this.playerPos.distanceTo(this.shipPos) <= reach;
+  }
+
+  private isNearAnyShip(): boolean {
+    return this.isNearOwnShip() || Boolean(this.findNearestRemoteShip());
+  }
+
+  private getInteriorShipContext() {
+    if (this.boardedRemoteShipId) {
+      const rs = this.remoteShips.get(this.boardedRemoteShipId);
+      if (!rs) return null;
+      return {
+        shipId: rs.info.id,
+        blocks: rs.info.blocks,
+        mesh: rs.mesh,
+        solidLookup: rs.solidLookup,
+        pos: rs.mesh.group.position,
+        yaw: rs.mesh.group.rotation.y,
+        shipClass: rs.info.shipClass,
+        ownerName: rs.info.ownerName,
+        pilotId: rs.info.pilotId,
+        pilotName: rs.info.pilotName,
+        isRemote: true,
+        hasCraftingBench: rs.info.hasCraftingBench,
+        hasO2Gen: rs.info.hasO2Gen,
+        hasHydroponics: rs.info.hasHydroponics,
+        reactorCount: rs.info.reactorCount,
+        fusionCount: rs.info.fusionCount,
+      };
+    }
+    if (this.activeShip && this.modularShipMesh) {
+      const s = this.activeShip;
+      return {
+        shipId: this.getOwnSharedShipId() ?? 'local_ship',
+        blocks: s.blocks,
+        mesh: this.modularShipMesh,
+        solidLookup: this.shipSolidLookup,
+        pos: this.shipPos,
+        yaw: this.shipYaw,
+        shipClass: s.shipClass,
+        ownerName: this.playerName,
+        pilotId: this.ownShipPilotId,
+        pilotName: this.ownShipPilotName,
+        isRemote: false,
+        hasCraftingBench: Boolean(s.hasCraftingBench),
+        hasO2Gen: Boolean(s.hasO2Gen),
+        hasHydroponics: Boolean(s.hasHydroponics),
+        reactorCount: (s.coalGenCount ?? 0) + (s.fissionCount ?? 0) + (s.fusionCount ?? 0),
+        fusionCount: s.fusionCount ?? 0,
+      };
+    }
+    return null;
+  }
+
+  private getBoardedShipHud(): BoardedShipHud | null {
+    const activeShipId =
+      this.inShip && this.pilotingRemoteShipId
+        ? this.pilotingRemoteShipId
+        : this.inShipInterior
+          ? this.boardedRemoteShipId ?? this.getOwnSharedShipId() ?? 'local_ship'
+          : this.inShip
+            ? this.getOwnSharedShipId() ?? 'local_ship'
+            : null;
+    if (!activeShipId) return null;
+
+    let crewCount = 1; // include self
+    for (const meta of this.remotePlayersMeta.values()) {
+      if (meta.aboardShipId === activeShipId) crewCount++;
+    }
+
+    if (this.boardedRemoteShipId || this.pilotingRemoteShipId) {
+      const id = this.pilotingRemoteShipId ?? this.boardedRemoteShipId!;
+      const rs = this.remoteShips.get(id);
+      if (!rs) return null;
+      return {
+        shipId: rs.info.id,
+        shipClass: rs.info.shipClass,
+        ownerName: rs.info.ownerName,
+        pilotName: rs.info.pilotName,
+        isRemote: true,
+        crewCount,
+        shipPowerKw: rs.info.fusionCount * 350 + Math.max(0, rs.info.reactorCount - rs.info.fusionCount) * 110,
+      };
+    }
+
+    if (!this.activeShip) return null;
+    const shipPowerKw =
+      this.powerGridSnapshot.context === 'ship' ? this.powerGridSnapshot.totalGenerationKw : 0;
+    return {
+      shipId: activeShipId,
+      shipClass: this.activeShip.shipClass,
+      ownerName: this.playerName,
+      pilotName: this.inShip ? this.playerName : this.ownShipPilotName,
+      isRemote: false,
+      crewCount,
+      shipPowerKw,
+    };
+  }
+
+  /** Seamlessly transition a crewmate walking inside a shared ship when the pilot enters Orbit, re-enters a Planet, or warps! */
+  private followShipPlayfieldTransition(
+    targetPlanet: PlanetId,
+    targetPlayfield: PlayfieldType,
+    sx: number,
+    sy: number,
+    sz: number,
+  ) {
+    if (targetPlanet !== this.planetId) {
+      this.saveLocalPlanetEdits();
+      this.clearDrones();
+      this.clearProjectiles();
+      this.planetId = targetPlanet;
+      const cfg = PLANETS[targetPlanet];
+      this.scene.remove(this.world.group);
+      this.world.dispose();
+      this.world = new VoxelWorld(
+        targetPlanet,
+        this.atlas.opaqueMaterial,
+        this.atlas.transparentMaterial,
+        this.atlas.waterMaterial,
+        !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
+      );
+      this.loadLocalPlanetEdits(targetPlanet);
+      this.world.buildInitialChunks(sx, sz, QUALITY_SETTINGS[this.quality].renderRadius);
+      this.scene.add(this.world.group);
+
+      this.scene.remove(this.sky.group);
+      this.sky.dispose();
+      this.sky = createCelestialSky(
+        QUALITY_SETTINGS[this.quality].starCount,
+        cfg.ringPlanetColor,
+        cfg.ringColor,
+      );
+      this.scene.add(this.sky.group);
+
+      if (this.orbitalSpace) {
+        this.scene.remove(this.orbitalSpace.group);
+        this.orbitalSpace.dispose();
+        this.orbitalSpace = null;
+      }
+      if (targetPlayfield === 'orbit') {
+        this.orbitalSpace = createOrbitalSpaceScene(cfg);
+        this.scene.add(this.orbitalSpace.group);
+      }
+      this.playfield = targetPlayfield;
+      this.applyPlayfieldVisibility();
+      this.syncRegionalPois(true);
+      this.rebuildWorldHubsAndTombs();
+      if (this.isOnlineRoom) {
+        this.coop.sendPlanetSwitch(targetPlanet, sx, sy, sz);
+      }
+      this.audio.playWarp();
+      this.orbitalTransitionText =
+        targetPlayfield === 'orbit'
+          ? `ÓRBITA DE ${cfg.name.toUpperCase()} (EM TRIPULAÇÃO)`
+          : `POUSO EM ${cfg.name.toUpperCase()} (EM TRIPULAÇÃO)`;
+      this.orbitalTransitionTimer = 3.2;
+      this.emitHud();
+      return;
+    }
+
+    if (targetPlayfield !== this.playfield) {
+      this.clearDrones();
+      this.clearProjectiles();
+      this.playfield = targetPlayfield;
+      if (targetPlayfield === 'orbit' && !this.orbitalSpace) {
+        this.orbitalSpace = createOrbitalSpaceScene(PLANETS[this.planetId]);
+        this.scene.add(this.orbitalSpace.group);
+      }
+      this.applyPlayfieldVisibility();
+      if (targetPlayfield === 'planet') {
+        this.world.updateAround(sx, sz, QUALITY_SETTINGS[this.quality].renderRadius, 5);
+        this.syncRegionalPois(true);
+      }
+      this.audio.playWarp();
+      const cfg = PLANETS[this.planetId];
+      this.orbitalTransitionText =
+        targetPlayfield === 'orbit'
+          ? `ENTRANDO EM ÓRBITA DE ${cfg.name.toUpperCase()} (A BORDO)`
+          : `REENTRADA ATMOSFÉRICA · ${cfg.name.toUpperCase()} (A BORDO)`;
+      this.orbitalTransitionTimer = 3.0;
+      this.emitHud();
+    }
+  }
+
+  private updateRemoteShips(dt: number) {
+    const now = performance.now();
+    // 1. Update remote shared ships
+    for (const rs of this.remoteShips.values()) {
+      const sameSpace =
+        rs.info.planetId === this.planetId && rs.info.playfield === this.playfield && this.phase !== 'intro';
+      rs.mesh.group.visible = sameSpace;
+      if (!sameSpace) continue;
+
+      if (this.pilotingRemoteShipId !== rs.info.id) {
+        const extrap = Math.min(0.14, Math.max(0, (now - rs.lastPacketMs) / 1000));
+        const tx = rs.targetPos.x + rs.vel.x * extrap;
+        const ty = rs.targetPos.y + rs.vel.y * extrap;
+        const tz = rs.targetPos.z + rs.vel.z * extrap;
+        rs.mesh.group.position.x = THREE.MathUtils.damp(rs.mesh.group.position.x, tx, 14, dt);
+        rs.mesh.group.position.y = THREE.MathUtils.damp(rs.mesh.group.position.y, ty, 14, dt);
+        rs.mesh.group.position.z = THREE.MathUtils.damp(rs.mesh.group.position.z, tz, 14, dt);
+
+        let diff = rs.targetYaw - rs.mesh.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        rs.mesh.group.rotation.y += diff * (1 - Math.exp(-14 * dt));
+        rs.mesh.group.rotation.x = THREE.MathUtils.damp(rs.mesh.group.rotation.x, 0, 8, dt);
+        rs.mesh.group.rotation.z = THREE.MathUtils.damp(rs.mesh.group.rotation.z, 0, 8, dt);
+
+        for (const g of rs.mesh.thrusterGlows) {
+          g.visible = rs.thrusting;
+          if (rs.thrusting) g.scale.set(1, 1.15 + Math.sin(now * 0.025) * 0.25, 1);
+        }
+      }
+      for (const r of rs.mesh.jumpRings) {
+        r.rotation.y += dt * 1.4;
+      }
+      for (const c of rs.mesh.reactorCores) {
+        c.rotation.y += dt * 1.6;
+        c.rotation.x += dt * 0.8;
+      }
+    }
+
+    // 2. If another player is currently piloting OUR OWN ship, smoothly drive our local ship mesh!
+    const selfId = this.coop.getSelfId();
+    if (
+      this.activeShip &&
+      this.modularShipMesh &&
+      !this.inShip &&
+      this.ownShipPilotId &&
+      this.ownShipPilotId !== selfId &&
+      this.ownShipRemoteLastMs > 0
+    ) {
+      const extrap = Math.min(0.14, Math.max(0, (now - this.ownShipRemoteLastMs) / 1000));
+      const tx = this.ownShipRemoteTargetPos.x + this.ownShipRemoteVel.x * extrap;
+      const ty = this.ownShipRemoteTargetPos.y + this.ownShipRemoteVel.y * extrap;
+      const tz = this.ownShipRemoteTargetPos.z + this.ownShipRemoteVel.z * extrap;
+      this.shipPos.x = THREE.MathUtils.damp(this.shipPos.x, tx, 14, dt);
+      this.shipPos.y = THREE.MathUtils.damp(this.shipPos.y, ty, 14, dt);
+      this.shipPos.z = THREE.MathUtils.damp(this.shipPos.z, tz, 14, dt);
+
+      let diff = this.ownShipRemoteTargetYaw - this.shipYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.shipYaw += diff * (1 - Math.exp(-14 * dt));
+
+      this.modularShipMesh.group.position.copy(this.shipPos);
+      this.modularShipMesh.group.rotation.set(0, this.shipYaw, 0);
+      for (const g of this.modularShipMesh.thrusterGlows) {
+        g.visible = this.ownShipRemoteThrusting;
+        if (this.ownShipRemoteThrusting) g.scale.set(1, 1.15 + Math.sin(now * 0.025) * 0.25, 1);
+      }
+    }
   }
 
   private isNearCrashPodO2(): boolean {
@@ -3560,13 +5793,16 @@ export class AstroVoxEngine {
       const missing = Math.max(0, this.nearbyBuildableShip.minThrusters - this.nearbyBuildableShip.thrusterCount);
       return `Construindo ${spec.name} · Acople mais ${missing} Motor(es) Comum(ns) para decolar`;
     }
+    if (this.miningTier < 1) {
+      return 'Etapa 1/5 · Colete 4 Basalto e 4 Regolito à mão (Clique Esq.) e fabrique a Multiferramenta Nv. 1 em C';
+    }
     if (this.miningTier < 2) {
-      return 'Etapa 1/4 · Minere Basalto/Regolito/Gelo ou explore Cápsulas (M) para melhorar o Extrator para Nv. 2';
+      return 'Etapa 2/5 · Minere minérios ou explore Cápsulas (M) para melhorar a Multiferramenta para Nv. 2';
     }
     if (this.miningTier < 3) {
-      return 'Etapa 2/4 · Extraia Titânio e melhore o Extrator para Nv. 3 (Cristais de Plasma) na Bancada (C)';
+      return 'Etapa 3/5 · Extraia Titânio e melhore a Multiferramenta para Nv. 3 (Cristais de Plasma) na Bancada (C)';
     }
-    return 'Etapa 3/4 · Fabrique Núcleo HV, Cabine SV ou Ponte CV + Motor Comum (C) para explorar planetas e Órbita Real';
+    return 'Etapa 4/5 · Fabrique Núcleo HV, Cabine SV ou Ponte CV + Motor Comum (C) para explorar planetas e Órbita Real';
   }
 
   /** Dynamically stream procedural & starter exploration POIs across the immense planetary terrain */
@@ -3750,6 +5986,7 @@ export class AstroVoxEngine {
     }
 
     this.syncDynamicWorldStructures(true);
+    this.rebuildPlanetCropMeshes();
     this.applyPlayfieldVisibility();
   }
 
@@ -3783,9 +6020,9 @@ export class AstroVoxEngine {
           const gx = site.def.x + Math.cos(angle) * r;
           const gy = site.def.y + (idx - 0.5) * 4;
           const gz = site.def.z + Math.sin(angle) * r;
-          const unit = createDroneModel(this.nextDroneId++, arch);
+          const unit = createDroneModel(this.nextDroneId++, arch, 'piratas');
           this.applyEnemyDifficultyScaling(unit);
-          unit.displayName = `${unit.displayName} (Guarda Orbital)`;
+          unit.displayName = `${unit.displayName} (Corsário)`;
           unit.orbitalSiteId = site.id;
           unit.provoked = this.modularDifficulty.enemyAggression !== 'passive';
           unit.patrolCenter.set(site.def.x, site.def.y, site.def.z);
@@ -3793,7 +6030,7 @@ export class AstroVoxEngine {
           this.scene.add(unit.group);
           this.drones.push(unit);
         });
-        this.showBanner(`Guardiões Zirax detectados em "${site.def.name}"!`);
+        this.showBanner(`Corsários Piratas detectados em "${site.def.name}"!`);
       }
 
       const alive = this.drones.filter((d) => d.orbitalSiteId === site.id).length;
@@ -3847,18 +6084,24 @@ export class AstroVoxEngine {
       if (!cleared && !this.spawnedDungeonGuards.has(vis.id) && horizDist < 20 && this.playerPos.y <= vis.layout.entranceY + 4) {
         this.spawnedDungeonGuards.add(vis.id);
         const count = vis.def.guardians.length;
+        const dungeonFaction: FactionId = this.isStarterPlanet()
+          ? this.getCurrentStarSystemConfig().controllingFaction
+          : 'piratas';
         vis.def.guardians.forEach((arch, idx) => {
           const angle = (idx / Math.max(1, count)) * Math.PI * 2 + 0.5;
           const radius = count === 1 ? 0 : 2.8;
           const gx = vis.def.x + 0.5 + Math.cos(angle) * radius;
           const gz = vis.def.z + 0.5 + Math.sin(angle) * radius;
           const floorY = vis.layout.floorY + 1;
-          const unit = createDroneModel(this.nextDroneId++, arch);
+          const unit = createDroneModel(this.nextDroneId++, arch, dungeonFaction);
           this.applyEnemyDifficultyScaling(unit);
           unit.displayName = `${unit.displayName} (Guardião)`;
           unit.dungeonId = vis.id;
           unit.dungeonFloorY = floorY;
-          unit.provoked = this.modularDifficulty.enemyAggression !== 'passive';
+          unit.provoked =
+            dungeonFaction === 'piratas'
+              ? this.modularDifficulty.enemyAggression !== 'passive'
+              : isFactionHostileToPlayer(dungeonFaction, this.factionStandings);
           unit.patrolCenter.set(vis.def.x + 0.5, floorY, vis.def.z + 0.5);
           unit.group.position.set(gx, unit.grounded ? floorY : floorY + 2.2, gz);
           this.scene.add(unit.group);
@@ -4129,6 +6372,369 @@ export class AstroVoxEngine {
     }
   }
 
+  private loadCropsPersistence() {
+    try {
+      const raw = localStorage.getItem(CROPS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        this.plantedCrops.clear();
+        for (const item of parsed) {
+          const clean = sanitizePlantedCrop(item);
+          if (clean) this.plantedCrops.set(clean.key, clean);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private saveCropsPersistence() {
+    try {
+      localStorage.setItem(
+        CROPS_STORAGE_KEY,
+        JSON.stringify(Array.from(this.plantedCrops.values())),
+      );
+      this.cropDirty = false;
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private rebuildPlanetCropMeshes() {
+    for (const ent of this.cropEntities.values()) {
+      this.scene.remove(ent.group);
+      ent.dispose();
+    }
+    this.cropEntities.clear();
+
+    for (const crop of this.plantedCrops.values()) {
+      if (crop.planetId !== this.planetId) continue;
+      const stage = getCropStage(crop.progress);
+      const ent = createCropVisualModel(
+        crop.key,
+        crop.cropId,
+        crop.x,
+        crop.y,
+        crop.z,
+        stage,
+        crop.watered || crop.onHydroponics,
+      );
+      ent.group.visible = this.playfield === 'planet';
+      this.scene.add(ent.group);
+      this.cropEntities.set(crop.key, ent);
+    }
+  }
+
+  private isCropAutoIrrigated(crop: PlantedCropData): boolean {
+    if (crop.onHydroponics) return true;
+    const soilBlock = this.world.getBlock(crop.x, crop.y - 1, crop.z);
+    if (soilBlock === BlockId.HYDROPONICS) {
+      crop.onHydroponics = true;
+      return true;
+    }
+    if (this.world.isNearWater(crop.x + 0.5, crop.y - 0.5, crop.z + 0.5, 4.8)) {
+      return true;
+    }
+    if (this.world.isNearBlockSet(this.world.waterPumps, crop.x + 0.5, crop.y, crop.z + 0.5, 7.5)) {
+      return true;
+    }
+    return false;
+  }
+
+  private updateCrops(dt: number, isNight: boolean) {
+    if (this.playfield !== 'planet') {
+      this.targetedCrop = null;
+      return;
+    }
+
+    const nowSec = performance.now() * 0.001;
+    for (const crop of this.plantedCrops.values()) {
+      if (crop.planetId !== this.planetId) continue;
+
+      const autoIrrigated = this.isCropAutoIrrigated(crop);
+      const effectiveWatered = crop.watered || autoIrrigated;
+      if (autoIrrigated && !crop.watered) {
+        crop.watered = true;
+      }
+
+      const def = CROP_DEFS[crop.cropId];
+      if (crop.progress < 1) {
+        const hasLight =
+          !isNight ||
+          crop.onHydroponics ||
+          this.world.isNearBlockSet(this.world.lamps, crop.x + 0.5, crop.y + 0.5, crop.z + 0.5, 7.5);
+        const speedMult =
+          (effectiveWatered ? 2.15 : 0.85) *
+          (crop.onHydroponics ? 1.45 : 1.0) *
+          (hasLight ? 1.15 : 0.55);
+        crop.progress = Math.min(1, crop.progress + (dt * speedMult) / def.growthSeconds);
+        this.cropDirty = true;
+      }
+
+      const ent = this.cropEntities.get(crop.key);
+      if (ent) {
+        const stage = getCropStage(crop.progress);
+        updateCropVisualModel(ent, stage, effectiveWatered);
+        if (stage >= 3) {
+          ent.matureGroup.position.y = Math.sin(nowSec * 3.0 + crop.x * 0.7 + crop.z * 0.5) * 0.035;
+          ent.matureGroup.rotation.y = Math.sin(nowSec * 1.4 + crop.x) * 0.14;
+        } else {
+          ent.matureGroup.position.y = 0;
+          ent.matureGroup.rotation.y = 0;
+        }
+      }
+    }
+
+    this.updateTargetedCrop();
+
+    if (this.cropDirty) {
+      this.cropSaveAcc += dt;
+      if (this.cropSaveAcc >= 8) {
+        this.cropSaveAcc = 0;
+        this.saveCropsPersistence();
+      }
+    }
+  }
+
+  private updateTargetedCrop() {
+    if (this.playfield !== 'planet' || this.inShip || this.inShipInterior) {
+      this.targetedCrop = null;
+      return;
+    }
+
+    let found: PlantedCropData | null = null;
+    if (this.currentTarget) {
+      const aboveKey = makeCropKey(
+        this.planetId,
+        this.currentTarget.x,
+        this.currentTarget.y + 1,
+        this.currentTarget.z,
+      );
+      found = this.plantedCrops.get(aboveKey) || null;
+      if (!found) {
+        const adjKey = makeCropKey(
+          this.planetId,
+          this.currentTarget.x + this.currentTarget.nx,
+          this.currentTarget.y + this.currentTarget.ny,
+          this.currentTarget.z + this.currentTarget.nz,
+        );
+        found = this.plantedCrops.get(adjKey) || null;
+      }
+    }
+
+    // Fallback: ray-proximity check so aiming directly at the 3D plant mesh works smoothly
+    if (!found && this.cropEntities.size > 0) {
+      this.camera.getWorldDirection(_vec3A);
+      let bestDist = 5.2;
+      for (const ent of this.cropEntities.values()) {
+        _vec3B.copy(ent.worldPos).sub(this.camera.position);
+        const proj = _vec3B.dot(_vec3A);
+        if (proj < 0.3 || proj > bestDist) continue;
+        const perpSq = _vec3B.lengthSq() - proj * proj;
+        if (perpSq <= 0.36) {
+          const data = this.plantedCrops.get(ent.key);
+          if (data) {
+            bestDist = proj;
+            found = data;
+          }
+        }
+      }
+    }
+
+    if (!found) {
+      this.targetedCrop = null;
+      return;
+    }
+
+    const def = CROP_DEFS[found.cropId];
+    this.targetedCrop = {
+      key: found.key,
+      cropName: def.name,
+      progressPct: Math.min(100, Math.round(found.progress * 100)),
+      mature: found.progress >= 1,
+      watered: found.watered || found.onHydroponics,
+      onHydroponics: found.onHydroponics,
+      accentColor: def.fruitColor,
+    };
+  }
+
+  private removeCropAt(x: number, y: number, z: number, refundSeed = false) {
+    const key = makeCropKey(this.planetId, x, y, z);
+    const crop = this.plantedCrops.get(key);
+    if (!crop) return;
+    const def = CROP_DEFS[crop.cropId];
+    if (crop.progress >= 1) {
+      this.harvestCrop(crop);
+      return;
+    }
+    this.plantedCrops.delete(key);
+    const ent = this.cropEntities.get(key);
+    if (ent) {
+      this.scene.remove(ent.group);
+      ent.dispose();
+      this.cropEntities.delete(key);
+    }
+    if (refundSeed) {
+      this.addItem(specialToItemId(def.seedId), 1);
+    }
+    this.saveCropsPersistence();
+  }
+
+  private harvestCrop(crop: PlantedCropData): boolean {
+    const def = CROP_DEFS[crop.cropId];
+    const summary: string[] = [];
+
+    if (def.harvestBlocks) {
+      for (const b of def.harvestBlocks) {
+        this.addBlock(b.block, b.count);
+        summary.push(`+${b.count} ${BLOCK_DEFS[b.block]?.shortName || 'Item'}`);
+      }
+    }
+    if (def.harvestSpecials) {
+      for (const sp of def.harvestSpecials) {
+        this.addItem(specialToItemId(sp.item), sp.count);
+        summary.push(`+${sp.count} ${SPECIAL_ITEM_DEFS[sp.item].shortName}`);
+      }
+    }
+    const seedBonus =
+      def.seedReturnMin +
+      Math.floor(Math.random() * Math.max(1, def.seedReturnMax - def.seedReturnMin + 1));
+    this.addItem(specialToItemId(def.seedId), seedBonus);
+    summary.push(`+${seedBonus} Semente`);
+
+    this.plantedCrops.delete(crop.key);
+    const ent = this.cropEntities.get(crop.key);
+    if (ent) {
+      this.scene.remove(ent.group);
+      ent.dispose();
+      this.cropEntities.delete(crop.key);
+    }
+
+    this.particles.burst(crop.x + 0.5, crop.y + 0.45, crop.z + 0.5, def.fruitColor, 18);
+    this.audio.playLootOpen();
+    this.targetedCrop = null;
+    this.recordMissionProgress('harvest_crops', 1);
+    this.saveCropsPersistence();
+    this.showBanner(`Colheita de ${def.shortName}: ${summary.join(' · ')}!`);
+    this.emitHud();
+    return true;
+  }
+
+  private waterCrop(crop: PlantedCropData, preferredSlot?: number): boolean {
+    if (crop.watered || crop.onHydroponics) {
+      this.showBanner(`${CROP_DEFS[crop.cropId].shortName} já está irrigada (${Math.round(crop.progress * 100)}%).`);
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      if (this.waterCount <= 0) {
+        this.audio.playTierDeny();
+        this.showBanner('Sem Garrafa de Água para regar! Colete água em lagos (E) ou plante próximo à água/Hidroponia.');
+        return false;
+      }
+      this.removeItem(specialToItemId('water'), 1, preferredSlot);
+    }
+    crop.watered = true;
+    const ent = this.cropEntities.get(crop.key);
+    if (ent) {
+      updateCropVisualModel(ent, getCropStage(crop.progress), true);
+    }
+    this.particles.burst(crop.x + 0.5, crop.y + 0.35, crop.z + 0.5, '#38bdf8', 12);
+    this.audio.playDrink();
+    this.saveCropsPersistence();
+    this.showBanner(`${CROP_DEFS[crop.cropId].shortName} regada! Crescimento acelerado em 2.5×.`);
+    this.emitHud();
+    return true;
+  }
+
+  private plantSeedOnTarget(seedId: SeedItemId, preferredSlot?: number): boolean {
+    if (this.playfield !== 'planet' || !this.currentTarget) {
+      this.showBanner('Mire no topo de um bloco de Regolito (solo) ou Hidroponia para plantar!');
+      return false;
+    }
+    const soilId = this.currentTarget.blockId;
+    if (soilId !== BlockId.REGOLITH && soilId !== BlockId.HYDROPONICS) {
+      this.audio.playTierDeny();
+      this.showBanner('Plante apenas sobre Regolito (solo natural) ou Módulo de Hidroponia!');
+      return false;
+    }
+
+    const cx = this.currentTarget.x;
+    const cy = this.currentTarget.y + 1;
+    const cz = this.currentTarget.z;
+    if (this.world.getBlock(cx, cy, cz) !== BlockId.AIR) {
+      this.audio.playTierDeny();
+      this.showBanner('Espaço obstruído acima do solo!');
+      return false;
+    }
+
+    const key = makeCropKey(this.planetId, cx, cy, cz);
+    if (this.plantedCrops.has(key)) {
+      this.showBanner('Já existe uma plantação neste bloco!');
+      return false;
+    }
+
+    const cropId = SEED_TO_CROP[seedId];
+    const def = CROP_DEFS[cropId];
+    if (this.gameMode !== 'creative') {
+      this.removeItem(specialToItemId(seedId), 1, preferredSlot);
+    }
+
+    const onHydroponics = soilId === BlockId.HYDROPONICS;
+    const crop: PlantedCropData = {
+      key,
+      planetId: this.planetId,
+      x: cx,
+      y: cy,
+      z: cz,
+      cropId,
+      progress: 0,
+      watered: onHydroponics,
+      onHydroponics,
+      plantedAt: Date.now(),
+    };
+    if (this.isCropAutoIrrigated(crop)) {
+      crop.watered = true;
+    }
+
+    this.plantedCrops.set(key, crop);
+    const ent = createCropVisualModel(key, cropId, cx, cy, cz, 0, crop.watered);
+    this.scene.add(ent.group);
+    this.cropEntities.set(key, ent);
+
+    this.particles.burst(cx + 0.5, cy + 0.25, cz + 0.5, def.fruitColor, 10);
+    this.audio.playBlockPlace();
+    this.saveCropsPersistence();
+    this.showBanner(
+      crop.watered
+        ? `${def.shortName} plantado (irrigação automática ativa)!`
+        : `${def.shortName} plantado! Regue com Água (E) ou plante perto de água/Hidroponia para crescer mais rápido.`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public tryInteractTargetedCrop(): boolean {
+    if (!this.targetedCrop) return false;
+    const crop = this.plantedCrops.get(this.targetedCrop.key);
+    if (!crop) return false;
+
+    if (crop.progress >= 1) {
+      return this.harvestCrop(crop);
+    }
+    if (!crop.watered && !crop.onHydroponics) {
+      const activeSlot = this.slots[this.selectedSlot];
+      const prefSlot =
+        activeSlot && itemIdToSpecial(activeSlot.itemId) === 'water' ? this.selectedSlot : undefined;
+      return this.waterCrop(crop, prefSlot);
+    }
+    const def = CROP_DEFS[crop.cropId];
+    this.showBanner(
+      `${def.shortName}: ${Math.round(crop.progress * 100)}% crescido (${crop.onHydroponics ? 'Hidroponia' : 'Irrigado'}).`,
+    );
+    return true;
+  }
+
   private loadExplorationPersistence() {
     try {
       const rawMarkers = localStorage.getItem(MARKERS_STORAGE_KEY);
@@ -4214,6 +6820,7 @@ export class AstroVoxEngine {
 
   private removeRemotePlayer(id: string) {
     this.remotePlayersMeta.delete(id);
+    this.remoteLocalOffsets.delete(id);
     const mesh = this.remoteMeshes.get(id);
     if (mesh) {
       this.scene.remove(mesh.group);
@@ -4227,6 +6834,7 @@ export class AstroVoxEngine {
     }
     this.remoteMeshes.clear();
     this.remotePlayersMeta.clear();
+    this.remoteLocalOffsets.clear();
   }
 
   private emitNetworkUpdate() {
@@ -4284,6 +6892,15 @@ export class AstroVoxEngine {
       }
       if (e.code === 'KeyH' && this.gameMode === 'creative') this.toggleCreativeFly();
       if (e.code === 'KeyF') this.toggleSpaceshipMode();
+      if (e.code === 'KeyX') {
+        if (this.inShip) {
+          this.enterShipInterior();
+        } else if (this.inShipInterior) {
+          this.exitShipInteriorToWorld();
+        } else if (this.isNearAnyShip()) {
+          this.enterShipInterior();
+        }
+      }
       if (e.code === 'KeyO') {
         if (this.playfield === 'orbit') {
           this.reenterPlanetAtmosphere();
@@ -4294,8 +6911,12 @@ export class AstroVoxEngine {
         }
       }
       if (e.code === 'KeyE') {
-        if (this.tryInteractTargetBlock()) {
-          // Opened Crafting Bench or Base Storage Crate
+        if (this.inShipInterior) {
+          this.triggerShipInteriorInteract();
+        } else if (this.tryInteractTargetBlock()) {
+          // Opened Crafting Bench, Base Storage Crate, or Power Grid Panel
+        } else if (this.tryInteractTargetedCrop()) {
+          // Harvested or watered targeted crop
         } else if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
         else if (this.nearTomb) this.recoverNearestTomb();
         else if (this.nearDungeonVault) this.collectNearestDungeonVault();
@@ -4306,10 +6927,13 @@ export class AstroVoxEngine {
         } else if (this.nearVendor && this.callbacks.onOpenTrade) {
           this.exitPointerLock();
           this.callbacks.onOpenTrade(this.nearVendor.kind);
+        } else if (this.canCollectWater) {
+          this.collectWaterFromWorld();
         } else this.placeSelectedBlock();
       }
       if (e.code === 'KeyQ') this.drinkWater();
       if (e.code === 'KeyV') this.eatFood();
+      if (e.code === 'KeyZ') this.useO2Tank();
       if (e.code === 'KeyR') this.reloadMiningCell();
       if (e.code === 'KeyG' || e.code === 'Tab') {
         e.preventDefault();
@@ -4369,13 +6993,14 @@ export class AstroVoxEngine {
       this.lastDragY = e.clientY;
       if (this.inShip) {
         this.fireShipWeapons();
-      } else if (this.activeTool === 'weapon') {
+      } else if (this.getSelectedHotbarWeapon()) {
         this.fireWeapon();
       } else {
         this.mouseMiningHeld = true;
       }
     } else if (e.button === 2) {
       if (this.tryInteractTargetBlock()) return;
+      if (this.tryInteractTargetedCrop()) return;
       if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
       else if (this.nearTomb) this.recoverNearestTomb();
       else if (this.nearDungeonVault) this.collectNearestDungeonVault();
@@ -4400,7 +7025,8 @@ export class AstroVoxEngine {
   private onWheel = (e: WheelEvent) => {
     if (this.phase !== 'playing') return;
     const dir = e.deltaY > 0 ? 1 : -1;
-    this.selectedSlot = (this.selectedSlot + dir + this.hotbar.length) % this.hotbar.length;
+    this.selectedSlot = (this.selectedSlot + dir + HOTBAR_SIZE) % HOTBAR_SIZE;
+    this.syncToolFromSelectedSlot();
     this.emitHud();
   };
 
@@ -4579,6 +7205,8 @@ export class AstroVoxEngine {
       const nextY = THREE.MathUtils.clamp(this.playerPos.y + this.playerVel.y * dt, 2, 96);
       if (!this.collidesWithWorld(this.playerPos.x, nextY, this.playerPos.z)) this.playerPos.y = nextY;
 
+      this.inWater = false;
+      this.isUnderwater = false;
       this.camera.position.set(this.playerPos.x, this.playerPos.y + 1.52, this.playerPos.z);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.y = this.yaw;
@@ -4587,50 +7215,95 @@ export class AstroVoxEngine {
       return;
     }
 
+    // Detect swimming / underwater immersion
+    const feetInWater =
+      this.playfield === 'planet' &&
+      this.world.isWaterAt(this.playerPos.x, this.playerPos.y + 0.22, this.playerPos.z);
+    const torsoInWater =
+      this.playfield === 'planet' &&
+      this.world.isWaterAt(this.playerPos.x, this.playerPos.y + 0.9, this.playerPos.z);
+    const eyeInWater =
+      this.playfield === 'planet' &&
+      this.world.isWaterAt(this.playerPos.x, this.playerPos.y + 1.52, this.playerPos.z);
+    const wasInWater = this.inWater;
+    this.inWater = feetInWater || torsoInWater;
+    this.isUnderwater = eyeInWater;
+
+    if (!wasInWater && this.inWater) {
+      if (this.playerVel.y < -3.5) {
+        this.particles.burst(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z, '#38bdf8', 10);
+      }
+      this.playerVel.y *= 0.22;
+    }
+
     const sbMove = this.getActiveSkillBonuses();
+    const armorMove = this.getArmorBonuses();
+    const totalMoveMult = sbMove.moveSpeedMult * armorMove.moveSpeedMult;
+    const totalJetpackMult = sbMove.jetpackDrainMult * armorMove.jetpackDrainMult;
     const sprint =
       (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
       (this.gameMode === 'creative' || (this.thirst > 10 && this.hunger > 10));
-    const speed = (sprint ? 7.6 : 5.4) * sbMove.moveSpeedMult;
-    const accel = this.onGround ? 14 : 6.5;
-
-    this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * speed, accel, dt);
-    this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * speed, accel, dt);
-
-    if (this.onGround) this.coyoteTimer = 0.13;
-    else this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
-
-    if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
-
     const spaceHeld = this.keys.has('Space') || this.touchJumpHeld;
+    const diveHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.playerVel.y = Math.sqrt(2 * planet.gravity * 1.65);
-      this.onGround = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-    }
+    if (this.inWater) {
+      const swimSpeed = (sprint ? 4.9 : 3.7) * totalMoveMult;
+      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * swimSpeed, 5.5, dt);
+      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * swimSpeed, 5.5, dt);
 
-    const canJetpack = !this.onGround && spaceHeld && this.energy > 1 && this.playerVel.y < 8.5;
-    if (canJetpack && this.playerVel.y < 3.5) {
-      this.jetpackActive = true;
-      this.playerVel.y += (planet.gravity + 14.5) * dt;
-      this.playerVel.y = Math.min(this.playerVel.y, 8.2);
-      if (this.gameMode !== 'creative') {
-        this.energy = Math.max(0, this.energy - 14 * sbMove.jetpackDrainMult * dt);
+      let targetVy = -0.85; // Gentle natural sink when idle underwater
+      if (spaceHeld) {
+        targetVy = 4.6;
+      } else if (diveHeld) {
+        targetVy = -3.6;
+      } else if (!torsoInWater && feetInWater) {
+        targetVy = -0.25;
       }
-      this.audio.setThrustIntensity(0.75, false);
-    } else {
+      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, targetVy, 6.2, dt);
       this.jetpackActive = false;
-      this.playerVel.y -= planet.gravity * dt;
-      this.playerVel.y = Math.max(this.playerVel.y, -26);
+      this.coyoteTimer = 0.1;
+      this.jumpBufferTimer = 0;
       this.audio.setThrustIntensity(0);
+    } else {
+      const speed = (sprint ? 7.6 : 5.4) * totalMoveMult;
+      const accel = this.onGround ? 14 : 6.5;
+
+      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * speed, accel, dt);
+      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * speed, accel, dt);
+
+      if (this.onGround) this.coyoteTimer = 0.13;
+      else this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+
+      if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+
+      if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+        this.playerVel.y = Math.sqrt(2 * planet.gravity * 1.65);
+        this.onGround = false;
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+      }
+
+      const canJetpack = !this.onGround && spaceHeld && this.energy > 1 && this.playerVel.y < 8.5;
+      if (canJetpack && this.playerVel.y < 3.5) {
+        this.jetpackActive = true;
+        this.playerVel.y += (planet.gravity + 14.5) * dt;
+        this.playerVel.y = Math.min(this.playerVel.y, 8.2);
+        if (this.gameMode !== 'creative') {
+          this.energy = Math.max(0, this.energy - 14 * totalJetpackMult * dt);
+        }
+        this.audio.setThrustIntensity(0.75, false);
+      } else {
+        this.jetpackActive = false;
+        this.playerVel.y -= planet.gravity * dt;
+        this.playerVel.y = Math.max(this.playerVel.y, -26);
+        this.audio.setThrustIntensity(0);
+      }
     }
 
     const nextX = this.playerPos.x + this.playerVel.x * dt;
     if (!this.collidesWithWorld(nextX, this.playerPos.y, this.playerPos.z)) {
       this.playerPos.x = nextX;
-    } else if (this.onGround && !this.collidesWithWorld(nextX, this.playerPos.y + 1.05, this.playerPos.z)) {
+    } else if ((this.onGround || this.inWater) && !this.collidesWithWorld(nextX, this.playerPos.y + 1.05, this.playerPos.z)) {
       this.playerPos.x = nextX;
       this.playerPos.y = Math.floor(this.playerPos.y) + 1.02;
     } else {
@@ -4640,7 +7313,7 @@ export class AstroVoxEngine {
     const nextZ = this.playerPos.z + this.playerVel.z * dt;
     if (!this.collidesWithWorld(this.playerPos.x, this.playerPos.y, nextZ)) {
       this.playerPos.z = nextZ;
-    } else if (this.onGround && !this.collidesWithWorld(this.playerPos.x, this.playerPos.y + 1.05, nextZ)) {
+    } else if ((this.onGround || this.inWater) && !this.collidesWithWorld(this.playerPos.x, this.playerPos.y + 1.05, nextZ)) {
       this.playerPos.z = nextZ;
       this.playerPos.y = Math.floor(this.playerPos.y) + 1.02;
     } else {
@@ -4654,7 +7327,7 @@ export class AstroVoxEngine {
       this.onGround = false;
     } else {
       if (this.playerVel.y < 0) {
-        if (prevVy < -14.5 && this.gameMode !== 'creative') {
+        if (!this.inWater && prevVy < -14.5 && this.gameMode !== 'creative') {
           const dmg = Math.round((-prevVy - 13.5) * 2.4);
           this.damagePlayer(dmg, 'Impacto forte na aterrissagem!');
         }
@@ -4714,6 +7387,126 @@ export class AstroVoxEngine {
   }
 
   private updateSpaceshipPhysics(dt: number) {
+    // Support piloting a friend's shared remote ship OR our own assembled modular ship!
+    if (this.pilotingRemoteShipId) {
+      const rs = this.remoteShips.get(this.pilotingRemoteShipId);
+      if (!rs) {
+        this.inShip = false;
+        this.pilotingRemoteShipId = null;
+        this.boardedRemoteShipId = null;
+        this.audio.setThrustIntensity(0);
+        return;
+      }
+      const spec = SHIP_CLASS_SPECS[rs.info.shipClass];
+      const isHover = rs.info.shipClass === 'hover';
+      const isOrbit = this.playfield === 'orbit';
+      const pos = rs.mesh.group.position;
+
+      const moveF =
+        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
+        this.touchMoveZ;
+      const moveS =
+        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
+        this.touchMoveX;
+      const moveU =
+        (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
+
+      const wantsThrust = Math.abs(moveF) > 0.05 || Math.abs(moveS) > 0.05 || Math.abs(moveU) > 0.05;
+      const curYaw = THREE.MathUtils.damp(
+        rs.mesh.group.rotation.y,
+        this.yaw,
+        rs.info.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2,
+        dt,
+      );
+      rs.mesh.group.rotation.y = curYaw;
+      const sinY = Math.sin(curYaw);
+      const cosY = Math.cos(curYaw);
+      _forward.set(-sinY, 0, -cosY);
+      _right.set(cosY, 0, -sinY);
+
+      const targetSpeed = spec.baseSpeed * (isOrbit ? 1.25 : 1.0);
+      const climbSpeed = rs.info.shipClass === 'large' ? 11.2 : 13.4;
+      _vec3A.set(0, 0, 0);
+      _vec3A.addScaledVector(_forward, moveF * targetSpeed);
+      _vec3A.addScaledVector(_right, moveS * targetSpeed * 0.68);
+      if (isHover) {
+        this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 1.35, 4.4);
+        _vec3A.y = 0;
+      } else if (isOrbit) {
+        _vec3A.y = moveU * climbSpeed + moveF * Math.sin(this.pitch) * targetSpeed * 0.65;
+      } else {
+        _vec3A.y = moveU * climbSpeed;
+      }
+
+      const dampRate = rs.info.shipClass === 'large' ? 3.2 : isHover ? 6.2 : 4.8;
+      this.remoteShipVel.x = THREE.MathUtils.damp(this.remoteShipVel.x, _vec3A.x, dampRate, dt);
+      this.remoteShipVel.y = THREE.MathUtils.damp(this.remoteShipVel.y, _vec3A.y, dampRate, dt);
+      this.remoteShipVel.z = THREE.MathUtils.damp(this.remoteShipVel.z, _vec3A.z, dampRate, dt);
+
+      let nextX = pos.x + this.remoteShipVel.x * dt;
+      let nextY = pos.y + this.remoteShipVel.y * dt;
+      let nextZ = pos.z + this.remoteShipVel.z * dt;
+      if (isOrbit) {
+        nextX = THREE.MathUtils.clamp(nextX, -190, 190);
+        nextZ = THREE.MathUtils.clamp(nextZ, -190, 190);
+        nextY = THREE.MathUtils.clamp(nextY, -42, 118);
+        pos.set(nextX, nextY, nextZ);
+      } else {
+        const nextGroundY = this.world.getTerrainHeight(nextX, nextZ) + 1.05;
+        pos.x = nextX;
+        pos.z = nextZ;
+        pos.y = isHover
+          ? Math.max(nextGroundY, THREE.MathUtils.damp(pos.y, nextGroundY + this.hoverTargetOffset, 6.5, dt))
+          : Math.max(nextGroundY, THREE.MathUtils.clamp(nextY, 4, 110));
+      }
+
+      rs.info.x = pos.x;
+      rs.info.y = pos.y;
+      rs.info.z = pos.z;
+      rs.info.yaw = curYaw;
+      rs.info.thrusting = wantsThrust;
+      rs.targetPos.copy(pos);
+      rs.targetYaw = curYaw;
+
+      const thrust = Math.min(1, this.remoteShipVel.length() / Math.max(10, spec.baseSpeed));
+      this.audio.setThrustIntensity(0.2 + thrust * 0.78, true);
+      for (const g of rs.mesh.thrusterGlows) {
+        g.visible = wantsThrust || isOrbit;
+        g.scale.set(1, 0.65 + thrust * 1.45, 1);
+      }
+
+      if (this.isOnlineRoom && this.connected) {
+        this.coop.sendShipUpdate({
+          shipId: rs.info.id,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: curYaw,
+          vx: this.remoteShipVel.x,
+          vy: this.remoteShipVel.y,
+          vz: this.remoteShipVel.z,
+          thrusting: wantsThrust || isOrbit,
+        });
+      }
+
+      this.playerPos.copy(pos).add(_vec3B.set(0, 1.5, 0));
+      const camDist = Math.max(8.5, rs.mesh.boundingRadius * 2.15 + 3.2);
+      const camHeight = Math.max(3.6, rs.mesh.boundingRadius * 0.85 + 1.4) - this.pitch * 3.8;
+      _vec3C.set(pos.x + sinY * camDist, pos.y + camHeight, pos.z + cosY * camDist);
+      this.camera.position.lerp(_vec3C, 1 - Math.exp(-8 * dt));
+      this.camera.lookAt(
+        pos.x - sinY * 8,
+        pos.y + 1.4 + (isOrbit ? Math.sin(this.pitch) * 6 : 0),
+        pos.z - cosY * 8,
+      );
+      return;
+    }
+
     if (!this.activeShip || !this.modularShipMesh) {
       this.inShip = false;
       this.audio.setThrustIntensity(0);
@@ -4766,11 +7559,9 @@ export class AstroVoxEngine {
       _vec3A.addScaledVector(_right, moveS * strafeSpeed);
 
       if (isHover) {
-        // Empyrion HV: smooth terrain-skimming repulsor height adjustment
         this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 1.35, 4.4);
         _vec3A.y = 0;
       } else if (isOrbit) {
-        // Zero-G 3D spaceflight: forward thrust also climbs/dives along camera pitch + Space/Shift
         _vec3A.y = moveU * climbSpeed + moveF * Math.sin(this.pitch) * targetSpeed * 0.65;
       } else {
         _vec3A.y = moveU * climbSpeed;
@@ -4778,7 +7569,13 @@ export class AstroVoxEngine {
 
       if (this.gameMode !== 'creative' && (wantsThrust || (!isOrbit && isAirborne))) {
         const burnMult = wantsThrust ? (moveU > 0 ? 1.22 : 1.0) : isOrbit ? 0.08 : 0.2;
-        this.activeShip.orbitalFuel = Math.max(0, this.activeShip.orbitalFuel - spec.orbitalFuelBurn * burnMult * dt);
+        const hasFusionDrive = (this.activeShip.fusionCount ?? 0) > 0 && this.deuteriumWaterSec > 0;
+        const hasFissionDrive = (this.activeShip.fissionCount ?? 0) > 0 && this.uraniumFuelSec > 0;
+        const reactorEconomy = hasFusionDrive ? 0.55 : hasFissionDrive ? 0.75 : 1.0;
+        this.activeShip.orbitalFuel = Math.max(
+          0,
+          this.activeShip.orbitalFuel - spec.orbitalFuelBurn * burnMult * reactorEconomy * dt,
+        );
       }
     } else {
       _vec3A.y = isOrbit ? 0 : isAirborne ? -4.2 : 0;
@@ -4803,7 +7600,6 @@ export class AstroVoxEngine {
       nextZ = THREE.MathUtils.clamp(nextZ, -190, 190);
       nextY = THREE.MathUtils.clamp(nextY, -42, 118);
 
-      // Smooth docking on the Polaris Orbital Station landing deck
       if (this.orbitalStation) {
         const ox = this.orbitalStation.dockPos.x;
         const oz = this.orbitalStation.dockPos.z;
@@ -4817,7 +7613,6 @@ export class AstroVoxEngine {
 
       this.shipPos.set(nextX, nextY, nextZ);
 
-      // Descending toward the planet globe below triggers automatic atmospheric re-entry!
       if (this.shipPos.y <= -38) {
         this.reenterPlanetAtmosphere();
         return;
@@ -4838,7 +7633,6 @@ export class AstroVoxEngine {
         this.shipPos.y += 1.5;
       }
 
-      // Crossing the upper atmosphere ceiling in an SV or CV transitions into True Orbital Space!
       if (spec.canExitAtmosphere && this.shipPos.y >= ORBIT_EXIT_ALTITUDE_Y) {
         this.enterOrbitPlayfield();
         return;
@@ -4857,13 +7651,36 @@ export class AstroVoxEngine {
     this.modularShipMesh.group.rotation.z = THREE.MathUtils.damp(this.modularShipMesh.group.rotation.z, rollTilt, 5.5, dt);
 
     const thrust = hasOrbitalFuel ? Math.min(1, this.shipVel.length() / Math.max(10, spec.baseSpeed)) : 0;
+    const thrustActive = hasOrbitalFuel && (wantsThrust || isAirborne);
     this.audio.setThrustIntensity(hasOrbitalFuel ? 0.2 + thrust * 0.78 : 0, true);
     for (const g of this.modularShipMesh.thrusterGlows) {
-      g.visible = hasOrbitalFuel && (wantsThrust || isAirborne);
+      g.visible = thrustActive;
       g.scale.set(1, 0.65 + thrust * 1.45, 1);
     }
     for (const r of this.modularShipMesh.jumpRings) {
       r.rotation.y += dt * (this.activeShip.jumpFuel > 0 ? 2.4 : 0.6);
+    }
+    for (const c of this.modularShipMesh.reactorCores) {
+      c.rotation.y += dt * 1.8;
+      c.rotation.x += dt * 0.9;
+    }
+
+    // Broadcast live flight telemetry so crewmates walking inside move with the ship in real time!
+    const ownId = this.getOwnSharedShipId();
+    if (this.isOnlineRoom && this.connected && ownId) {
+      this.coop.sendShipUpdate({
+        shipId: ownId,
+        planetId: this.planetId,
+        playfield: this.playfield,
+        x: this.shipPos.x,
+        y: this.shipPos.y,
+        z: this.shipPos.z,
+        yaw: this.shipYaw,
+        vx: this.shipVel.x,
+        vy: this.shipVel.y,
+        vz: this.shipVel.z,
+        thrusting: thrustActive,
+      });
     }
 
     this.playerPos.copy(this.shipPos).add(_vec3B.set(0, 1.5, 0));
@@ -4883,23 +7700,216 @@ export class AstroVoxEngine {
     );
   }
 
+  private collidesWithShipLocal(
+    lx: number,
+    ly: number,
+    lz: number,
+    mesh: ModularShipEntity,
+    solidLookup: Map<string, BlockIdValue>,
+  ): boolean {
+    const b = mesh.bounds;
+    const r = 0.26;
+    const h = 1.66;
+    const minVx = Math.floor(lx - r + b.offsetX);
+    const maxVx = Math.floor(lx + r + b.offsetX);
+    const minVy = Math.floor(ly + b.offsetY);
+    const maxVy = Math.floor(ly + h + b.offsetY);
+    const minVz = Math.floor(lz - r + b.offsetZ);
+    const maxVz = Math.floor(lz + r + b.offsetZ);
+
+    for (let vx = minVx; vx <= maxVx; vx++) {
+      for (let vy = minVy; vy <= maxVy; vy++) {
+        for (let vz = minVz; vz <= maxVz; vz++) {
+          const blk = solidLookup.get(`${vx},${vy},${vz}`);
+          if (blk !== undefined && (BLOCK_DEFS[blk]?.solid ?? false)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** First-person walking physics with artificial gravity & full voxel AABB collision inside own OR friend's moving ship */
+  private updateShipInteriorPhysics(dt: number) {
+    const ctx = this.getInteriorShipContext();
+    if (!ctx) {
+      this.inShipInterior = false;
+      this.boardedRemoteShipId = null;
+      this.shipInteriorPrompt = null;
+      return;
+    }
+
+    const bounds = ctx.mesh.bounds;
+    if (!ctx.isRemote) {
+      ctx.mesh.group.position.copy(ctx.pos);
+      ctx.mesh.group.rotation.set(0, ctx.yaw, 0);
+    }
+
+    // Rotate passenger view naturally as the pilot steers the ship!
+    let deltaYaw = ctx.yaw - this.lastShipYawForInterior;
+    while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+    while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+    this.yaw += deltaYaw;
+    this.lastShipYawForInterior = ctx.yaw;
+
+    const localYaw = this.yaw - ctx.yaw;
+    const sinL = Math.sin(localYaw);
+    const cosL = Math.cos(localYaw);
+    const moveF =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
+      this.touchMoveZ;
+    const moveS =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
+      this.touchMoveX;
+
+    const speed = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 5.2 : 3.6;
+    let wishX = -sinL * moveF + cosL * moveS;
+    let wishZ = -cosL * moveF - sinL * moveS;
+    const len = Math.hypot(wishX, wishZ);
+    if (len > 1) {
+      wishX /= len;
+      wishZ /= len;
+    }
+
+    this.shipLocalVel.x = THREE.MathUtils.damp(this.shipLocalVel.x, wishX * speed, 14, dt);
+    this.shipLocalVel.z = THREE.MathUtils.damp(this.shipLocalVel.z, wishZ * speed, 14, dt);
+
+    if ((this.jumpBufferTimer > 0 || this.keys.has('Space')) && this.shipOnGround) {
+      this.shipLocalVel.y = 6.2;
+      this.shipOnGround = false;
+      this.jumpBufferTimer = 0;
+    }
+    if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+
+    // Artificial ship gravity works identically on planets, in orbit, and while another player flies!
+    this.shipLocalVel.y = Math.max(-16, this.shipLocalVel.y - 18 * dt);
+
+    const nextX = this.shipLocalPos.x + this.shipLocalVel.x * dt;
+    if (!this.collidesWithShipLocal(nextX, this.shipLocalPos.y, this.shipLocalPos.z, ctx.mesh, ctx.solidLookup)) {
+      this.shipLocalPos.x = nextX;
+    } else {
+      this.shipLocalVel.x = 0;
+    }
+
+    const nextZ = this.shipLocalPos.z + this.shipLocalVel.z * dt;
+    if (!this.collidesWithShipLocal(this.shipLocalPos.x, this.shipLocalPos.y, nextZ, ctx.mesh, ctx.solidLookup)) {
+      this.shipLocalPos.z = nextZ;
+    } else {
+      this.shipLocalVel.z = 0;
+    }
+
+    const nextY = this.shipLocalPos.y + this.shipLocalVel.y * dt;
+    if (!this.collidesWithShipLocal(this.shipLocalPos.x, nextY, this.shipLocalPos.z, ctx.mesh, ctx.solidLookup)) {
+      this.shipLocalPos.y = nextY;
+      this.shipOnGround = false;
+    } else {
+      if (this.shipLocalVel.y < 0) {
+        this.shipOnGround = true;
+      }
+      this.shipLocalVel.y = 0;
+    }
+
+    const cosShip = Math.cos(ctx.yaw);
+    const sinShip = Math.sin(ctx.yaw);
+    const wx = ctx.pos.x + this.shipLocalPos.x * cosShip + this.shipLocalPos.z * sinShip;
+    const wy = ctx.pos.y + this.shipLocalPos.y;
+    const wz = ctx.pos.z - this.shipLocalPos.x * sinShip + this.shipLocalPos.z * cosShip;
+
+    const margin = 0.65;
+    const outOfBounds =
+      Math.abs(this.shipLocalPos.x) > bounds.sizeX * 0.5 + margin ||
+      Math.abs(this.shipLocalPos.z) > bounds.sizeZ * 0.5 + margin ||
+      this.shipLocalPos.y < -0.55;
+
+    if (outOfBounds) {
+      // If another player is actively piloting in flight, prevent accidental slip-out (use X to disembark safely)
+      if (ctx.pilotId && ctx.pilotId !== this.coop.getSelfId()) {
+        this.shipLocalPos.copy(this.findShipInteriorSpawnFor(ctx.blocks, ctx.mesh, ctx.solidLookup));
+        this.shipLocalVel.set(0, 0, 0);
+      } else {
+        this.inShipInterior = false;
+        this.boardedRemoteShipId = null;
+        this.shipInteriorPrompt = null;
+        this.playerPos.set(
+          wx,
+          Math.max(wy, this.playfield === 'planet' ? this.world.getTerrainHeight(wx, wz) + 1.05 : wy),
+          wz,
+        );
+        this.playerVel.set(0, 0, 0);
+        this.showBanner('Você saiu pela escotilha da nave! Pressione X perto dela para entrar novamente.');
+        this.emitHud();
+        return;
+      }
+    }
+
+    this.playerPos.set(wx, wy, wz);
+    this.camera.position.set(wx, wy + 1.5, wz);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
+    this.camera.rotation.z = 0;
+
+    // Detect closest interactive onboard station near player inside the ship
+    const selfId = this.coop.getSelfId();
+    const pilotedByOther = Boolean(ctx.pilotId && ctx.pilotId !== selfId);
+    let bestPrompt: ShipInteriorPrompt | null = null;
+    let bestDist = 2.65;
+    for (const v of ctx.blocks) {
+      let prompt: ShipInteriorPrompt | null = null;
+      if (v.block === BlockId.SHIP_COCKPIT || v.block === BlockId.SHIP_CORE_LARGE || v.block === BlockId.HOVER_CORE) {
+        prompt = pilotedByOther
+          ? { kind: 'pilot', label: `Piloto no comando: ${ctx.pilotName || 'Amigo'}` }
+          : { kind: 'pilot', label: 'Assumir Comando da Nave (E / F)' };
+      } else if (v.block === BlockId.CRAFTING_BENCH) {
+        prompt = { kind: 'craft', label: 'Usar Bancada de Bordo (E)' };
+      } else if (v.block === BlockId.CARGO_POD || v.block === BlockId.STORAGE_CRATE) {
+        prompt = { kind: 'cargo', label: 'Abrir Porão & Combustível (E / B)' };
+      } else if (
+        v.block === BlockId.COAL_GENERATOR ||
+        v.block === BlockId.FISSION_REACTOR ||
+        v.block === BlockId.FUSION_REACTOR ||
+        v.block === BlockId.SOLAR_PANEL
+      ) {
+        prompt = { kind: 'power', label: 'Gerenciar Energia & Reator (E / P)' };
+      } else if (v.block === BlockId.SHIP_DOOR) {
+        prompt = { kind: 'exit', label: 'Sair pela Escotilha (E / X)' };
+      }
+      if (!prompt) continue;
+
+      const bx = v.dx - bounds.offsetX + 0.5;
+      const by = v.dy - bounds.offsetY + 0.5;
+      const bz = v.dz - bounds.offsetZ + 0.5;
+      const dist = Math.hypot(bx - this.shipLocalPos.x, by - (this.shipLocalPos.y + 0.9), bz - this.shipLocalPos.z);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPrompt = prompt;
+      }
+    }
+    this.shipInteriorPrompt = bestPrompt;
+  }
+
   private updateMiningAndTarget(dt: number) {
     if (this.tierDenyCooldown > 0) this.tierDenyCooldown -= dt;
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.shipWeaponCooldown > 0) this.shipWeaponCooldown -= dt;
 
-    if (this.inShip) {
+    if (this.inShip || this.inShipInterior) {
       this.currentTarget = null;
       this.highlightBox.visible = false;
       this.miningElapsed = 0;
       return;
     }
 
+    const effectiveMiningTier = this.getEffectiveMiningTier();
+
     // In True Orbital Space, allow EVA laser mining of Space Asteroids!
     if (this.playfield === 'orbit') {
       this.currentTarget = null;
       this.highlightBox.visible = false;
-      const mining = this.activeTool === 'miner' && (this.mouseMiningHeld || this.touchMiningHeld);
+      const mining = !this.getSelectedHotbarWeapon() && (this.mouseMiningHeld || this.touchMiningHeld);
       if (mining && this.orbitalSpace) {
         this.camera.getWorldDirection(_vec3A);
         let hitAst = null as (typeof this.orbitalSpace.asteroids)[number] | null;
@@ -4916,7 +7926,20 @@ export class AstroVoxEngine {
           }
         }
         if (hitAst) {
-          const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
+          if (this.gameMode !== 'creative' && effectiveMiningTier < 1) {
+            this.miningElapsed = 0;
+            if (this.tierDenyCooldown <= 0) {
+              this.tierDenyCooldown = 0.9;
+              this.audio.playTierDeny();
+              this.showBanner(
+                this.miningTier < 1
+                  ? 'Fabrique a Multiferramenta Nv. 1 em C para minerar asteroides!'
+                  : 'Selecione a Multiferramenta na Barra Rápida (1–9 ou Tab) para minerar asteroides!',
+              );
+            }
+            return;
+          }
+          const tierCfg = MINING_TIERS[effectiveMiningTier] || MINING_TIERS[1];
           this.audio.playMineTick();
           (this.laserLine.material as THREE.LineBasicMaterial).color.set(tierCfg.color);
           this.showLaserTo(hitAst.pos.x, hitAst.pos.y, hitAst.pos.z);
@@ -4943,13 +7966,13 @@ export class AstroVoxEngine {
         this.currentTarget.z + 0.5,
       );
       const tDef = BLOCK_DEFS[this.currentTarget.blockId];
-      const locked = this.gameMode !== 'creative' && Boolean(tDef && tDef.minMiningTier > this.miningTier);
+      const locked = this.gameMode !== 'creative' && Boolean(tDef && tDef.minMiningTier > effectiveMiningTier);
       (this.highlightBox.material as THREE.LineBasicMaterial).color.setHex(locked ? 0xf43f5e : 0x38bdf8);
     } else {
       this.highlightBox.visible = false;
     }
 
-    const mining = this.activeTool === 'miner' && (this.mouseMiningHeld || this.touchMiningHeld) && !this.inShip;
+    const mining = !this.getSelectedHotbarWeapon() && (this.mouseMiningHeld || this.touchMiningHeld) && !this.inShip;
     if (mining && this.currentTarget) {
       const hit = this.currentTarget;
       const key = `${hit.x},${hit.y},${hit.z}`;
@@ -4958,20 +7981,24 @@ export class AstroVoxEngine {
 
       if (this.gameMode !== 'creative') {
         // Enforce Mining Extractor Tier requirement for harder ores!
-        if (def.minMiningTier > this.miningTier) {
+        if (def.minMiningTier > effectiveMiningTier) {
           this.miningElapsed = 0;
           if (this.tierDenyCooldown <= 0) {
             this.tierDenyCooldown = 0.85;
             this.audio.playTierDeny();
             this.showBanner(
-              `${def.name} exige Extrator Nv. ${def.minMiningTier}! Melhore sua ferramenta na Bancada (C).`,
+              this.miningTier === 0
+                ? `${def.name} exige Multiferramenta Nv. ${def.minMiningTier}! Colete 4 Basalto + 4 Regolito à mão e fabrique em C.`
+                : this.miningTier >= def.minMiningTier
+                  ? `Selecione a Multiferramenta na Barra Rápida (1–9 ou Tab) para minerar ${def.name}!`
+                  : `${def.name} exige Multiferramenta Nv. ${def.minMiningTier}! Melhore sua ferramenta na Bancada (C).`,
             );
           }
           return;
         }
 
-        // Enforce Mining Tool Energy Cell charge!
-        if (this.miningCharge <= 0.5) {
+        // Enforce Mining Tool Energy Cell charge (only when actively holding & using the Multi-tool!)
+        if (effectiveMiningTier >= 1 && this.miningCharge <= 0.5) {
           if (this.energyCellCount > 0) {
             this.reloadMiningCell();
           } else {
@@ -4980,7 +8007,7 @@ export class AstroVoxEngine {
               this.tierDenyCooldown = 1.1;
               this.audio.playTierDeny();
               this.showBanner(
-                'Célula de energia do extrator esgotada! Fabrique Célula na Bancada (C) ou recarregue no Painel Solar.',
+                'Célula de energia da Multiferramenta esgotada! Fabrique Célula em C ou recarregue no Painel Solar.',
               );
             }
             return;
@@ -4993,7 +8020,7 @@ export class AstroVoxEngine {
         this.miningElapsed = 0;
       }
 
-      const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
+      const tierCfg = MINING_TIERS[effectiveMiningTier] || MINING_TIERS[0];
       const levelMineMult =
         getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
       const effectiveHardness =
@@ -5003,8 +8030,10 @@ export class AstroVoxEngine {
 
       this.miningElapsed += dt;
       this.audio.playMineTick();
-      (this.laserLine.material as THREE.LineBasicMaterial).color.set(tierCfg.color);
-      this.showLaserTo(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
+      if (effectiveMiningTier >= 1 || this.gameMode === 'creative') {
+        (this.laserLine.material as THREE.LineBasicMaterial).color.set(tierCfg.color);
+        this.showLaserTo(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
+      }
 
       if (this.miningElapsed >= effectiveHardness) {
         this.breakVoxel(hit);
@@ -5068,16 +8097,20 @@ export class AstroVoxEngine {
     }
 
     this.world.setBlock(hit.x, hit.y, hit.z, BlockId.AIR, true);
+    this.removeCropAt(hit.x, hit.y + 1, hit.z, true);
     if (this.isOnlineRoom) {
       this.coop.sendBlockSet(this.planetId, hit.x, hit.y, hit.z, BlockId.AIR);
     }
 
     if (this.gameMode !== 'creative') {
-      // Consume energy from active mining tool cell (reduced by Skill Tree battery efficiency)
-      const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
+      // Consume energy from active mining tool cell (0 cost when gathering by bare hands!)
+      const effectiveTier = this.getEffectiveMiningTier();
+      const tierCfg = MINING_TIERS[effectiveTier] || MINING_TIERS[0];
       const sbMine = this.getActiveSkillBonuses();
-      this.miningCharge = Math.max(0, this.miningCharge - tierCfg.energyCost * sbMine.extractorEnergyMult);
-      this.syncHeldToolVisuals();
+      if (effectiveTier >= 1 && tierCfg.energyCost > 0) {
+        this.miningCharge = Math.max(0, this.miningCharge - tierCfg.energyCost * sbMine.extractorEnergyMult);
+        this.syncHeldToolVisuals();
+      }
 
       if (def.dropId !== BlockId.AIR && def.dropCount > 0) {
         const extraOre =
@@ -5090,15 +8123,25 @@ export class AstroVoxEngine {
 
       if (hit.blockId === BlockId.OXYGEN_ICE) {
         this.oxygen = Math.min(this.getMaxOxygen(), this.oxygen + 16);
-        this.showBanner('+2 Gelo de O₂ coletado (fabrique Água manualmente em C)!');
+        this.showBanner('+2 Gelo de O₂ coletado (fabrique Água ou Tanque O₂ em C)!');
       } else if (hit.blockId === BlockId.ALIEN_FLORA) {
-        this.showBanner('+2 Fungo Estelar coletado (fabrique Ração manualmente em C)!');
+        const seedDrop: SeedItemId = Math.random() < 0.65 ? 'seed_fungo' : 'seed_fruta';
+        this.addItem(specialToItemId(seedDrop), 1);
+        const seedName = SPECIAL_ITEM_DEFS[seedDrop].shortName;
+        this.showBanner(`+2 Fungo Estelar e +1 ${seedName} (plante em Regolito/Hidroponia com E)!`);
       } else if (hit.blockId === BlockId.ENERGY_CRYSTAL) {
         this.energy = Math.min(100, this.energy + 18);
       }
     }
 
     const isValuable = def.category === 'ore' || hit.blockId === BlockId.ALIEN_FLORA;
+    if (def.category === 'ore') {
+      this.recordMissionProgress('mine_ore', 1);
+    }
+    this.recordMissionProgress('mine_specific_block', 1, { blockId: hit.blockId });
+    if (hit.blockId === BlockId.OXYGEN_ICE) {
+      this.recordMissionProgress('collect_water', 1);
+    }
     this.particles.burst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, def.accentColor, isValuable ? 15 : 10);
     this.audio.playBlockBreak(isValuable);
     this.shakeIntensity = Math.max(this.shakeIntensity, isValuable ? 0.085 : 0.045);
@@ -5151,16 +8194,45 @@ export class AstroVoxEngine {
             destroyed = true;
             const wasNeutral = !drone.provoked;
             drone.provoked = true;
+            if (wasNeutral && drone.factionId !== 'piratas') {
+              this.adjustFactionStanding(drone.factionId, -8);
+            }
             const sbCombat = this.getActiveSkillBonuses();
             const dmgMult = getLevelBonuses(this.playerLevel).weaponDamageMult * sbCombat.weaponDamageMult;
-            drone.hp -= p.damage * dmgMult;
+            const elemBonus =
+              p.element === 'shock' && (drone.archetype === 'zirax_mech' || !drone.grounded)
+                ? 1.35
+                : p.element === 'incendiary'
+                  ? 1.2
+                  : 1.0;
+            const finalDmg = p.damage * dmgMult * elemBonus;
+            drone.hp -= finalDmg;
             drone.hitFlash = 0.18;
+            // Splash damage for Plasma Launchers & Explosive perk
+            if (p.splashRadius && p.splashRadius > 0) {
+              this.particles.burst(p.mesh.position.x, p.mesh.position.y, p.mesh.position.z, p.color, 18);
+              for (const other of this.drones) {
+                if (other !== drone) {
+                  const dSplash = other.group.position.distanceTo(p.mesh.position);
+                  if (dSplash <= p.splashRadius) {
+                    other.provoked = true;
+                    other.hp -= finalDmg * 0.65;
+                    other.hitFlash = 0.18;
+                  }
+                }
+              }
+            }
+            // Only alert nearby allies of the SAME faction!
             for (const other of this.drones) {
-              if (other !== drone && other.group.position.distanceTo(drone.group.position) < 16) {
+              if (
+                other !== drone &&
+                other.factionId === drone.factionId &&
+                other.group.position.distanceTo(drone.group.position) < 20
+              ) {
                 other.provoked = true;
               }
             }
-            this.particles.burst(drone.group.position.x, centerY, drone.group.position.z, '#f43f5e', 10);
+            this.particles.burst(drone.group.position.x, centerY, drone.group.position.z, p.isCrit ? '#fef08a' : p.color, p.isCrit ? 16 : 10);
             this.audio.playHit();
             if (drone.hp <= 0) {
               this.particles.burst(drone.group.position.x, centerY, drone.group.position.z, '#e879f9', 28);
@@ -5181,6 +8253,35 @@ export class AstroVoxEngine {
                 this.addItem(specialToItemId('jump_fuel'), 1);
                 extraTxt = ' · +1 Comb. Salto';
               }
+              const dropChance = drone.archetype === 'zirax_mech' ? 1.0 : 0.35;
+              if (Math.random() < dropChance) {
+                const enemyWeapon = this.grantProceduralWeapon(
+                  drone.archetype === 'zirax_mech' ? 'mech' : 'enemy',
+                  0,
+                );
+                if (enemyWeapon) {
+                  extraTxt += ` · Arma: ${enemyWeapon.name} [${WEAPON_RARITY_META[enemyWeapon.rarity].label}]`;
+                }
+              }
+
+              // Diplomacy & Mission hooks on kill!
+              if (drone.factionId === 'piratas') {
+                const sysController = this.getCurrentStarSystemConfig().controllingFaction;
+                this.adjustFactionStanding(sysController, 6, true);
+                extraTxt += ` · +6 rep. ${ALL_FACTIONS[sysController].code}`;
+                this.recordMissionProgress('kill_pirates', 1);
+                if (this.playfield === 'orbit' || drone.archetype === 'zirax_space_drone') {
+                  this.recordMissionProgress('kill_pirate_orbit', 1);
+                }
+                if (drone.archetype === 'zirax_mech') {
+                  this.recordMissionProgress('kill_pirate_mechs', 1);
+                }
+              } else {
+                this.adjustFactionStanding(drone.factionId, -18, true);
+                extraTxt += ` · -18 rep. ${ALL_FACTIONS[drone.factionId].code}`;
+                this.recordMissionProgress('kill_rival', 1, { factionId: drone.factionId });
+              }
+
               this.credits += droppedCredits;
               this.saveProgressionPersistence();
               this.hitstopTimer = 0.04;
@@ -5210,11 +8311,11 @@ export class AstroVoxEngine {
                   );
                 }
               } else {
-                this.onWantedEnemyKilled(drone.displayName, droppedAngelitas, droppedCredits, extraTxt);
+                this.onWantedEnemyKilled(drone.displayName, drone.factionId, droppedAngelitas, droppedCredits, extraTxt);
               }
               this.emitHud();
             } else if (!drone.dungeonId && !drone.orbitalSiteId) {
-              this.triggerWantedFromAttack(drone.displayName, wasNeutral);
+              this.triggerWantedFromAttack(drone.displayName, drone.factionId, wasNeutral);
             }
             break;
           }
@@ -5252,7 +8353,7 @@ export class AstroVoxEngine {
       }
     }
 
-    // Update Exploration POI Beacons proximity & neutral Zirax guards (planetary surface only)
+    // Update Exploration POI Beacons proximity & Faction/Pirate guards (planetary surface only)
     this.nearLootPoi = null;
     if (this.playfield === 'planet') {
       const poiDefs = getPlanetPoisAround(this.planetId, this.playerPos.x, this.playerPos.z);
@@ -5264,8 +8365,8 @@ export class AstroVoxEngine {
         if (dist <= 4.5 && def) {
           this.nearLootPoi = { id: def.id, name: def.name };
         }
-        // Spawn neutral Empyrion Zirax patrols at guarded POIs (NEVER attack unless provoked!)
-        if (def?.guarded && dist < 26 && !this.spawnedPoiGuards.has(def.id) && this.drones.length < 4) {
+        // Spawn Faction or Pirate guards at guarded POIs (NEVER Pirates on starter planet kepler!)
+        if (def?.guarded && dist < 26 && !this.spawnedPoiGuards.has(def.id) && this.drones.length < 5) {
           this.spawnedPoiGuards.add(def.id);
           const isHeavyWorld =
             this.planetId === 'vespera' ||
@@ -5278,16 +8379,24 @@ export class AstroVoxEngine {
             : Math.random() < 0.55
               ? 'zirax_trooper'
               : 'zirax_drone';
-          const unit = createDroneModel(this.nextDroneId++, arch);
+          const unitFaction = this.pickSurfaceUnitFaction();
+          const unit = createDroneModel(this.nextDroneId++, arch, unitFaction);
           this.applyEnemyDifficultyScaling(unit);
           const gy = this.world.getTerrainHeight(beacon.worldPos.x + 2, beacon.worldPos.z + 2) + 1;
           const sy = unit.grounded ? gy : beacon.worldPos.y + 4.2;
           unit.group.position.set(beacon.worldPos.x + 2, sy, beacon.worldPos.z + 2);
           unit.patrolCenter.set(beacon.worldPos.x, sy, beacon.worldPos.z);
-          unit.provoked = false;
+          unit.provoked =
+            unitFaction === 'piratas'
+              ? this.modularDifficulty.enemyAggression !== 'passive'
+              : isFactionHostileToPlayer(unitFaction, this.factionStandings);
           this.scene.add(unit.group);
           this.drones.push(unit);
-          this.showBanner(`${unit.displayName} patrulhando ${def.name} (neutro — só ataca se você atirar).`);
+          this.showBanner(
+            unitFaction === 'piratas'
+              ? `ALERTA: ${unit.displayName} saqueando ${def.name} (hostil a todos)!`
+              : `${unit.displayName} patrulhando ${def.name} (${unit.provoked ? 'hostil por reputação' : 'neutro — só ataca se provocar'}).`,
+          );
         }
       }
     }
@@ -5348,13 +8457,46 @@ export class AstroVoxEngine {
     const activeSlot = this.slots[this.selectedSlot];
     if (!activeSlot || activeSlot.count <= 0) return;
 
+    // Right-clicking an armor piece in the hotbar equips it immediately!
+    if (itemIdToArmor(activeSlot.itemId)) {
+      this.equipArmorFromSlot(this.selectedSlot);
+      return;
+    }
+
+    // Right-clicking a procedural weapon in the hotbar displays quick info
+    const heldWId = itemIdToWeapon(activeSlot.itemId);
+    if (heldWId) {
+      const w = this.weaponsArsenal.find((item) => item.id === heldWId);
+      if (w) {
+        this.showBanner(
+          `${w.name} · Integridade ${getWeaponDurabilityPct(w)}% · ${w.maxRepairs - w.repairsUsed}/3 consertos · Botão Esq. para atirar · K Arsenal.`,
+        );
+      }
+      return;
+    }
+
     // Using special consumable/items directly from the Minecraft-style hotbar!
     const specialId = itemIdToSpecial(activeSlot.itemId);
     if (specialId) {
-      if (specialId === 'water') {
+      if (specialId === 'multitool') {
+        this.showBanner(
+          `${MINING_TIERS[this.miningTier]?.name || 'Multiferramenta'} · Bateria ${Math.round(this.miningCharge)}% · Botão Esq. para minerar · R recarregar.`,
+        );
+      } else if (specialId === 'water') {
+        if (this.targetedCrop && !this.targetedCrop.watered && !this.targetedCrop.onHydroponics) {
+          const target = this.plantedCrops.get(this.targetedCrop.key);
+          if (target) {
+            this.waterCrop(target, this.selectedSlot);
+            return;
+          }
+        }
         this.drinkWater(this.selectedSlot);
       } else if (specialId === 'food') {
         this.eatFood(this.selectedSlot);
+      } else if (specialId === 'o2_tank') {
+        this.useO2Tank(this.selectedSlot);
+      } else if (isSeedSpecialId(specialId)) {
+        this.plantSeedOnTarget(specialId, this.selectedSlot);
       } else if (specialId === 'energy_cell') {
         this.reloadMiningCell(this.selectedSlot);
       } else if (specialId === 'angelita') {
@@ -5365,7 +8507,7 @@ export class AstroVoxEngine {
           this.showBanner('Angelita: leve até uma Bancada de Leveis (L) para transformar em XP, ou guarde em um Baú.');
         }
       } else {
-        const meta = getInventoryItemMeta(activeSlot.itemId);
+        const meta = getInventoryItemMeta(activeSlot.itemId, this.weaponsArsenal);
         this.showBanner(`${meta.name}: ${meta.description}`);
       }
       return;
@@ -5400,6 +8542,17 @@ export class AstroVoxEngine {
         this.removeBlock(blockId, 1, this.selectedSlot);
       }
       this.audio.playBlockPlace();
+      this.recordMissionProgress('build_blocks', 1);
+      if (
+        blockId === BlockId.SOLAR_PANEL ||
+        blockId === BlockId.WIND_TURBINE ||
+        blockId === BlockId.WATER_PUMP ||
+        blockId === BlockId.COAL_GENERATOR ||
+        blockId === BlockId.FISSION_REACTOR ||
+        blockId === BlockId.FUSION_REACTOR
+      ) {
+        this.recordMissionProgress('build_power', 1);
+      }
       if (this.isOnlineRoom) {
         this.coop.sendBlockSet(this.planetId, px, py, pz, blockId);
       }
@@ -5454,9 +8607,21 @@ export class AstroVoxEngine {
   private damagePlayer(amount: number, reason?: string, isEnemyDamage = false) {
     if (this.phase !== 'playing' || this.gameMode === 'creative') return;
     const sbSurv = this.getActiveSkillBonuses();
-    const mult = (isEnemyDamage ? this.modularDifficulty.enemyDamageMult : 1.0) * sbSurv.damageTakenMult;
+    const armor = this.getArmorBonuses();
+    // Armor absorbs physical/combat/hazard damage (but not suffocation/starvation drain)
+    const armorMult = isEnemyDamage || amount >= 4 ? armor.damageTakenMult : 1.0;
+    const mult = (isEnemyDamage ? this.modularDifficulty.enemyDamageMult : 1.0) * sbSurv.damageTakenMult * armorMult;
     const scaledDamage = amount * mult;
     this.health = Math.max(0, this.health - scaledDamage);
+    if ((isEnemyDamage || amount >= 4) && armor.equippedCount > 0) {
+      const wearPerPiece = Math.max(0.35, (amount * 0.16) / armor.equippedCount);
+      for (const slot of ARMOR_SLOTS) {
+        const piece = this.armorLoadout[slot];
+        if (piece && piece.durability > 0) {
+          piece.durability = Math.max(0, piece.durability - wearPerPiece);
+        }
+      }
+    }
     if (scaledDamage >= 4) {
       this.audio.playHit();
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.14);
@@ -5488,16 +8653,21 @@ export class AstroVoxEngine {
     }
   }
 
-  /** Reset No Man's Sky-style Wanted Level and calm surviving Zirax units back to neutral */
+  /** Reset Wanted Level and calm surviving neutral human faction units (Pirates NEVER calm down!) */
   private resetWantedLevel(bannerMessage?: string) {
     this.wantedLevel = 0;
     this.wantedState = 'clear';
+    this.wantedFactionId = null;
     this.wantedTimer = 0;
     this.wantedReinforceTimer = 0;
     this.wantedContactTimer = 0;
     for (const d of this.drones) {
       if (!d.dungeonId && !d.orbitalSiteId) {
-        d.provoked = false;
+        if (d.factionId === 'piratas') {
+          d.provoked = this.modularDifficulty.enemyAggression !== 'passive';
+        } else {
+          d.provoked = isFactionHostileToPlayer(d.factionId, this.factionStandings);
+        }
       }
     }
     if (bannerMessage) {
@@ -5505,8 +8675,8 @@ export class AstroVoxEngine {
     }
   }
 
-  /** Trigger or refresh Wanted Level when the player attacks a Zirax unit */
-  private triggerWantedFromAttack(enemyName: string, wasNeutral: boolean) {
+  /** Trigger or refresh Wanted Level when the player attacks a Human Faction or Pirate unit */
+  private triggerWantedFromAttack(enemyName: string, factionId: FactionId, wasNeutral: boolean) {
     if (this.gameMode === 'creative' || !this.modularDifficulty.wantedEnabled) {
       if (wasNeutral && this.gameMode === 'creative') {
         this.showBanner(`${enemyName} atingido (Modo Criativo — Nível de Procurado desativado).`);
@@ -5514,43 +8684,47 @@ export class AstroVoxEngine {
       return;
     }
 
+    // Attacking pirates doesn't trigger a human faction crime unless wanted is already active with pirates
+    const factionDef = ALL_FACTIONS[factionId];
     if (this.wantedLevel === 0) {
       this.wantedLevel = 1;
       this.wantedState = 'engaging';
+      this.wantedFactionId = factionId;
       this.wantedMaxTimer = 20;
       this.wantedTimer = 20;
       this.wantedContactTimer = 0;
       this.wantedReinforceTimer = 0;
       this.audio.playCrashAlarm();
 
-      // Call 1 immediate backup unit if fewer than 2 provoked Zirax are present
-      const provokedCount = this.drones.filter((d) => d.provoked).length;
+      // Call 1 immediate backup unit of the SAME faction if fewer than 2 provoked units are present
+      const provokedCount = this.drones.filter((d) => d.provoked && d.factionId === factionId).length;
       if (provokedCount < 2) {
         const arch: EnemyArchetype = this.playfield === 'orbit' ? 'zirax_space_drone' : 'zirax_drone';
-        this.spawnSingleWantedUnit(arch, 0);
+        this.spawnSingleWantedUnit(arch, 0, factionId);
       }
 
       this.showBanner(
-        `PROCURADO NÍVEL 1 (${WANTED_LEVEL_LABELS[1]})! ${enemyName} acionou alerta Zirax!`,
+        `PROCURADO NÍVEL 1 (${factionDef.shortName})! ${enemyName} acionou alerta tático!`,
       );
       this.emitHud();
       return;
     }
 
-    // Already wanted: re-engage if player was being searched
+    this.wantedFactionId = factionId;
     this.wantedContactTimer = 0;
     if (this.wantedState !== 'reinforcing') {
       this.wantedState = 'engaging';
       this.wantedTimer = this.wantedMaxTimer;
     }
     if (wasNeutral) {
-      this.showBanner(`${enemyName} alertado! Perseguição Zirax Nível ${this.wantedLevel} em curso!`);
+      this.showBanner(`${enemyName} alertado! Perseguição da ${factionDef.shortName} Nível ${this.wantedLevel}!`);
     }
   }
 
   /** Handle wave clear, Wanted Level escalation (1..5), or Level 5 deactivation bonus */
   private onWantedEnemyKilled(
     enemyName: string,
+    factionId: FactionId,
     droppedAngelitas: number,
     droppedCredits: number,
     extraTxt: string,
@@ -5561,8 +8735,15 @@ export class AstroVoxEngine {
       return;
     }
 
+    // Defeating a roaming pirate without an active pirate wanted hunt doesn't punish the player with Wanted!
+    if (factionId === 'piratas' && this.wantedLevel === 0) {
+      this.showBanner(`${lootSummary}!`);
+      return;
+    }
+
     if (this.wantedLevel === 0) {
       this.wantedLevel = 1;
+      this.wantedFactionId = factionId;
       this.wantedMaxTimer = 20;
       this.wantedTimer = 20;
       this.wantedContactTimer = 0;
@@ -5570,7 +8751,10 @@ export class AstroVoxEngine {
       this.wantedContactTimer = 0;
     }
 
-    const remainingProvoked = this.drones.filter((d) => d.provoked).length;
+    const activeFaction = this.wantedFactionId ?? factionId;
+    const remainingProvoked = this.drones.filter(
+      (d) => d.provoked && !d.dungeonId && !d.orbitalSiteId && d.factionId === activeFaction,
+    ).length;
     if (remainingProvoked > 0) {
       if (this.wantedState !== 'reinforcing') {
         this.wantedState = 'engaging';
@@ -5580,7 +8764,6 @@ export class AstroVoxEngine {
       return;
     }
 
-    // Wave cleared! Either escalate (1->5) or complete Level 5 blockade takedown!
     if (this.wantedLevel >= 5) {
       this.addItem(specialToItemId('angelita'), 10);
       this.addItem(specialToItemId('jump_fuel'), 2);
@@ -5589,7 +8772,7 @@ export class AstroVoxEngine {
       this.wantedSuppressedTimer = 180;
       this.audio.playShipComplete();
       this.resetWantedLevel(
-        `BLOQUEIO ZIRAX NÍVEL 5 DERROTADO! Forças locais desativadas por 3 min · +10 Angelitas · +250 CR · +2 Comb. Salto!`,
+        `BLOQUEIO NÍVEL 5 (${ALL_FACTIONS[activeFaction].shortName}) DERROTADO! Forças locais recuaram por 3 min · +10 Angelitas · +250 CR · +2 Comb. Salto!`,
       );
       return;
     }
@@ -5605,8 +8788,7 @@ export class AstroVoxEngine {
     );
   }
 
-  private spawnSingleWantedUnit(arch: EnemyArchetype, idx: number) {
-    // Keep entity count smooth by trimming excess neutral patrols if needed
+  private spawnSingleWantedUnit(arch: EnemyArchetype, idx: number, factionOverride?: FactionId) {
     if (this.drones.length >= 10) {
       const neutralIdx = this.drones.findIndex((d) => !d.provoked);
       if (neutralIdx >= 0) {
@@ -5622,7 +8804,14 @@ export class AstroVoxEngine {
     const sx = refPos.x + Math.cos(angle) * radius;
     const sz = refPos.z + Math.sin(angle) * radius;
 
-    const unit = createDroneModel(this.nextDroneId++, arch);
+    let spawnFaction: FactionId =
+      factionOverride ?? this.wantedFactionId ?? this.getCurrentStarSystemConfig().controllingFaction;
+    // STRICT RULE: Pirates NEVER spawn on starter planet kepler!
+    if (!isOrbit && this.isStarterPlanet() && spawnFaction === 'piratas') {
+      spawnFaction = this.getCurrentStarSystemConfig().controllingFaction;
+    }
+
+    const unit = createDroneModel(this.nextDroneId++, arch, spawnFaction);
     this.applyEnemyDifficultyScaling(unit);
     const sy = isOrbit
       ? refPos.y + (Math.random() - 0.5) * 14
@@ -5634,10 +8823,10 @@ export class AstroVoxEngine {
     unit.cooldown = 1.6 + Math.random() * 1.1;
     this.scene.add(unit.group);
     this.drones.push(unit);
-    this.particles.burst(sx, sy + 1.0, sz, '#f43f5e', 16);
+    this.particles.burst(sx, sy + 1.0, sz, ALL_FACTIONS[spawnFaction].color, 16);
   }
 
-  /** Spawn an escalated Zirax reinforcement squad matching Wanted Level 1..5 */
+  /** Spawn an escalated reinforcement squad matching Wanted Level 1..5 */
   private spawnWantedWave(level: number, fromOrbitChase = false) {
     const clamped = Math.max(1, Math.min(5, level));
     let roster: EnemyArchetype[];
@@ -5656,8 +8845,9 @@ export class AstroVoxEngine {
       roster = ['zirax_mech', 'zirax_mech', 'zirax_trooper', 'zirax_trooper', 'zirax_drone'];
     }
 
+    const activeFaction = this.wantedFactionId ?? this.getCurrentStarSystemConfig().controllingFaction;
     for (let i = 0; i < roster.length; i++) {
-      this.spawnSingleWantedUnit(roster[i], i);
+      this.spawnSingleWantedUnit(roster[i], i, activeFaction);
     }
 
     this.wantedLevel = clamped;
@@ -5669,10 +8859,11 @@ export class AstroVoxEngine {
 
     this.audio.playCrashAlarm();
     this.audio.playWarp();
+    const fName = ALL_FACTIONS[activeFaction].shortName.toUpperCase();
     this.showBanner(
       fromOrbitChase
-        ? `INTERCEPTADORES ORBITAIS ZIRAX (Procurado Nv. ${clamped})! Fuja para a Estação Polaris ou enfrente os caças!`
-        : `REFORÇOS ZIRAX NÍVEL ${clamped}: ${WANTED_LEVEL_LABELS[clamped]} (${roster.length} unidades) em combate!`,
+        ? `INTERCEPTADORES ORBITAIS (${fName} · Nv. ${clamped})! Fuja para a Estação ou enfrente os caças!`
+        : `REFORÇOS (${fName}) NÍVEL ${clamped}: ${WANTED_LEVEL_LABELS[clamped]} (${roster.length} unidades) em combate!`,
     );
     this.emitHud();
   }
@@ -5698,7 +8889,7 @@ export class AstroVoxEngine {
         this.wantedMaxTimer = 14;
         this.wantedTimer = 14;
         this.wantedReinforceTimer = 0;
-        this.showBanner('Sinal camuflado na zona segura — forças Zirax perderam sua posição!');
+        this.showBanner('Sinal camuflado na zona segura — forças perseguidoras perderam sua posição!');
         return;
       }
       this.wantedReinforceTimer = Math.max(0, this.wantedReinforceTimer - dt);
@@ -5737,7 +8928,6 @@ export class AstroVoxEngine {
       return;
     }
 
-    // Contact broken (player fled or entered Village / Polaris Station / Base light)
     this.wantedContactTimer += dt;
     if (inSafeHub || this.wantedContactTimer >= 2.2) {
       if (this.wantedState !== 'searching') {
@@ -5745,13 +8935,13 @@ export class AstroVoxEngine {
         this.wantedMaxTimer = inSafeHub ? 12 : 20 + this.wantedLevel * 2;
         this.wantedTimer = Math.min(this.wantedTimer || this.wantedMaxTimer, this.wantedMaxTimer);
         if (inSafeHub) {
-          this.showBanner('Zona Segura detectada! Ocultando rastro das forças Zirax...');
+          this.showBanner('Zona Segura detectada! Ocultando rastro das forças perseguidoras...');
         }
       }
       const decayRate = inSafeHub ? 2.8 : nearBaseLight ? 1.6 : 1.0;
       this.wantedTimer = Math.max(0, this.wantedTimer - dt * decayRate);
       if (this.wantedTimer <= 0) {
-        this.resetWantedLevel('Perseguição encerrada — você escapou das forças Zirax!');
+        this.resetWantedLevel('Perseguição encerrada — você despistou os perseguidores!');
         this.emitHud();
       }
     }
@@ -5762,27 +8952,39 @@ export class AstroVoxEngine {
     if (this.o2AlertCooldown > 0) this.o2AlertCooldown -= dt;
     if (this.thirstAlertCooldown > 0) this.thirstAlertCooldown -= dt;
     if (this.hungerAlertCooldown > 0) this.hungerAlertCooldown -= dt;
+    if (this.waterCollectCooldown > 0) this.waterCollectCooldown = Math.max(0, this.waterCollectCooldown - dt);
 
     const planet = PLANETS[this.planetId];
     const modDiff = this.modularDifficulty;
     const isOrbit = this.playfield === 'orbit';
+    if (isOrbit || this.inShip || this.inShipInterior) {
+      this.inWater = false;
+      this.isUnderwater = false;
+      this.canCollectWater = false;
+    } else {
+      this.canCollectWater =
+        this.inWater || this.world.isNearWater(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z, 2.7);
+    }
     const nearHubO2 = isOrbit
       ? Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28)
       : this.isInsideAnyVillageSafeZone(16);
 
     const nearO2 =
       this.inShip ||
+      this.inShipInterior ||
       nearHubO2 ||
       (!isOrbit && this.isNearCrashPodO2()) ||
       Boolean(this.activeShip?.hasO2Gen && this.isNearAnyShip()) ||
       (!isOrbit && this.world.isNearBlockSet(this.world.o2Generators, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10));
     const nearHydro =
-      !isOrbit &&
-      this.world.isNearBlockSet(this.world.hydroponics, this.playerPos.x, this.playerPos.y, this.playerPos.z, 9);
+      Boolean((this.inShipInterior || this.inShip) && this.activeShip?.hasHydroponics) ||
+      (!isOrbit &&
+        this.world.isNearBlockSet(this.world.hydroponics, this.playerPos.x, this.playerPos.y, this.playerPos.z, 9));
     const nearSolar =
       !isOrbit &&
       !isNight &&
       this.world.isNearBlockSet(this.world.solarPanels, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10.5);
+    const gridPowered = this.powerGridSnapshot.totalGenerationKw > 0 || this.powerGridSnapshot.batteryKwh > 5;
     const nearLamp =
       nearHubO2 ||
       (!isOrbit && this.world.isNearBlockSet(this.world.lamps, this.playerPos.x, this.playerPos.y, this.playerPos.z, 11));
@@ -5796,21 +8998,29 @@ export class AstroVoxEngine {
       this.energy = 100;
       this.miningCharge = 100;
     } else {
-      // 1. Oxygen (vacuum EVA in orbit drains faster unless inside ship or on Polaris Station)
+      // 1. Oxygen (breathable temperate worlds replenish O₂ on the surface; underwater & vacuum still drain O₂!)
       const sbVit = this.getActiveSkillBonuses();
       const maxO2 = this.getMaxOxygen();
-      if (nearO2) {
-        this.oxygen = Math.min(maxO2, this.oxygen + 15 * dt);
+      const breathableSurface = !isOrbit && !this.isUnderwater && Boolean(planet.breathableAtmosphere);
+      if ((nearO2 || breathableSurface) && !this.isUnderwater) {
+        const regenRate = nearO2 ? (gridPowered ? 22 : 15) : 18;
+        this.oxygen = Math.min(maxO2, this.oxygen + regenRate * dt);
       } else if (modDiff.o2DrainMult > 0) {
-        const o2Drain = isOrbit ? 1.15 : planet.o2DrainRate;
-        this.oxygen = Math.max(0, this.oxygen - o2Drain * modDiff.o2DrainMult * sbVit.o2DrainMult * dt);
+        const baseO2Drain = isOrbit ? 1.15 : planet.o2DrainRate > 0 ? planet.o2DrainRate : 0.78;
+        const underwaterMult = this.isUnderwater ? 1.55 : 1.0;
+        this.oxygen = Math.max(
+          0,
+          this.oxygen - baseO2Drain * underwaterMult * modDiff.o2DrainMult * sbVit.o2DrainMult * dt,
+        );
         const o2Pct = (this.oxygen / Math.max(1, maxO2)) * 100;
         if (this.oxygen <= 0) {
           this.damagePlayer(
             6.5 * dt,
             isOrbit
               ? 'Oxigênio esgotado no vácuo! Volte à nave ou à Estação Orbital Polaris.'
-              : 'Oxigênio esgotado! Volte à cápsula, Cidade, Gerador de O₂ ou minere Gelo.',
+              : this.isUnderwater
+                ? 'Sem ar debaixo d’água! Suba à superfície (Espaço) ou use um Tanque de O₂ (Z).'
+                : 'Oxigênio esgotado! Volte à cápsula, Cidade, Gerador de O₂ ou minere Gelo.',
             false,
           );
           if (this.o2AlertCooldown <= 0) {
@@ -5824,12 +9034,12 @@ export class AstroVoxEngine {
           this.showBanner(
             critical
               ? 'ALERTA CRÍTICO DE O₂! Oxigênio quase esgotado!'
-              : 'Aviso sonoro: O₂ baixo! Recarregue na Nave, Cidade, Gerador ou Gelo.',
+              : 'Aviso sonoro: O₂ baixo! Recarregue na Nave, Cidade, Gerador ou Tanque (Z).',
           );
         }
       }
 
-      // 2. Thirst (Sede) & Hunger (Fome)
+      // 2. Thirst (Sede) & Hunger (Fome) — temperate planets have gentler metabolism drain
       const movingHard =
         this.jetpackActive ||
         ((this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
@@ -5838,15 +9048,24 @@ export class AstroVoxEngine {
         !isOrbit && (this.planetId === 'vespera' || this.planetId === 'kronos' || this.planetId === 'solaris')
           ? 1.35
           : 1.0;
+      const climateMetabMult = !isOrbit ? (planet.metabolismMult ?? 1.0) : 1.0;
 
       if (nearHydro) {
-        this.thirst = Math.min(100, this.thirst + 6.5 * dt);
-        this.hunger = Math.min(100, this.hunger + 5.5 * dt);
+        const hydroWaterBoost = this.powerGridSnapshot.waterSupplyActive ? 1.5 : 1.0;
+        this.thirst = Math.min(100, this.thirst + 6.5 * hydroWaterBoost * dt);
+        this.hunger = Math.min(100, this.hunger + 5.5 * hydroWaterBoost * dt);
       } else {
         const thirstDrain =
-          (movingHard ? 0.62 : 0.36) * heatMult * modDiff.thirstDrainMult * sbVit.hungerThirstDrainMult;
+          (movingHard ? 0.62 : 0.36) *
+          heatMult *
+          climateMetabMult *
+          modDiff.thirstDrainMult *
+          sbVit.hungerThirstDrainMult;
         const hungerDrain =
-          (movingHard ? 0.42 : 0.25) * modDiff.hungerDrainMult * sbVit.hungerThirstDrainMult;
+          (movingHard ? 0.42 : 0.25) *
+          climateMetabMult *
+          modDiff.hungerDrainMult *
+          sbVit.hungerThirstDrainMult;
         if (thirstDrain > 0) this.thirst = Math.max(0, this.thirst - thirstDrain * dt);
         if (hungerDrain > 0) this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
       }
@@ -5889,41 +9108,56 @@ export class AstroVoxEngine {
         }
       }
 
-      // Natural health recovery when well-fed, hydrated, and oxygenated
+      // Natural health recovery when well-fed, hydrated, and oxygenated (faster on temperate breathable worlds)
       if (this.oxygen > maxO2 * 0.4 && this.thirst > 60 && this.hunger > 60) {
-        this.health = Math.min(maxHp, this.health + (nearO2 ? 4.0 : 1.6) * dt);
+        const regenHp = nearO2 ? 4.0 : breathableSurface ? 2.8 : 1.6;
+        this.health = Math.min(maxHp, this.health + regenHp * dt);
       }
 
-      // 3. Suit Energy, Solar Extractor Recharge & Parked Ship Solar Trickle
+      // 3. Suit Energy, Power Grid Extractor Recharge & Ship Reactor/Solar Fuel Regeneration
       if (!this.jetpackActive) {
-        const recharge = nearSolar ? 22 : this.inShip ? 18 : 4.2;
+        const recharge = gridPowered ? 26 : nearSolar ? 22 : this.inShip || this.inShipInterior ? 18 : 4.2;
         this.energy = Math.min(100, this.energy + recharge * dt);
       }
-      if ((nearSolar || (isOrbit && nearHubO2)) && this.miningCharge < 100) {
-        this.miningCharge = Math.min(100, this.miningCharge + 14 * dt);
+      if ((gridPowered || nearSolar || (isOrbit && nearHubO2)) && this.miningCharge < 100) {
+        this.miningCharge = Math.min(100, this.miningCharge + (gridPowered ? 18 : 14) * dt);
         this.syncHeldToolVisuals();
       }
     }
 
-    if (
-      this.activeShip?.hasSolar &&
-      (!isNight || isOrbit) &&
-      !this.inShip &&
-      this.activeShip.orbitalFuel < this.activeShip.maxOrbitalFuel
-    ) {
-      this.activeShip.orbitalFuel = Math.min(
-        this.activeShip.maxOrbitalFuel,
-        this.activeShip.orbitalFuel + 1.2 * dt,
-      );
+    if (this.activeShip && this.activeShip.orbitalFuel < this.activeShip.maxOrbitalFuel) {
+      let regenPerSec = 0;
+      if (this.activeShip.hasSolar && (!isNight || isOrbit) && !this.inShip) {
+        regenPerSec += 1.2 * (this.activeShip.solarCount ?? 1);
+      }
+      if ((this.activeShip.coalGenCount ?? 0) > 0 && (this.coalFuelSec > 0 || this.gameMode === 'creative')) {
+        regenPerSec += 0.9 * (this.activeShip.coalGenCount ?? 0);
+      }
+      if ((this.activeShip.fissionCount ?? 0) > 0 && (this.uraniumFuelSec > 0 || this.gameMode === 'creative')) {
+        regenPerSec += 2.0 * (this.activeShip.fissionCount ?? 0);
+      }
+      if ((this.activeShip.fusionCount ?? 0) > 0 && (this.deuteriumWaterSec > 0 || this.gameMode === 'creative')) {
+        regenPerSec += 4.5 * (this.activeShip.fusionCount ?? 0);
+      }
+      // Base grid surplus also charges parked ship nearby!
+      if (!this.inShip && this.isNearAnyShip() && this.powerGridSnapshot.netKw > 10) {
+        regenPerSec += Math.min(4.0, this.powerGridSnapshot.netKw * 0.025);
+      }
+      if (regenPerSec > 0) {
+        this.activeShip.orbitalFuel = Math.min(
+          this.activeShip.maxOrbitalFuel,
+          this.activeShip.orbitalFuel + regenPerSec * dt,
+        );
+      }
     }
 
     // 4. No Man's Sky-style Wanted Level state machine & Zirax Patrols
-    this.updateWantedSystem(dt, nearHubO2, nearLamp && !this.inShip);
+    this.updateWantedSystem(dt, nearHubO2, nearLamp && !this.inShip && !this.inShipInterior);
 
     if (!isOrbit && !this.inShip && this.wantedSuppressedTimer <= 0 && this.wantedLevel === 0) {
       this.droneSpawnTimer -= dt;
-      if (this.droneSpawnTimer <= 0 && this.drones.length < 3) {
-        this.droneSpawnTimer = 15 + Math.random() * 10;
+      if (this.droneSpawnTimer <= 0 && this.drones.length < 4) {
+        this.droneSpawnTimer = 14 + Math.random() * 9;
         const angle = Math.random() * Math.PI * 2;
         const dist = 22 + Math.random() * 14;
         const sx = this.playerPos.x + Math.cos(angle) * dist;
@@ -5941,12 +9175,16 @@ export class AstroVoxEngine {
             : roll < 0.62
               ? 'zirax_trooper'
               : 'zirax_drone';
-        const unit = createDroneModel(this.nextDroneId++, arch);
+        const unitFaction = this.pickSurfaceUnitFaction();
+        const unit = createDroneModel(this.nextDroneId++, arch, unitFaction);
         this.applyEnemyDifficultyScaling(unit);
         const sy = this.world.getTerrainHeight(sx, sz) + (unit.grounded ? 1.0 : 4.4);
         unit.group.position.set(sx, sy, sz);
         unit.patrolCenter.set(sx, sy, sz);
-        unit.provoked = false;
+        unit.provoked =
+          unitFaction === 'piratas'
+            ? modDiff.enemyAggression !== 'passive'
+            : isFactionHostileToPlayer(unitFaction, this.factionStandings);
         this.scene.add(unit.group);
         this.drones.push(unit);
       }
@@ -5957,12 +9195,16 @@ export class AstroVoxEngine {
 
     for (let i = this.drones.length - 1; i >= 0; i--) {
       const d = this.drones[i];
+      if (!d) continue;
+      const isPirate = d.factionId === 'piratas';
+      const factionDef = ALL_FACTIONS[d.factionId];
+
       if (!d.grounded) {
         d.ring.rotation.z += dt * (d.provoked ? 3.8 : 1.4);
       }
       d.orbitAngle += dt * (d.provoked ? (d.grounded ? 0.55 : 0.95) : 0.3);
 
-      // Despawn distant surface units as player explores immense terrain (dungeon & orbital site guards stay managed by their updaters)
+      // Despawn distant surface units as player explores immense terrain
       const maxDespawnDist = d.provoked && this.wantedLevel > 0 ? 115 : 78;
       if (!isOrbit && !d.dungeonId && !d.orbitalSiteId && d.group.position.distanceTo(this.playerPos) > maxDespawnDist) {
         this.scene.remove(d.group);
@@ -5970,13 +9212,19 @@ export class AstroVoxEngine {
         continue;
       }
 
-      // Compute voxel line-of-sight from enemy sensor to player eye/cockpit (blocks shots & sight through terrain/caves/walls)
+      // Compute voxel line-of-sight from enemy sensor to player eye/cockpit
       _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
       const hasLineOfSight = isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
 
-      // Modular Aggression mode: Aggressive auto-provokes nearby patrols with clear LOS outside safe zones; Passive stays peaceful
+      // Standing & Aggression rules:
+      // - Pirates are ALWAYS hostile to everyone (except passive mode)
+      // - Human factions start neutral, turn hostile if standing <= -25 OR provoked by player
       if (modDiff.enemyAggression === 'passive') {
         d.provoked = false;
+      } else if (isPirate) {
+        d.provoked = true;
+      } else if (isFactionHostileToPlayer(d.factionId, this.factionStandings)) {
+        d.provoked = true;
       } else if (
         modDiff.enemyAggression === 'aggressive' &&
         !d.provoked &&
@@ -5989,23 +9237,52 @@ export class AstroVoxEngine {
         }
       }
 
+      // Pirates vs Human Factions mutual warfare:
+      // Pirates attack nearest Human Faction unit OR Player; Human Factions attack nearby Pirates!
+      let npcTarget: SentinelDrone | null = null;
+      let npcTargetDist = Infinity;
+      if (modDiff.enemyAggression !== 'passive') {
+        const npcEngageRange = isOrbit ? 68 : 36;
+        for (const other of this.drones) {
+          if (other === d || other.hp <= 0) continue;
+          const areEnemies =
+            (isPirate && other.factionId !== 'piratas') ||
+            (!isPirate && other.factionId === 'piratas');
+          if (!areEnemies) continue;
+          const distOther = d.group.position.distanceTo(other.group.position);
+          if (distOther < npcEngageRange && distOther < npcTargetDist) {
+            npcTargetDist = distOther;
+            npcTarget = other;
+          }
+        }
+      }
+
+      const playerDist = d.group.position.distanceTo(refCombatPos);
+      const canTargetPlayer =
+        d.provoked &&
+        this.gameMode !== 'creative' &&
+        (Boolean(d.dungeonId) || (!nearHubO2 && !(nearLamp && !this.inShip)));
+      // Pick closest hostile target: NPC rival (Pirate <-> Human Faction) or Player
+      const fightNpcInsteadOfPlayer =
+        npcTarget !== null && (!canTargetPlayer || npcTargetDist < playerDist - 2);
+
       if (d.hitFlash > 0) {
         d.hitFlash -= dt;
         d.eyeMat.color.setHex(0xffffff);
         d.eyeMat.emissive.setHex(0xffffff);
-      } else if (d.provoked) {
-        d.eyeMat.color.setHex(0xf43f5e);
-        d.eyeMat.emissive.setHex(0xe11d48);
+      } else if (isPirate || d.provoked || fightNpcInsteadOfPlayer) {
+        d.eyeMat.color.setHex(isPirate ? 0xff3b3b : 0xf43f5e);
+        d.eyeMat.emissive.setHex(isPirate ? 0xdc2626 : 0xe11d48);
       } else {
-        d.eyeMat.color.setHex(0x38bdf8);
-        d.eyeMat.emissive.setHex(0x0284c7);
+        d.eyeMat.color.setHex(factionDef.visorHex);
+        d.eyeMat.emissive.setHex(factionDef.accentHex);
       }
 
       const prevX = d.group.position.x;
       const prevZ = d.group.position.z;
 
-      // NEUTRAL / PASSIVE BEHAVIOR: Patrol peacefully
-      if (!d.provoked || this.gameMode === 'creative') {
+      // NEUTRAL / PASSIVE BEHAVIOR: Patrol peacefully when neither provoked by player nor fighting pirates
+      if (!canTargetPlayer && !fightNpcInsteadOfPlayer) {
         const patrolRadius = d.dungeonId
           ? 3.2
           : d.archetype === 'zirax_space_drone'
@@ -6045,14 +9322,8 @@ export class AstroVoxEngine {
         continue;
       }
 
-      // PROVOKED BEHAVIOR (Surface/Orbital patrols vs Underground Dungeon Guardians)
-      const targetPos = refCombatPos;
-      if (!d.dungeonId && (nearHubO2 || (nearLamp && !this.inShip))) {
-        if (!d.grounded && !isOrbit) {
-          d.group.position.y += 3.5 * dt;
-        }
-        continue;
-      }
+      // COMBAT BEHAVIOR (against Player OR Pirate <-> Human Faction firefight!)
+      const targetPos = fightNpcInsteadOfPlayer && npcTarget ? npcTarget.group.position : refCombatPos;
 
       const engageDist = d.dungeonId
         ? 4.2
@@ -6084,7 +9355,6 @@ export class AstroVoxEngine {
       d.group.position.y = THREE.MathUtils.damp(d.group.position.y, desiredY, d.grounded ? 8 : 2.2, dt);
       d.group.position.z = THREE.MathUtils.damp(d.group.position.z, desiredZ, chaseRate, dt);
 
-      // Strictly prevent surface units from clipping underneath terrain into caves/tunnels
       if (!isOrbit && !d.dungeonId && d.archetype !== 'zirax_space_drone') {
         const minSurfaceY =
           this.world.getTerrainHeight(d.group.position.x, d.group.position.z) + (d.grounded ? 0.95 : 2.4);
@@ -6103,9 +9373,10 @@ export class AstroVoxEngine {
         d.rightLeg.rotation.x = -swing;
       }
 
-      // Recompute LOS after enemy movement before allowing attack windup or hit
       _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
-      const canSeeTarget = isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
+      const canSeeTarget = fightNpcInsteadOfPlayer
+        ? isOrbit || this.world.hasLineOfSight(_vec3A, targetPos)
+        : isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
 
       const distToTarget = d.group.position.distanceTo(targetPos);
       const sameElevation = !d.dungeonId || Math.abs(targetPos.y - d.group.position.y) < 5.5;
@@ -6115,7 +9386,7 @@ export class AstroVoxEngine {
           ? 36
           : d.archetype === 'zirax_mech'
             ? 22
-            : 15;
+            : 18;
       if (canSeeTarget && sameElevation && distToTarget < fireRange) {
         d.cooldown -= dt;
         if (d.cooldown <= 0.8 && d.cooldown > 0) {
@@ -6123,17 +9394,44 @@ export class AstroVoxEngine {
           d.eye.scale.setScalar(1 + d.windup * 0.9);
           d.eyeMat.emissiveIntensity = 2 + d.windup * 5;
         } else if (d.cooldown <= 0) {
-          d.cooldown = d.archetype === 'zirax_mech' ? 2.8 : 3.2 + Math.random() * 1.1;
+          d.cooldown = d.archetype === 'zirax_mech' ? 2.8 : 3.0 + Math.random() * 1.1;
           d.windup = 0;
           d.eye.scale.setScalar(1);
           d.eyeMat.emissiveIntensity = 1.8;
-          if (canSeeTarget && distToTarget < fireRange - 1.5) {
-            const dmg = this.inShip ? Math.round(d.damage * 0.5) : d.damage;
-            this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`, true);
+          if (canSeeTarget && distToTarget < fireRange - 1.0) {
+            if (fightNpcInsteadOfPlayer && npcTarget) {
+              // Faction vs Pirate firefight!
+              npcTarget.hp -= Math.max(1, Math.round(d.damage * 0.16));
+              npcTarget.hitFlash = 0.16;
+              this.particles.burst(
+                npcTarget.group.position.x,
+                npcTarget.group.position.y + 1.0,
+                npcTarget.group.position.z,
+                factionDef.color,
+                10,
+              );
+              if (npcTarget.hp <= 0) {
+                const deadIdx = this.drones.indexOf(npcTarget);
+                if (deadIdx >= 0) {
+                  this.particles.burst(
+                    npcTarget.group.position.x,
+                    npcTarget.group.position.y + 1.0,
+                    npcTarget.group.position.z,
+                    '#f97316',
+                    22,
+                  );
+                  this.scene.remove(npcTarget.group);
+                  this.drones.splice(deadIdx, 1);
+                  if (deadIdx < i) i--;
+                }
+              }
+            } else {
+              const dmg = this.inShip ? Math.round(d.damage * 0.5) : d.damage;
+              this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`, true);
+            }
           }
         }
       } else {
-        // Target blocked by terrain, cave roof, or base wall: cancel charge & never pre-fire through cover
         d.windup = 0;
         d.eye.scale.setScalar(1);
         d.eyeMat.emissiveIntensity = 1.6;
@@ -6204,9 +9502,17 @@ export class AstroVoxEngine {
       _colorA.lerp(_colorB.setHex(0x02040b), orbitBlend);
     }
 
-    (this.scene.background as THREE.Color).copy(_colorA);
-    this.fog.color.copy(_colorA);
-    this.fog.density = THREE.MathUtils.lerp(cfg.fogDensity * 0.78, 0.0012, orbitBlend);
+    if (this.isUnderwater && !this.inShip) {
+      const wt = cfg.waterTint;
+      _colorA.setRGB(wt[0] * 0.14, wt[1] * 0.24, wt[2] * 0.34);
+      (this.scene.background as THREE.Color).copy(_colorA);
+      this.fog.color.copy(_colorA);
+      this.fog.density = 0.056;
+    } else {
+      (this.scene.background as THREE.Color).copy(_colorA);
+      this.fog.color.copy(_colorA);
+      this.fog.density = THREE.MathUtils.lerp(cfg.fogDensity * 0.78, 0.0012, orbitBlend);
+    }
 
     this.sunLight.intensity = 0.28 + dayFactor * 1.48;
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.3 + dayFactor * 0.54, 0.35, orbitBlend);
@@ -6218,22 +9524,74 @@ export class AstroVoxEngine {
   }
 
   private updateRemoteAstronauts(dt: number) {
-    for (const mesh of this.remoteMeshes.values()) {
-      if (!mesh.group.visible) continue;
-      const prevX = mesh.group.position.x;
-      const prevZ = mesh.group.position.z;
+    const ownId = this.getOwnSharedShipId();
+    for (const [id, mesh] of this.remoteMeshes) {
+      const meta = this.remotePlayersMeta.get(id);
+      if (!meta) continue;
+      const sameSpace =
+        meta.planetId === this.planetId && (meta.playfield ?? 'planet') === this.playfield && this.phase !== 'intro';
+      mesh.group.visible = sameSpace;
+      if (!sameSpace) continue;
 
-      mesh.group.position.x = THREE.MathUtils.damp(mesh.group.position.x, mesh.targetPos.x, 10, dt);
-      mesh.group.position.y = THREE.MathUtils.damp(mesh.group.position.y, mesh.targetPos.y, 10, dt);
-      mesh.group.position.z = THREE.MathUtils.damp(mesh.group.position.z, mesh.targetPos.z, 10, dt);
+      let localSpeed = 0;
+      const aboardId = meta.aboardShipId;
+      let shipMesh: ModularShipEntity | null = null;
+      if (aboardId) {
+        if (ownId && aboardId === ownId && this.modularShipMesh) {
+          shipMesh = this.modularShipMesh;
+        } else {
+          shipMesh = this.remoteShips.get(aboardId)?.mesh ?? null;
+        }
+      }
 
-      let diff = mesh.targetYaw - mesh.group.rotation.y;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      mesh.group.rotation.y += diff * (1 - Math.exp(-10 * dt));
+      if (shipMesh && shipMesh.group.visible) {
+        // Lock remote crewmate smoothly into the ship's local frame (zero drift while flying & turning!)
+        let loc = this.remoteLocalOffsets.get(id);
+        const tlx = meta.shipLocalX ?? 0;
+        const tly = meta.shipLocalY ?? 1.05;
+        const tlz = meta.shipLocalZ ?? 0;
+        const tlyaw = meta.shipLocalYaw ?? 0;
+        if (!loc) {
+          loc = { x: tlx, y: tly, z: tlz, yaw: tlyaw };
+          this.remoteLocalOffsets.set(id, loc);
+        }
+        const prevLx = loc.x;
+        const prevLz = loc.z;
+        loc.x = THREE.MathUtils.damp(loc.x, tlx, 12, dt);
+        loc.y = THREE.MathUtils.damp(loc.y, tly, 12, dt);
+        loc.z = THREE.MathUtils.damp(loc.z, tlz, 12, dt);
+        let ldiff = tlyaw - loc.yaw;
+        while (ldiff > Math.PI) ldiff -= Math.PI * 2;
+        while (ldiff < -Math.PI) ldiff += Math.PI * 2;
+        loc.yaw += ldiff * (1 - Math.exp(-12 * dt));
 
-      const moved = Math.hypot(mesh.group.position.x - prevX, mesh.group.position.z - prevZ) / Math.max(dt, 0.001);
-      if (moved > 0.4 && !mesh.jetpackActive) {
+        const shipYaw = shipMesh.group.rotation.y;
+        const cosS = Math.cos(shipYaw);
+        const sinS = Math.sin(shipYaw);
+        const sp = shipMesh.group.position;
+        mesh.group.position.set(
+          sp.x + loc.x * cosS + loc.z * sinS,
+          sp.y + loc.y,
+          sp.z - loc.x * sinS + loc.z * cosS,
+        );
+        mesh.group.rotation.y = shipYaw + loc.yaw;
+        localSpeed = meta.inShip ? 0 : Math.hypot(loc.x - prevLx, loc.z - prevLz) / Math.max(dt, 0.001);
+      } else {
+        const prevX = mesh.group.position.x;
+        const prevZ = mesh.group.position.z;
+
+        mesh.group.position.x = THREE.MathUtils.damp(mesh.group.position.x, mesh.targetPos.x, 10, dt);
+        mesh.group.position.y = THREE.MathUtils.damp(mesh.group.position.y, mesh.targetPos.y, 10, dt);
+        mesh.group.position.z = THREE.MathUtils.damp(mesh.group.position.z, mesh.targetPos.z, 10, dt);
+
+        let diff = mesh.targetYaw - mesh.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        mesh.group.rotation.y += diff * (1 - Math.exp(-10 * dt));
+        localSpeed = Math.hypot(mesh.group.position.x - prevX, mesh.group.position.z - prevZ) / Math.max(dt, 0.001);
+      }
+
+      if (localSpeed > 0.4 && !mesh.jetpackActive && !meta.inShip) {
         mesh.walkPhase += dt * 9;
         const swing = Math.sin(mesh.walkPhase) * 0.55;
         mesh.leftLeg.rotation.x = swing;
@@ -6247,15 +9605,232 @@ export class AstroVoxEngine {
         mesh.rightArm.rotation.x = THREE.MathUtils.damp(mesh.rightArm.rotation.x, 0, 8, dt);
       }
 
-      mesh.jetFlame.visible = mesh.jetpackActive;
+      mesh.jetFlame.visible = mesh.jetpackActive && !aboardId;
     }
+  }
+
+  private getPlanetSolarFactor(): number {
+    if (this.playfield === 'orbit') return 1.4;
+    if (this.planetId === 'solaris') return 1.55;
+    if (this.planetId === 'kronos') return 1.45;
+    if (this.planetId === 'vespera') return 1.25;
+    if (this.planetId === 'gliese') return 0.72;
+    if (this.planetId === 'nyx') return 0.55;
+    return 1.0;
+  }
+
+  private getPlanetWindFactor(): number {
+    if (this.playfield === 'orbit') return 0;
+    if (this.planetId === 'aether') return 1.55;
+    if (this.planetId === 'thalassa') return 1.3;
+    if (this.planetId === 'verdantia') return 1.25;
+    if (this.planetId === 'gliese') return 1.15;
+    if (this.planetId === 'nyx') return 0.5;
+    if (this.planetId === 'kronos') return 0.75;
+    return 1.0;
+  }
+
+  private syncWindTurbineProps(dt: number, windSpeedPct: number) {
+    const isPlanet = this.playfield === 'planet';
+    const activeKeys = isPlanet ? this.world.windTurbines : new Set<string>();
+
+    for (const [key, prop] of this.windTurbineProps) {
+      if (!activeKeys.has(key)) {
+        this.scene.remove(prop.root);
+        prop.dispose();
+        this.windTurbineProps.delete(key);
+      }
+    }
+
+    if (!isPlanet) return;
+
+    const spinRate = 0.85 + windSpeedPct * 0.062;
+    for (const key of activeKeys) {
+      let prop = this.windTurbineProps.get(key);
+      if (!prop) {
+        const [bx, by, bz] = key.split(',').map(Number);
+        prop = createWindTurbineRotorMesh();
+        prop.root.position.set(bx + 0.5, by + 1.0, bz + 0.5);
+        this.scene.add(prop.root);
+        this.windTurbineProps.set(key, prop);
+      }
+      prop.rotor.rotation.z -= dt * spinRate;
+    }
+  }
+
+  /** Simulates Solar, Wind, Hydroelectric, Coal, Nuclear Fission, and Nuclear Fusion power + water coupling */
+  private updatePowerAndWaterGrid(dt: number, timeOfDay: number, isNight: boolean) {
+    const isOrbit = this.playfield === 'orbit';
+    const isShipCtx = Boolean(this.activeShip && (this.inShip || this.inShipInterior));
+    const solarFactor = this.getPlanetSolarFactor();
+    const windFactor = this.getPlanetWindFactor();
+    const sunElev = isOrbit ? 1.0 : Math.max(0, Math.sin((timeOfDay - 0.25) * Math.PI * 2));
+    const sunEfficiencyPct = Math.round(Math.min(155, sunElev * solarFactor * 100));
+    const windSpeedPct = isOrbit ? 0 : Math.round(Math.min(160, (55 + Math.sin(timeOfDay * 18) * 18) * windFactor));
+
+    this.syncWindTurbineProps(dt, windSpeedPct);
+
+    let solarPanelsCount = 0;
+    let windTurbinesCount = 0;
+    let waterPumpsCount = 0;
+    let activeWaterPumps = 0;
+    let coalGensCount = 0;
+    let fissionReactorsCount = 0;
+    let fusionReactorsCount = 0;
+    let windRawKw = 0;
+    let demandKw = 0;
+
+    if (isShipCtx && this.activeShip) {
+      solarPanelsCount = this.activeShip.solarCount ?? (this.activeShip.hasSolar ? 1 : 0);
+      coalGensCount = this.activeShip.coalGenCount ?? 0;
+      fissionReactorsCount = this.activeShip.fissionCount ?? 0;
+      fusionReactorsCount = this.activeShip.fusionCount ?? 0;
+      if (this.activeShip.hasO2Gen) demandKw += 6;
+      if (this.activeShip.hasHydroponics) demandKw += 8;
+      if (this.activeShip.hasCraftingBench) demandKw += 4;
+      demandKw += this.activeShip.thrusterCount * 2;
+    } else if (!isOrbit) {
+      const scanRadiusSq = 38 * 38;
+      const inRange = (key: string): [number, number, number] | null => {
+        const [bx, by, bz] = key.split(',').map(Number);
+        const dx = bx + 0.5 - this.playerPos.x;
+        const dy = by + 0.5 - this.playerPos.y;
+        const dz = bz + 0.5 - this.playerPos.z;
+        return dx * dx + dy * dy + dz * dz <= scanRadiusSq ? [bx, by, bz] : null;
+      };
+
+      for (const k of this.world.solarPanels) {
+        if (inRange(k)) solarPanelsCount++;
+      }
+      for (const k of this.world.windTurbines) {
+        const pos = inRange(k);
+        if (!pos) continue;
+        windTurbinesCount++;
+        const openSky = !this.world.isSolidAt(pos[0], pos[1] + 1, pos[2]) && !this.world.isSolidAt(pos[0], pos[1] + 2, pos[2]);
+        if (openSky) {
+          const altBonus = Math.min(1.8, 0.85 + Math.max(0, pos[1] - 10) * 0.05);
+          windRawKw += 18 * windFactor * altBonus * (0.85 + 0.3 * (windSpeedPct / 100));
+        }
+      }
+      for (const k of this.world.waterPumps) {
+        const pos = inRange(k);
+        if (!pos) continue;
+        waterPumpsCount++;
+        if (this.world.isWaterNearBlock(pos[0], pos[1], pos[2], 3)) {
+          activeWaterPumps++;
+        }
+      }
+      for (const k of this.world.coalGenerators) {
+        if (inRange(k)) coalGensCount++;
+      }
+      for (const k of this.world.fissionReactors) {
+        if (inRange(k)) fissionReactorsCount++;
+      }
+      for (const k of this.world.fusionReactors) {
+        if (inRange(k)) fusionReactorsCount++;
+      }
+      for (const k of this.world.o2Generators) {
+        if (inRange(k)) demandKw += 6;
+      }
+      for (const k of this.world.hydroponics) {
+        if (inRange(k)) demandKw += 8;
+      }
+      for (const k of this.world.lamps) {
+        if (inRange(k)) demandKw += 2;
+      }
+      for (const k of this.world.craftingBenches) {
+        if (inRange(k)) demandKw += 4;
+      }
+    }
+
+    const waterSupplyActive =
+      activeWaterPumps > 0 ||
+      Boolean(isShipCtx && (this.activeShip?.hasHydroponics || this.deuteriumWaterSec > 0));
+    const isCreative = this.gameMode === 'creative';
+
+    const solarKw = Math.round(solarPanelsCount * 14 * (isOrbit ? 1.4 : isNight ? 0 : sunElev * solarFactor));
+    const windKw = Math.round(windRawKw);
+    const hydroKw = activeWaterPumps * 18;
+
+    let coalKw = 0;
+    const coalSteamBoost = waterSupplyActive && coalGensCount > 0;
+    if (coalGensCount > 0 && (this.coalFuelSec > 0 || isCreative)) {
+      if (!isCreative) this.coalFuelSec = Math.max(0, this.coalFuelSec - dt * coalGensCount);
+      coalKw = coalGensCount * (waterSupplyActive ? 58 : 45);
+    }
+
+    let fissionKw = 0;
+    const fissionWaterCooled = waterSupplyActive || Boolean(isShipCtx && this.activeShip?.hasO2Gen);
+    if (fissionReactorsCount > 0 && (this.uraniumFuelSec > 0 || isCreative)) {
+      if (!isCreative) this.uraniumFuelSec = Math.max(0, this.uraniumFuelSec - dt * fissionReactorsCount);
+      const targetTemp = fissionWaterCooled ? 46 : 94;
+      this.fissionTempC = THREE.MathUtils.damp(this.fissionTempC, targetTemp, 1.4, dt);
+      fissionKw = fissionReactorsCount * (fissionWaterCooled ? 140 : 84);
+    } else {
+      this.fissionTempC = THREE.MathUtils.damp(this.fissionTempC, 26, 1.5, dt);
+    }
+
+    let fusionKw = 0;
+    const fusionIgnited = fusionReactorsCount > 0 && (this.deuteriumWaterSec > 0 || isCreative);
+    if (fusionIgnited) {
+      if (!isCreative) this.deuteriumWaterSec = Math.max(0, this.deuteriumWaterSec - dt * fusionReactorsCount);
+      fusionKw = fusionReactorsCount * 350;
+    }
+
+    const totalGenerationKw = solarKw + windKw + hydroKw + coalKw + fissionKw + fusionKw;
+    const netKw = totalGenerationKw - demandKw;
+    const maxBatteryKwh =
+      100 +
+      solarPanelsCount * 15 +
+      windTurbinesCount * 15 +
+      waterPumpsCount * 20 +
+      (coalGensCount + fissionReactorsCount + fusionReactorsCount) * 60;
+
+    if (isCreative) {
+      this.gridBatteryKwh = maxBatteryKwh;
+    } else if (netKw >= 0) {
+      this.gridBatteryKwh = Math.min(maxBatteryKwh, this.gridBatteryKwh + netKw * dt * 0.14);
+    } else {
+      this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh + netKw * dt * 0.12);
+    }
+
+    this.powerGridSnapshot = {
+      context: isShipCtx ? 'ship' : 'base',
+      solarKw,
+      windKw,
+      hydroKw,
+      coalKw,
+      fissionKw,
+      fusionKw,
+      totalGenerationKw,
+      totalDemandKw: demandKw,
+      netKw,
+      batteryKwh: Math.round(this.gridBatteryKwh),
+      maxBatteryKwh,
+      waterSupplyActive,
+      waterPumpsCount,
+      windTurbinesCount,
+      solarPanelsCount,
+      coalGensCount,
+      fissionReactorsCount,
+      fusionReactorsCount,
+      coalFuelSec: Math.ceil(this.coalFuelSec),
+      uraniumFuelSec: Math.ceil(this.uraniumFuelSec),
+      deuteriumWaterSec: Math.ceil(this.deuteriumWaterSec),
+      fissionTempC: Math.round(this.fissionTempC),
+      fissionWaterCooled,
+      coalSteamBoost,
+      fusionIgnited,
+      windSpeedPct,
+      sunEfficiencyPct,
+    };
   }
 
   private emitHud() {
     const timeOfDay = this.getTimeOfDay();
     const isNight = Math.sin((timeOfDay - 0.25) * Math.PI * 2) < -0.05;
     const hitDef = this.currentTarget ? BLOCK_DEFS[this.currentTarget.blockId] : null;
-    const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[1];
+    const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[0];
     const levelMineMult =
       getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
     const effectiveHardness =
@@ -6274,7 +9849,7 @@ export class AstroVoxEngine {
       distance: Math.round(Math.hypot(p.x - this.playerPos.x, p.z - this.playerPos.z)),
     }));
 
-    if (!this.inShip && this.phase === 'playing') {
+    if (!this.inShip && !this.inShipInterior && this.phase === 'playing') {
       this.nearbyBuildableShip = this.world.findNearestBuildableShip(
         this.playerPos.x,
         this.playerPos.y,
@@ -6292,6 +9867,21 @@ export class AstroVoxEngine {
           thrusterCount: this.activeShip.thrusterCount,
           jumpDriveCount: this.activeShip.jumpDriveCount,
           cargoPodCount: this.activeShip.cargoPodCount,
+          hasO2Gen: this.activeShip.hasO2Gen,
+          hasCraftingBench: Boolean(this.activeShip.hasCraftingBench),
+          hasHydroponics: Boolean(this.activeShip.hasHydroponics),
+          hasDoor: Boolean(this.activeShip.hasDoor),
+          reactorCount:
+            (this.activeShip.coalGenCount ?? 0) +
+            (this.activeShip.fissionCount ?? 0) +
+            (this.activeShip.fusionCount ?? 0),
+          fusionCount: this.activeShip.fusionCount ?? 0,
+          interiorWalkableCount: this.activeShip.interiorWalkableCount ?? 0,
+          shipPowerKw:
+            (this.activeShip.solarCount ?? (this.activeShip.hasSolar ? 1 : 0)) * 14 +
+            (this.activeShip.coalGenCount ?? 0) * 45 +
+            (this.activeShip.fissionCount ?? 0) * 140 +
+            (this.activeShip.fusionCount ?? 0) * 350,
           cargoUsed: this.getShipCargoUsed(this.activeShip.cargo),
           cargoCapacity: this.activeShip.cargoCapacity,
           orbitalFuel: Math.round(this.activeShip.orbitalFuel),
@@ -6355,12 +9945,14 @@ export class AstroVoxEngine {
       ? Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28)
       : this.isInsideAnyVillageSafeZone(16);
 
-    const targetInteractable: 'crafting_bench' | 'storage_crate' | null =
-      !isOrbit && !this.inShip && this.currentTarget?.blockId === BlockId.CRAFTING_BENCH
+    const targetInteractable: 'crafting_bench' | 'storage_crate' | 'power_block' | null =
+      !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.CRAFTING_BENCH
         ? 'crafting_bench'
-        : !isOrbit && !this.inShip && this.currentTarget?.blockId === BlockId.STORAGE_CRATE
+        : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.STORAGE_CRATE
           ? 'storage_crate'
-          : null;
+          : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget && this.isPowerBlock(this.currentTarget.blockId)
+            ? 'power_block'
+            : null;
 
     const openStorageRaw = this.openStorageKey ? this.storages.get(this.openStorageKey) || null : null;
     const openStorage: StorageContainerData | null = openStorageRaw
@@ -6473,8 +10065,12 @@ export class AstroVoxEngine {
           const score = (d.provoked ? 0 : 12) + dist - dot * 10;
           if (score < bestScore) {
             bestScore = score;
+            const fDef = ALL_FACTIONS[d.factionId];
             targetedEnemy = {
               name: d.displayName,
+              factionId: d.factionId,
+              factionName: fDef.shortName,
+              factionColor: fDef.color,
               hp: Math.max(0, Math.ceil(d.hp)),
               maxHp: d.maxHp,
               provoked: d.provoked,
@@ -6524,13 +10120,15 @@ export class AstroVoxEngine {
 
     const nearBaseO2Flag =
       this.inShip ||
+      this.inShipInterior ||
       nearHubO2 ||
       (!isOrbit && this.isNearCrashPodO2()) ||
       Boolean(this.activeShip?.hasO2Gen && this.isNearAnyShip()) ||
       (!isOrbit && this.world.isNearBlockSet(this.world.o2Generators, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10));
     const nearHydroFlag =
-      !isOrbit &&
-      this.world.isNearBlockSet(this.world.hydroponics, this.playerPos.x, this.playerPos.y, this.playerPos.z, 9);
+      Boolean((this.inShipInterior || this.inShip) && this.activeShip?.hasHydroponics) ||
+      (!isOrbit &&
+        this.world.isNearBlockSet(this.world.hydroponics, this.playerPos.x, this.playerPos.y, this.playerPos.z, 9));
     const maxO2Val = this.getMaxOxygen();
     const o2Pct = (this.oxygen / Math.max(1, maxO2Val)) * 100;
     const isCreative = this.gameMode === 'creative';
@@ -6561,6 +10159,8 @@ export class AstroVoxEngine {
               : 'ok',
     };
 
+    const currentSysCfg = this.getCurrentStarSystemConfig();
+
     this.callbacks.onHudUpdate({
       gameMode: this.gameMode,
       difficulty: this.difficulty,
@@ -6577,6 +10177,11 @@ export class AstroVoxEngine {
       lastDeathLevelLoss: this.lastDeathLevelLoss,
       angelitas: this.angelitas,
       credits: this.credits,
+      factionStandings: { ...this.factionStandings },
+      activeMissions: this.activeMissions.map((m) => ({ ...m })),
+      completedMissionsCount: this.completedMissionsCount,
+      tradeCargo: { ...this.tradeCargo },
+      currentSystemId: currentSysCfg.id,
       maxHealth: this.getMaxHealth(),
       health: Math.round(this.health),
       oxygen: Math.round(this.oxygen),
@@ -6587,12 +10192,32 @@ export class AstroVoxEngine {
       energy: Math.round(this.energy),
       waterCount: this.waterCount,
       foodCount: this.foodCount,
+      o2TankCount: this.o2TankCount,
+      plantedCropCount: Array.from(this.plantedCrops.values()).filter((c) => c.planetId === this.planetId).length,
+      matureCropCount: Array.from(this.plantedCrops.values()).filter(
+        (c) => c.planetId === this.planetId && c.progress >= 1,
+      ).length,
+      targetedCrop: this.targetedCrop,
       activeTool: this.activeTool,
+      holdingMultitool: this.isHoldingMultitool(),
       miningTier: this.miningTier,
       miningCharge: Math.round(this.miningCharge),
       energyCellCount: this.energyCellCount,
       weaponTier: this.weaponTier,
       ammoCount: this.ammoCount,
+      weaponsArsenal: this.weaponsArsenal.map((w) => ({ ...w })),
+      equippedWeaponId: this.getSelectedHotbarWeapon()?.id ?? this.equippedWeaponId,
+      armorLoadout: {
+        helmet: this.armorLoadout.helmet ? { ...this.armorLoadout.helmet } : null,
+        chest: this.armorLoadout.chest ? { ...this.armorLoadout.chest } : null,
+        legs: this.armorLoadout.legs ? { ...this.armorLoadout.legs } : null,
+        boots: this.armorLoadout.boots ? { ...this.armorLoadout.boots } : null,
+      },
+      armorBonuses: this.getArmorBonuses(),
+      breathableAtmosphere: !isOrbit && Boolean(PLANETS[this.planetId]?.breathableAtmosphere),
+      climateLabel: isOrbit
+        ? 'Vácuo Orbital · -270°C'
+        : PLANETS[this.planetId]?.climateLabel ?? PLANETS[this.planetId]?.atmosphere ?? 'Padrão',
       playfield: this.playfield,
       canExitAtmosphere,
       canReenterPlanet,
@@ -6601,6 +10226,7 @@ export class AstroVoxEngine {
       targetedEnemy,
       wantedLevel: this.wantedLevel,
       wantedState: this.wantedState,
+      wantedFactionId: this.wantedFactionId,
       wantedTimer: Math.ceil(this.wantedTimer),
       wantedMaxTimer: this.wantedMaxTimer,
       wantedHostilesRemaining: this.drones.filter((d) => d.provoked && !d.dungeonId && !d.orbitalSiteId).length,
@@ -6635,6 +10261,10 @@ export class AstroVoxEngine {
       trackedMarkerId: this.trackedMarkerId,
       jetpackActive: this.jetpackActive,
       inShip: this.inShip,
+      inShipInterior: this.inShipInterior,
+      shipInteriorPrompt: this.inShipInterior ? this.shipInteriorPrompt : null,
+      boardedShip: this.getBoardedShipHud(),
+      nearRemoteShipName: this.findNearestRemoteShip()?.info.ownerName ?? null,
       nearShip: this.isNearAnyShip(),
       nearBaseO2: nearBaseO2Flag,
       nearHydroponics: nearHydroFlag,
@@ -6642,6 +10272,7 @@ export class AstroVoxEngine {
         !isOrbit &&
         !isNight &&
         this.world.isNearBlockSet(this.world.solarPanels, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10.5),
+      powerGrid: { ...this.powerGridSnapshot },
       planetId: this.planetId,
       currentBiomeName: isOrbit
         ? 'Espaço Orbital'
@@ -6653,6 +10284,9 @@ export class AstroVoxEngine {
         !isOrbit &&
         !this.inShip &&
         this.world.isPointUnderground(this.playerPos.x, this.playerPos.y, this.playerPos.z),
+      inWater: this.inWater,
+      isUnderwater: this.isUnderwater,
+      canCollectWater: this.canCollectWater,
       timeOfDay,
       isNight: isOrbit ? false : isNight,
       altitude: isOrbit ? Math.round(120 + this.playerPos.y) : Math.max(0, Math.round(this.playerPos.y - 11)),
@@ -6728,6 +10362,10 @@ export class AstroVoxEngine {
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 0.45);
     }
 
+    // Animate flowing water surface ripples
+    this.atlas.waterTexture.offset.x = (this.atlas.waterTexture.offset.x + dt * 0.055) % 1;
+    this.atlas.waterTexture.offset.y = (this.atlas.waterTexture.offset.y + dt * 0.032) % 1;
+
     const timeOfDay = this.getTimeOfDay();
     const isNight = this.updateDayNightCycle(timeOfDay);
 
@@ -6761,14 +10399,20 @@ export class AstroVoxEngine {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
       } else {
+        // Update shared remote ships first so crew walking inside move cleanly with the latest ship transform!
+        this.updateRemoteShips(dt);
         if (this.inShip) {
           this.updateSpaceshipPhysics(dt);
+        } else if (this.inShipInterior) {
+          this.updateShipInteriorPhysics(dt);
         } else {
           this.updatePlayerPhysics(dt);
         }
+        this.updatePowerAndWaterGrid(dt, timeOfDay, isNight);
         this.updateMiningAndTarget(dt);
         this.updateProjectilesAndTools(dt);
         this.updateSurvivalAndDrones(dt, isNight);
+        this.updateCrops(dt, isNight);
         this.updateWorldHubsAndTombs(dt);
       }
 
@@ -6784,6 +10428,27 @@ export class AstroVoxEngine {
       }
 
       if (this.isOnlineRoom && this.connected) {
+        let aboardShipId: string | null = null;
+        let slx = 0;
+        let sly = 1.05;
+        let slz = 0;
+        let slyaw = 0;
+        if (this.inShipInterior) {
+          const ctx = this.getInteriorShipContext();
+          if (ctx) {
+            aboardShipId = ctx.shipId;
+            slx = this.shipLocalPos.x;
+            sly = this.shipLocalPos.y;
+            slz = this.shipLocalPos.z;
+            slyaw = this.yaw - ctx.yaw;
+          }
+        } else if (this.inShip) {
+          aboardShipId = this.pilotingRemoteShipId ?? this.getOwnSharedShipId();
+          slx = 0;
+          sly = 1.15;
+          slz = -0.6;
+          slyaw = 0;
+        }
         this.coop.sendMove(
           this.playerPos.x,
           this.playerPos.y,
@@ -6793,15 +10458,25 @@ export class AstroVoxEngine {
           this.jetpackActive,
           this.inShip,
           this.hotbar[this.selectedSlot],
+          this.playfield,
+          aboardShipId,
+          slx,
+          sly,
+          slz,
+          slyaw,
         );
       }
 
-      if (this.modularShipMesh && !this.inShip) {
+      if (this.modularShipMesh && !this.inShip && !(this.ownShipPilotId && this.ownShipPilotId !== this.coop.getSelfId())) {
         for (const g of this.modularShipMesh.thrusterGlows) {
           g.visible = false;
         }
         for (const r of this.modularShipMesh.jumpRings) {
           r.rotation.y += dt * 0.7;
+        }
+        for (const c of this.modularShipMesh.reactorCores) {
+          c.rotation.y += dt * 1.4;
+          c.rotation.x += dt * 0.7;
         }
       }
 
@@ -6838,6 +10513,7 @@ export class AstroVoxEngine {
     this.unbindEvents();
     this.exitPointerLock();
     this.coop.disconnect();
+    this.clearRemoteShips();
     this.audio.dispose();
     if (this.modularShipMesh) {
       this.scene.remove(this.modularShipMesh.group);
@@ -6874,6 +10550,11 @@ export class AstroVoxEngine {
       dVis.dispose();
     }
     this.dungeonVisuals = [];
+    for (const prop of this.windTurbineProps.values()) {
+      this.scene.remove(prop.root);
+      prop.dispose();
+    }
+    this.windTurbineProps.clear();
     this.world.dispose();
     this.sky.dispose();
     this.particles.dispose();

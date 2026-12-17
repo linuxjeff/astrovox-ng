@@ -1,4 +1,41 @@
-import { ChatMessage, PlanetId, RemotePlayerInfo } from './types';
+import { ChatMessage, PlanetId, PlayfieldType, RemotePlayerInfo, SharedShipInfo, ShipClass, ShipVoxel } from './types';
+
+export interface ShipMoveUpdatePayload {
+  shipId: string;
+  planetId: PlanetId;
+  playfield: PlayfieldType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  thrusting: boolean;
+}
+
+export interface ShipUpsertPayload {
+  shipClass: ShipClass;
+  planetId: PlanetId;
+  playfield: PlayfieldType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  thrusting: boolean;
+  isPiloting: boolean;
+  blocks: ShipVoxel[];
+  hasCraftingBench: boolean;
+  hasO2Gen: boolean;
+  hasHydroponics: boolean;
+  hasDoor: boolean;
+  reactorCount: number;
+  fusionCount: number;
+  interiorWalkableCount: number;
+}
 
 export interface NetworkCallbacks {
   onStatusChange: (connected: boolean, roomCode: string) => void;
@@ -8,6 +45,7 @@ export interface NetworkCallbacks {
     epochMs: number;
     serverOffsetMs: number;
     players: RemotePlayerInfo[];
+    ships: SharedShipInfo[];
     planetId: PlanetId;
     blocks: Array<[string, number]>;
     chat: ChatMessage[];
@@ -18,6 +56,11 @@ export interface NetworkCallbacks {
   onPlayerLeft: (id: string) => void;
   onBlockUpdated: (planetId: PlanetId, x: number, y: number, z: number, blockId: number) => void;
   onChatMessage: (entry: ChatMessage) => void;
+  onShipUpserted: (ship: SharedShipInfo) => void;
+  onShipUpdated: (update: ShipMoveUpdatePayload) => void;
+  onShipRemoved: (shipId: string) => void;
+  onShipPilotChanged: (shipId: string, pilotId: string | null, pilotName: string | null) => void;
+  onShipPilotDenied: (shipId: string, pilotName: string) => void;
 }
 
 export class CoopClient {
@@ -31,9 +74,14 @@ export class CoopClient {
   private reconnectTimer: number | null = null;
   private pendingBlocks: Array<{ planetId: PlanetId; x: number; y: number; z: number; blockId: number }> = [];
   private lastMoveSent = 0;
+  private lastShipUpdateSent = 0;
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  public getSelfId(): string | null {
+    return this.selfId;
   }
 
   public connect(roomCode: string, playerName: string, planetId: PlanetId) {
@@ -96,6 +144,7 @@ export class CoopClient {
             epochMs: Number(msg.epochMs) || Date.now(),
             serverOffsetMs,
             players: (msg.players as RemotePlayerInfo[]) || [],
+            ships: (msg.ships as SharedShipInfo[]) || [],
             planetId: (msg.planetId as PlanetId) || this.planetId,
             blocks: (msg.blocks as Array<[string, number]>) || [],
             chat: (msg.chat as ChatMessage[]) || [],
@@ -131,6 +180,7 @@ export class CoopClient {
             this.callbacks.onPlayerMoved({
               id,
               planetId: msg.planetId as PlanetId,
+              playfield: msg.playfield === 'orbit' ? 'orbit' : 'planet',
               x: Number(msg.x) || 0,
               y: Number(msg.y) || 14,
               z: Number(msg.z) || 0,
@@ -139,6 +189,11 @@ export class CoopClient {
               jetpack: Boolean(msg.jetpack),
               inShip: Boolean(msg.inShip),
               holdingBlock: Number(msg.holdingBlock) || 1,
+              aboardShipId: typeof msg.aboardShipId === 'string' ? msg.aboardShipId : null,
+              shipLocalX: Number(msg.shipLocalX) || 0,
+              shipLocalY: Number(msg.shipLocalY) || 0,
+              shipLocalZ: Number(msg.shipLocalZ) || 0,
+              shipLocalYaw: Number(msg.shipLocalYaw) || 0,
             });
           }
           return;
@@ -156,6 +211,50 @@ export class CoopClient {
             Number(msg.y),
             Number(msg.z),
             Number(msg.blockId),
+          );
+          return;
+        }
+
+        if (type === 'ship:upserted' && msg.ship) {
+          this.callbacks.onShipUpserted(msg.ship as SharedShipInfo);
+          return;
+        }
+
+        if (type === 'ship:updated') {
+          this.callbacks.onShipUpdated({
+            shipId: String(msg.shipId || ''),
+            planetId: msg.planetId as PlanetId,
+            playfield: msg.playfield === 'orbit' ? 'orbit' : 'planet',
+            x: Number(msg.x) || 0,
+            y: Number(msg.y) || 14,
+            z: Number(msg.z) || 0,
+            yaw: Number(msg.yaw) || 0,
+            vx: Number(msg.vx) || 0,
+            vy: Number(msg.vy) || 0,
+            vz: Number(msg.vz) || 0,
+            thrusting: Boolean(msg.thrusting),
+          });
+          return;
+        }
+
+        if (type === 'ship:removed') {
+          this.callbacks.onShipRemoved(String(msg.shipId || ''));
+          return;
+        }
+
+        if (type === 'ship:pilotChanged') {
+          this.callbacks.onShipPilotChanged(
+            String(msg.shipId || ''),
+            typeof msg.pilotId === 'string' ? msg.pilotId : null,
+            typeof msg.pilotName === 'string' ? msg.pilotName : null,
+          );
+          return;
+        }
+
+        if (type === 'ship:pilotDenied') {
+          this.callbacks.onShipPilotDenied(
+            String(msg.shipId || ''),
+            String(msg.pilotName || 'outro jogador'),
           );
           return;
         }
@@ -189,15 +288,22 @@ export class CoopClient {
     jetpack: boolean,
     inShip: boolean,
     holdingBlock: number,
+    playfield: PlayfieldType = 'planet',
+    aboardShipId: string | null = null,
+    shipLocalX = 0,
+    shipLocalY = 0,
+    shipLocalZ = 0,
+    shipLocalYaw = 0,
   ) {
     const now = performance.now();
-    if (now - this.lastMoveSent < 65) return; // ~15Hz lightweight sync
+    if (now - this.lastMoveSent < 60) return; // ~16Hz lightweight sync
     this.lastMoveSent = now;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
     this.ws.send(
       JSON.stringify({
         type: 'player:move',
+        playfield,
         x: Math.round(x * 100) / 100,
         y: Math.round(y * 100) / 100,
         z: Math.round(z * 100) / 100,
@@ -206,8 +312,63 @@ export class CoopClient {
         jetpack,
         inShip,
         holdingBlock,
+        aboardShipId,
+        shipLocalX: Math.round(shipLocalX * 100) / 100,
+        shipLocalY: Math.round(shipLocalY * 100) / 100,
+        shipLocalZ: Math.round(shipLocalZ * 100) / 100,
+        shipLocalYaw: Math.round(shipLocalYaw * 1000) / 1000,
       }),
     );
+  }
+
+  public sendShipUpsert(payload: ShipUpsertPayload) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(
+      JSON.stringify({
+        type: 'ship:upsert',
+        ...payload,
+        x: Math.round(payload.x * 100) / 100,
+        y: Math.round(payload.y * 100) / 100,
+        z: Math.round(payload.z * 100) / 100,
+        yaw: Math.round(payload.yaw * 1000) / 1000,
+        vx: Math.round(payload.vx * 100) / 100,
+        vy: Math.round(payload.vy * 100) / 100,
+        vz: Math.round(payload.vz * 100) / 100,
+      }),
+    );
+  }
+
+  public sendShipUpdate(payload: ShipMoveUpdatePayload, force = false) {
+    const now = performance.now();
+    if (!force && now - this.lastShipUpdateSent < 55) return; // ~18Hz smooth flight sync
+    this.lastShipUpdateSent = now;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(
+      JSON.stringify({
+        type: 'ship:update',
+        shipId: payload.shipId,
+        planetId: payload.planetId,
+        playfield: payload.playfield,
+        x: Math.round(payload.x * 100) / 100,
+        y: Math.round(payload.y * 100) / 100,
+        z: Math.round(payload.z * 100) / 100,
+        yaw: Math.round(payload.yaw * 1000) / 1000,
+        vx: Math.round(payload.vx * 100) / 100,
+        vy: Math.round(payload.vy * 100) / 100,
+        vz: Math.round(payload.vz * 100) / 100,
+        thrusting: payload.thrusting,
+      }),
+    );
+  }
+
+  public sendShipPilot(shipId: string, action: 'claim' | 'release') {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'ship:pilot', shipId, action }));
+  }
+
+  public sendShipRemove(shipId: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'ship:remove', shipId }));
   }
 
   public sendBlockSet(planetId: PlanetId, x: number, y: number, z: number, blockId: number) {

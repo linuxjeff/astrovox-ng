@@ -20,8 +20,8 @@ import {
   Swords,
 } from 'lucide-react';
 import {
-  BIOMES,
   DungeonStatusInfo,
+  GALAXY_TOTAL_STARS,
   GameMode,
   getPlanetDungeonsAround,
   getPlanetVillagesAround,
@@ -35,13 +35,11 @@ import {
   PlayfieldType,
   PoiStatusInfo,
   RemotePlayerInfo,
-  SHIP_CLASS_SPECS,
   ShipSummaryHud,
-  STAR_SYSTEM_ORDER,
-  STAR_SYSTEMS,
   TechTombHud,
   VillageStatusInfo,
 } from '../game/types';
+import { GalaxyMapView } from './GalaxyMapView';
 
 interface PlanetaryMapModalProps {
   gameMode: GameMode;
@@ -235,11 +233,24 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     const cX = mapCenter[0];
     const cZ = mapCenter[1];
 
+    const seaLevel = planet.seaLevel;
+    const wt = planet.waterTint;
+
     for (let py = 0; py < MAP_SIZE; py += step) {
       for (let px = 0; px < MAP_SIZE; px += step) {
         const wx = Math.round(((px + step * 0.5) / MAP_SIZE) * (halfExtent * 2) - halfExtent + cX);
         const wz = Math.round(((py + step * 0.5) / MAP_SIZE) * (halfExtent * 2) - halfExtent + cZ);
         const h = sampleTerrainHeight(wx, wz);
+        if (seaLevel > 0 && h < seaLevel) {
+          const depth = Math.min(8, seaLevel - h);
+          const shallowBoost = depth <= 1 ? 1.18 : Math.max(0.42, 1.0 - depth * 0.085);
+          const r = Math.min(255, Math.round((14 + wt[0] * 112) * shallowBoost));
+          const g = Math.min(255, Math.round((28 + wt[1] * 135) * shallowBoost));
+          const b = Math.min(255, Math.round((48 + wt[2] * 165) * shallowBoost));
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(px, py, step, step);
+          continue;
+        }
         const tint = sampleBiomeTint ? sampleBiomeTint(wx, wz) : planet.surfaceTint;
         const elev = Math.max(0, Math.min(1, (h - 3) / 36));
         const contourBoost = h % 4 === 0 ? 1.11 : 1.0;
@@ -284,7 +295,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     ctx.fillText('L', MAP_SIZE - 7, MAP_SIZE / 2 + 4);
 
     return off;
-  }, [currentPlanet, planet.surfaceTint, sampleTerrainHeight, mapCenter, halfExtent, zoomCfg.grid]);
+  }, [currentPlanet, planet.surfaceTint, planet.seaLevel, planet.waterTint, sampleTerrainHeight, sampleBiomeTint, mapCenter, halfExtent, zoomCfg.grid]);
 
   // Draw live overlay (POIs, custom markers, tracked guide line, co-op teammates, player arrow)
   useEffect(() => {
@@ -717,7 +728,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
               }`}
             >
               <Rocket className="w-3.5 h-3.5" />
-              Mapa Estelar (Planetas)
+              Mapa Galáctico ({GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} Estrelas)
             </button>
           </div>
           <div className="text-xs font-mono-num text-slate-400 hidden sm:block">
@@ -1262,188 +1273,17 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
             </div>
           </div>
         ) : (
-          /* Galaxy Tab: Multi-Star-System Warp Map */
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            {!activeShip ? (
-              <div className="p-3.5 rounded-lg bg-amber-950/40 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5 text-xs text-amber-100">
-                  <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    Você ainda não tem uma nave montada. Construa uma <strong>Nave Pequena</strong>{' '}
-                    (saltos no mesmo sistema) ou <strong>Nave Grande</strong> (saltos entre sistemas)
-                    com <strong>Motor de Salto</strong> e <strong>Combustível de Salto</strong>.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenCraft}
-                  className="px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap"
-                >
-                  Abrir Bancada
-                </button>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-lg bg-[#0f172a] border border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                  <span
-                    className={`px-2 py-0.5 rounded font-bold ${
-                      activeShip.shipClass === 'large'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                    }`}
-                  >
-                    {SHIP_CLASS_SPECS[activeShip.shipClass].name}
-                  </span>
-                  <span className={activeShip.canJumpLocal ? 'text-purple-300' : 'text-rose-400'}>
-                    Motor de Salto: {activeShip.canJumpLocal ? 'Instalado' : 'Ausente'}
-                  </span>
-                  <span className="font-mono-num text-purple-200 flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                    Comb. Salto: {activeShip.jumpFuel}/{activeShip.maxJumpFuel}
-                  </span>
-                  <span className="text-slate-400">
-                    {activeShip.canJumpInterstellar
-                      ? 'Salto Interestelar liberado'
-                      : 'Somente saltos no sistema atual'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenShipPanel}
-                  className="px-3 py-1.5 rounded-md bg-purple-500 hover:bg-purple-400 text-slate-950 text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap"
-                >
-                  Abastecer / Editar Nave (B)
-                </button>
-              </div>
-            )}
-
-            {STAR_SYSTEM_ORDER.map((sysId) => {
-              const sys = STAR_SYSTEMS[sysId];
-              const isCurrentSystem = planet.systemId === sysId;
-              const jumpCost = isCurrentSystem ? 1 : 3;
-
-              return (
-                <div key={sysId} className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: sys.starColor }}
-                      />
-                      <h3 className="font-display font-bold text-sm text-slate-100">{sys.name}</h3>
-                      <span className="text-[11px] font-mono-num text-slate-400">
-                        · {sys.distanceLabel}
-                      </span>
-                      {isCurrentSystem && (
-                        <span className="px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-500/40 text-[10px] font-bold">
-                          Sistema Atual
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-slate-400">
-                      {isCurrentSystem
-                        ? 'Salto local: 1 Comb. Salto (Nave Pequena ou Grande)'
-                        : 'Salto interestelar: 3 Comb. Salto (Exige Nave Grande)'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    {sys.planets.map((id) => {
-                      const p = PLANETS[id];
-                      const isHere = id === currentPlanet;
-                      let lockReason: string | null = null;
-                      if (!isHere && !isCreative) {
-                        if (!activeShip) lockReason = 'Requer Nave SV ou CV';
-                        else if (!SHIP_CLASS_SPECS[activeShip.shipClass].canExitAtmosphere)
-                          lockReason = 'HV não salta (use SV/CV)';
-                        else if (!activeShip.canJumpLocal) lockReason = 'Instale Motor de Salto';
-                        else if (!isCurrentSystem && !activeShip.canJumpInterstellar)
-                          lockReason = 'Exige Nave Capital (CV)';
-                        else if (activeShip.jumpFuel < jumpCost)
-                          lockReason = `Falta Comb. Salto (${activeShip.jumpFuel}/${jumpCost})`;
-                      }
-
-                      return (
-                        <div
-                          key={id}
-                          className={`flex flex-col justify-between p-4 rounded-xl border ${
-                            isHere
-                              ? 'bg-sky-950/40 border-sky-500/80'
-                              : !isCurrentSystem
-                                ? 'bg-[#0e1224] border-purple-900/60'
-                                : 'bg-[#0f172a] border-slate-800'
-                          }`}
-                        >
-                          <div>
-                            <div
-                              className="w-9 h-9 rounded-full mb-2.5 border border-white/20"
-                              style={{
-                                background: `radial-gradient(circle at 30% 30%, #${p.ringColor.toString(16).padStart(6, '0')}, #${p.ringPlanetColor.toString(16).padStart(6, '0')})`,
-                              }}
-                            />
-                            <h4 className="font-display font-bold text-sm text-slate-100">{p.name}</h4>
-                            <p className="text-[11px] text-slate-400 mt-0.5">{p.subtitle}</p>
-                            <div className="mt-2.5 space-y-0.5 text-[11px] text-slate-300">
-                              <div>
-                                Gravidade:{' '}
-                                <span className="font-mono-num text-sky-300">{p.gravityLabel}</span>
-                              </div>
-                              <div>Atmosfera: {p.atmosphere}</div>
-                            </div>
-                            <div className="mt-2 flex flex-wrap gap-1">
-                              {p.biomes.map((bId) => {
-                                const bCfg = BIOMES[bId];
-                                return (
-                                  <span
-                                    key={bId}
-                                    className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700/75 text-[10px] text-slate-200 flex items-center gap-1"
-                                  >
-                                    <span
-                                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                                      style={{ backgroundColor: bCfg.accentColor }}
-                                    />
-                                    {bCfg.name}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                            <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
-                              {p.hazardNote}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={isHere || Boolean(lockReason)}
-                            onClick={() => {
-                              onTravelPlanet(id);
-                              onClose();
-                            }}
-                            className={`mt-3.5 w-full py-2 px-3 rounded-lg text-xs font-bold whitespace-nowrap ${
-                              isHere
-                                ? 'bg-slate-800 text-slate-400 cursor-default'
-                                : lockReason
-                                  ? 'bg-slate-800/80 text-slate-500 cursor-not-allowed'
-                                  : isCurrentSystem
-                                    ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
-                                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                            }`}
-                          >
-                            {isHere
-                              ? 'Órbita Atual'
-                              : lockReason
-                                ? lockReason
-                                : isCreative
-                                  ? 'Viajar (Criativo Grátis)'
-                                  : `Saltar (-${jumpCost} Comb. Salto)`}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+          /* Galaxy Tab: Interactive 1,024-Star Spiral Galaxy Map */
+          <div className="flex-1 overflow-y-auto p-5">
+            <GalaxyMapView
+              currentPlanet={currentPlanet}
+              gameMode={gameMode}
+              activeShip={activeShip}
+              onTravelPlanet={onTravelPlanet}
+              onOpenShipPanel={onOpenShipPanel}
+              onOpenCraft={onOpenCraft}
+              onClose={onClose}
+            />
           </div>
         )}
       </div>

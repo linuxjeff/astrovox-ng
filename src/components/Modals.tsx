@@ -29,8 +29,11 @@ import {
   ChevronUp,
   Gem,
   FlaskConical,
+  Shield,
+  Sprout,
   TrendingDown,
 } from 'lucide-react';
+import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import {
   BLOCK_DEFS,
   BlockIdValue,
@@ -110,8 +113,8 @@ export const CraftModal: React.FC<CraftModalProps> = ({
   onClose,
 }) => {
   const isCreative = gameMode === 'creative';
-  const [tab, setTab] = useState<'gear' | 'recipes' | 'ship' | 'blueprints' | 'bag'>(
-    isCreative ? 'bag' : nearCraftingBench ? 'gear' : 'recipes',
+  const [tab, setTab] = useState<'gear' | 'armor' | 'recipes' | 'energy' | 'ship' | 'blueprints' | 'bag'>(
+    isCreative ? 'bag' : miningTier === 0 || nearCraftingBench ? 'gear' : 'recipes',
   );
 
   const ownedBlocks = Object.values(BLOCK_DEFS).filter(
@@ -122,11 +125,27 @@ export const CraftModal: React.FC<CraftModalProps> = ({
   const visibleRecipes =
     tab === 'gear'
       ? RECIPES.filter((r) => r.category === 'gear')
-      : tab === 'ship'
-        ? RECIPES.filter((r) => r.category === 'ship')
-        : RECIPES.filter((r) => r.category === 'survival' || r.category === 'base');
+      : tab === 'armor'
+        ? RECIPES.filter((r) => r.category === 'armor')
+        : tab === 'energy'
+          ? RECIPES.filter((r) => r.category === 'energy')
+          : tab === 'ship'
+            ? RECIPES.filter((r) => r.category === 'ship')
+            : RECIPES.filter((r) => r.category === 'survival' || r.category === 'base');
 
   const renderRecipeIcon = (recipe: (typeof RECIPES)[number]) => {
+    if (recipe.outputArmor) {
+      const armorDef = ARMOR_DEFS[recipe.outputArmor];
+      const color = armorDef ? ARMOR_SETS[armorDef.tier].color : '#38bdf8';
+      return (
+        <div
+          className="w-10 h-10 rounded border flex items-center justify-center shrink-0"
+          style={{ backgroundColor: `${color}1f`, borderColor: `${color}88` }}
+        >
+          <Shield className="w-5 h-5" style={{ color }} />
+        </div>
+      );
+    }
     if (recipe.outputUpgrade?.type === 'mining') {
       return (
         <div className="w-10 h-10 rounded bg-sky-950 border border-sky-500/40 flex items-center justify-center shrink-0">
@@ -180,6 +199,33 @@ export const CraftModal: React.FC<CraftModalProps> = ({
       return (
         <div className="w-10 h-10 rounded bg-purple-950 border border-purple-500/50 flex items-center justify-center shrink-0">
           <Sparkles className="w-5 h-5 text-purple-400" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'o2_tank') {
+      return (
+        <div className="w-10 h-10 rounded bg-sky-950 border border-sky-400/50 flex items-center justify-center shrink-0">
+          <Wind className="w-5 h-5 text-sky-300" />
+        </div>
+      );
+    }
+    if (
+      recipe.outputConsumable === 'seed_fungo' ||
+      recipe.outputConsumable === 'seed_fruta' ||
+      recipe.outputConsumable === 'seed_alga' ||
+      recipe.outputConsumable === 'seed_angelita'
+    ) {
+      const colorCls =
+        recipe.outputConsumable === 'seed_fruta'
+          ? 'bg-amber-950 border-amber-400/50 text-amber-300'
+          : recipe.outputConsumable === 'seed_alga'
+            ? 'bg-cyan-950 border-cyan-400/50 text-cyan-300'
+            : recipe.outputConsumable === 'seed_angelita'
+              ? 'bg-fuchsia-950 border-fuchsia-400/50 text-fuchsia-300'
+              : 'bg-emerald-950 border-emerald-400/50 text-emerald-300';
+      return (
+        <div className={`w-10 h-10 rounded border flex items-center justify-center shrink-0 ${colorCls}`}>
+          <Sprout className="w-5 h-5" />
         </div>
       );
     }
@@ -251,8 +297,8 @@ export const CraftModal: React.FC<CraftModalProps> = ({
             {isCreative
               ? 'Modo Criativo ativo: todas as receitas e blocos estão liberados sem bancada.'
               : nearCraftingBench
-                ? 'Bancada de Fabricação conectada! Melhorias, Baús de Armazenamento, módulos de base e peças de nave liberados.'
-                : 'Sem Bancada próxima: você pode fabricar manualmente apenas itens essenciais (Água, Ração, Célula, Munição) e a Bancada de Fabricação. Coloque uma Bancada no chão para liberar todo o restante.'}
+                ? 'Bancada de Fabricação conectada! Melhorias, sementes raras, Baús de Armazenamento, módulos de base e peças de nave liberados.'
+                : 'Sem Bancada próxima: fabrique manualmente a Multiferramenta Nv. 1, Água, Ração, Tanque de O₂, Sementes básicas e a Bancada de Fabricação.'}
           </span>
         </div>
 
@@ -271,6 +317,18 @@ export const CraftModal: React.FC<CraftModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setTab('armor')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                tab === 'armor'
+                  ? 'bg-indigo-400 text-slate-950'
+                  : 'bg-slate-900 text-indigo-200 hover:text-white border border-indigo-500/35'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              Armaduras
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('recipes')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 tab === 'recipes'
@@ -279,6 +337,17 @@ export const CraftModal: React.FC<CraftModalProps> = ({
               }`}
             >
               Sobrevivência e Base
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('energy')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                tab === 'energy'
+                  ? 'bg-cyan-400 text-slate-950'
+                  : 'bg-slate-900 text-cyan-200 hover:text-white border border-cyan-500/30'
+              }`}
+            >
+              Energia & Água
             </button>
             <button
               type="button"
@@ -325,7 +394,7 @@ export const CraftModal: React.FC<CraftModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-3">
-          {(tab === 'gear' || tab === 'recipes' || tab === 'ship') &&
+          {(tab === 'gear' || tab === 'armor' || tab === 'recipes' || tab === 'energy' || tab === 'ship') &&
             visibleRecipes.map((recipe) => {
               const hasIngredients =
                 isCreative ||

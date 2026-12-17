@@ -9,8 +9,18 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Tipo de incremento automático (auto, patch, minor, major)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
       version:
-        description: 'Versão opcional para a release (ex: 1.0.1). Deixe vazio para usar package.json.'
+        description: 'Versão manual opcional (ex: 1.2.0). Sobrescreve o incremento automático.'
         required: false
         default: ''
 
@@ -19,7 +29,8 @@ permissions:
 
 jobs:
   prepare-release:
-    name: Prepare GitHub Release
+    name: Auto-Version & Prepare GitHub Release
+    if: "!startsWith(github.event.head_commit.message, 'chore(release):') && !contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -28,49 +39,102 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - id: ver
+        name: Resolve & bump semantic version automatically
         shell: bash
         run: |
+          set -euo pipefail
           if [ -n "${{ github.event.inputs.version }}" ]; then
-            RAW="${{ github.event.inputs.version }}"
+            node scripts/auto-version.mjs \
+              --set="${{ github.event.inputs.version }}" \
+              --write \
+              --github-output \
+              --changelog-file=RELEASE_CHANGELOG.md
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            RAW="${GITHUB_REF_NAME#v}"
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            node scripts/auto-version.mjs \
+              --set="${TAG_VER}" \
+              --github-output \
+              --changelog-file=RELEASE_CHANGELOG.md
           else
-            RAW="$(node -p "require('./package.json').version")"
+            BUMP_TYPE="${{ github.event.inputs.bump || 'auto' }}"
+            node scripts/auto-version.mjs \
+              --bump="${BUMP_TYPE}" \
+              --write \
+              --github-output \
+              --changelog-file=RELEASE_CHANGELOG.md
           fi
-          VERSION="${RAW#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Resolved version: ${VERSION} (tag: v${VERSION})"
+
+      - name: Commit bumped version & push Git tag
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet package.json electron/package.json README.md 2>/dev/null; then
+            git add package.json
+            [ -f electron/package.json ] && git add electron/package.json
+            [ -f README.md ] && git add README.md
+            git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+          if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
+            git tag -a "${RELEASE_TAG}" -m "ASTROVOX NG ${RELEASE_TAG}"
+            git push origin "${RELEASE_TAG}"
+          fi
+
+      - name: Build release notes with Git changelog
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## ASTROVOX NG ${RELEASE_TAG} — Instaladores Desktop"
+            echo ""
+            echo "Versão gerada automaticamente via versionamento semântico Git."
+            echo ""
+            echo "### Novidades desta versão"
+            cat RELEASE_CHANGELOG.md
+            echo ""
+            echo "### Downloads"
+            echo "- **Debian 13 (Trixie · amd64):** \`ASTROVOX-${RELEASE_TAG}-debian13-amd64.deb\`"
+            echo "- **Ubuntu 26.04 LTS (Resolute · amd64):** \`ASTROVOX-${RELEASE_TAG}-ubuntu26.04-amd64.deb\`"
+            echo "- **Windows (x64 · Instalador NSIS):** \`ASTROVOX-${RELEASE_TAG}-windows-x64-setup.exe\`"
+            echo "- **Verificação de integridade:** \`SHA256SUMS-linux.txt\` e \`SHA256SUMS-windows.txt\`"
+            echo ""
+            echo "### Como Instalar"
+            echo "- **Debian 13 / Ubuntu 26.04:**"
+            echo '  ```bash'
+            echo "  sudo apt install ./ASTROVOX-${RELEASE_TAG}-debian13-amd64.deb"
+            echo "  # ou no Ubuntu 26.04:"
+            echo "  sudo apt install ./ASTROVOX-${RELEASE_TAG}-ubuntu26.04-amd64.deb"
+            echo '  ```'
+            echo "  Depois abra **ASTROVOX** pelo menu de aplicativos ou execute \`astrovox\` no terminal (\`F11\` alterna tela cheia)."
+            echo "- **Windows:** Execute \`ASTROVOX-${RELEASE_TAG}-windows-x64-setup.exe\` e siga o assistente de instalação."
+          } > RELEASE_NOTES.md
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: "ASTROVOX ${{ steps.ver.outputs.tag }}"
+          name: "ASTROVOX NG ${{ steps.ver.outputs.tag }}"
           make_latest: true
-          body: |
-            ## ASTROVOX ${{ steps.ver.outputs.tag }} — Instaladores Desktop
-
-            Instaladores gerados automaticamente a partir da versão Web oficial do ASTROVOX (com Auto-Save local, Masmorras Subterrâneas e Alertas Sonoros de O₂, Fome e Sede).
-
-            ### Downloads
-            - **Debian 13 (Trixie · amd64):** `ASTROVOX-${{ steps.ver.outputs.tag }}-debian13-amd64.deb`
-            - **Ubuntu 26.04 LTS (Resolute · amd64):** `ASTROVOX-${{ steps.ver.outputs.tag }}-ubuntu26.04-amd64.deb`
-            - **Windows (x64 · Instalador NSIS):** `ASTROVOX-${{ steps.ver.outputs.tag }}-windows-x64-setup.exe`
-            - **Verificação de integridade:** `SHA256SUMS-linux.txt` e `SHA256SUMS-windows.txt`
-
-            ### Como Instalar
-            - **Debian 13 / Ubuntu 26.04:**
-              ```bash
-              sudo apt install ./ASTROVOX-${{ steps.ver.outputs.tag }}-debian13-amd64.deb
-              # ou no Ubuntu 26.04:
-              sudo apt install ./ASTROVOX-${{ steps.ver.outputs.tag }}-ubuntu26.04-amd64.deb
-              ```
-              Depois abra **ASTROVOX** pelo menu de aplicativos ou execute `astrovox` no terminal (`F11` alterna tela cheia).
-            - **Windows:** Execute `ASTROVOX-${{ steps.ver.outputs.tag }}-windows-x64-setup.exe` e siga o assistente de instalação.
+          body_path: RELEASE_NOTES.md
 
   build-linux:
     name: Build & Publish Debian 13 & Ubuntu 26.04 (.deb)
@@ -80,6 +144,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
 
       - uses: actions/setup-node@v4
         with:
@@ -243,6 +309,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
 
       - uses: actions/setup-node@v4
         with:

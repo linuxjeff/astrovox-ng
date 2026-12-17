@@ -36,19 +36,35 @@ import {
   Unlock,
   Swords,
   AlertTriangle,
+  Zap,
+  Footprints,
+  DoorOpen,
+  Flag,
+  Shield,
+  Sprout,
+  Wind,
 } from 'lucide-react';
+import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
+import { isSeedSpecialId } from '../game/farming';
+import { ALL_FACTIONS } from '../game/factions';
 import {
   ActiveToolMode,
+  BLOCK_DEFS,
+  BlockId,
   getInventoryItemMeta,
   HOTBAR_SIZE,
   HudSnapshot,
+  itemIdToArmor,
   itemIdToSpecial,
+  itemIdToWeapon,
+  MINING_TIERS,
   O2_TANK_TIERS,
   PLANETS,
   SHIP_CLASS_SPECS,
   VendorHubKind,
   WANTED_LEVEL_LABELS,
 } from '../game/types';
+import { getWeaponDurabilityPct, WEAPON_RARITY_META } from '../game/weapons';
 import { ItemIcon } from './ItemIcon';
 
 interface GameHudProps {
@@ -69,17 +85,26 @@ interface GameHudProps {
   onOpenTrade: (hub: VendorHubKind) => void;
   onOpenLevelBench: () => void;
   onDrinkWater: () => void;
+  onCollectWater: () => void;
   onEatFood: () => void;
+  onUseO2Tank: () => void;
+  onInteractCrop: () => void;
   onOpenInventory: () => void;
+  onOpenArsenal: () => void;
+  onOpenFactions: () => void;
   onOpenCraft: () => void;
   onInteractTarget: () => void;
   onOpenBlueprints: () => void;
+  onOpenPowerGrid: () => void;
   onOpenMap: () => void;
   onOpenShip: () => void;
   onOpenCoop: () => void;
   onPause: () => void;
   onToggleMute: () => void;
   onToggleShip: () => void;
+  onEnterShipInterior: () => void;
+  onExitShipInterior: () => void;
+  onShipInteriorInteract: () => void;
   onEnterOrbit: () => void;
   onReenterPlanet: () => void;
   onToggleCreativeFly: () => void;
@@ -164,17 +189,26 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenTrade,
   onOpenLevelBench,
   onDrinkWater,
+  onCollectWater,
   onEatFood,
+  onUseO2Tank,
+  onInteractCrop,
   onOpenInventory,
+  onOpenArsenal,
+  onOpenFactions,
   onOpenCraft,
   onInteractTarget,
   onOpenBlueprints,
+  onOpenPowerGrid,
   onOpenMap,
   onOpenShip,
   onOpenCoop,
   onPause,
   onToggleMute,
   onToggleShip,
+  onEnterShipInterior,
+  onExitShipInterior,
+  onShipInteriorInteract,
   onEnterOrbit,
   onReenterPlanet,
   onToggleCreativeFly,
@@ -190,12 +224,29 @@ export const GameHud: React.FC<GameHudProps> = ({
   const planet = PLANETS[hud.planetId];
   const hotbarSlots = hud.inventorySlots.slice(0, HOTBAR_SIZE);
   const selectedSlotData = hotbarSlots[hud.selectedSlot] ?? null;
-  const selectedMeta = selectedSlotData ? getInventoryItemMeta(selectedSlotData.itemId) : null;
+  const selectedMeta = selectedSlotData
+    ? getInventoryItemMeta(selectedSlotData.itemId, hud.weaponsArsenal)
+    : null;
   const selectedSpecial = selectedSlotData ? itemIdToSpecial(selectedSlotData.itemId) : null;
+  const selectedArmorId = selectedSlotData ? itemIdToArmor(selectedSlotData.itemId) : null;
+  const selectedWeaponId = selectedSlotData ? itemIdToWeapon(selectedSlotData.itemId) : null;
+  const selectedHotbarWeapon = selectedWeaponId
+    ? hud.weaponsArsenal.find((w) => w.id === selectedWeaponId) ?? null
+    : null;
   const healthPct = Math.min(100, Math.round((hud.health / Math.max(1, hud.maxHealth)) * 100));
   const o2Pct = Math.min(100, Math.round((hud.oxygen / Math.max(1, hud.maxOxygen)) * 100));
   const xpPct = Math.min(100, Math.round((hud.playerXp / Math.max(1, hud.xpToNextLevel)) * 100));
   const tankShort = O2_TANK_TIERS[hud.o2TankTier]?.shortLabel || 'Tanque Peq.';
+  const equippedWeapon =
+    hud.weaponsArsenal.find((w) => w.id === hud.equippedWeaponId) ?? hud.weaponsArsenal[0] ?? null;
+  const weaponDurPct = equippedWeapon ? getWeaponDurabilityPct(equippedWeapon) : 100;
+  const weaponRepairsLeft = equippedWeapon
+    ? Math.max(0, equippedWeapon.maxRepairs - equippedWeapon.repairsUsed)
+    : 3;
+  const weaponBroken = Boolean(equippedWeapon && equippedWeapon.durability <= 0);
+  const weaponRarityColor = equippedWeapon
+    ? WEAPON_RARITY_META[equippedWeapon.rarity].color
+    : '#fb923c';
 
   // Compass guidance priority: in Orbit -> Nearest Unexplored Orbital Site (if closer) or Polaris Station; on Planet -> Tomb > Tracked Marker > Nearest POI
   const stationWp = isOrbit ? hud.orbitalWaypoints.find((w) => w.kind === 'station') || null : null;
@@ -333,6 +384,9 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+      {hud.isUnderwater && (
+        <div className="fixed inset-0 pointer-events-none z-0 bg-cyan-950/35 border-[6px] border-cyan-400/20" />
+      )}
       {showTouchControls && (
         <div
           className="fixed top-16 right-0 bottom-28 left-1/2 pointer-events-auto z-0"
@@ -369,18 +423,37 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {!isOrbit && (
-            <div className="flex items-center justify-between gap-1.5 mb-1.5 text-[10px] text-slate-300">
-              <span className="flex items-center gap-1.5 truncate">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: hud.currentBiomeColor }}
-                />
-                <span className="truncate font-medium text-slate-200">{hud.currentBiomeName}</span>
-              </span>
-              {hud.isUnderground && (
-                <span className="px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-400/50 text-indigo-200 font-semibold shrink-0">
-                  Caverna
+            <div className="space-y-1 mb-1.5">
+              <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-300">
+                <span className="flex items-center gap-1.5 truncate">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: hud.currentBiomeColor }}
+                  />
+                  <span className="truncate font-medium text-slate-200">{hud.currentBiomeName}</span>
                 </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {hud.inWater && (
+                    <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-400/60 text-cyan-200 font-semibold">
+                      {hud.isUnderwater ? 'Submerso' : 'Nadando'}
+                    </span>
+                  )}
+                  {hud.isUnderground && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-400/50 text-indigo-200 font-semibold">
+                      Caverna
+                    </span>
+                  )}
+                </div>
+              </div>
+              {(hud.breathableAtmosphere || hud.climateLabel) && (
+                <div className="flex items-center justify-between gap-1 text-[9px]">
+                  <span className="text-slate-400 truncate">{hud.climateLabel}</span>
+                  {hud.breathableAtmosphere && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-400/50 text-emerald-300 font-bold shrink-0">
+                      Ar Respirável
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -474,7 +547,31 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 </div>
 
-                {/* Oxygen (Small / Medium / Large Tank capacity) */}
+                {/* Armor Defense Row (clickable -> Inventory I) */}
+                {hud.armorBonuses.equippedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenInventory}
+                    title="Abrir Armadura no Inventário (I)"
+                    className="w-full flex items-center gap-2 cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-semibold text-indigo-300 w-9 shrink-0 flex items-center gap-0.5">
+                      <Shield className="w-2.5 h-2.5 text-indigo-400" />
+                      Def
+                    </span>
+                    <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-400 transition-[width] duration-150"
+                        style={{ width: `${Math.min(100, Math.round((hud.armorBonuses.defensePct / 80) * 100))}%` }}
+                      />
+                    </div>
+                    <span className="font-mono-num text-[10px] text-indigo-200 w-12 text-right group-hover:text-white">
+                      {hud.armorBonuses.defensePct}% ({hud.armorBonuses.equippedCount}/4)
+                    </span>
+                  </button>
+                )}
+
+                {/* Oxygen (Natural Breathable Air or Tank capacity) */}
                 <div className="flex items-center gap-2">
                   <span
                     className={`text-[11px] font-semibold w-9 shrink-0 flex items-center gap-0.5 ${
@@ -482,7 +579,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                         ? 'text-rose-400'
                         : hud.vitalAlerts.oxygen === 'low'
                           ? 'text-amber-300'
-                          : 'text-sky-400'
+                          : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                            ? 'text-emerald-400'
+                            : 'text-sky-400'
                     }`}
                   >
                     O₂
@@ -494,7 +593,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                           ? 'bg-rose-500'
                           : hud.vitalAlerts.oxygen === 'low'
                             ? 'bg-amber-400'
-                            : 'bg-sky-400'
+                            : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                              ? 'bg-emerald-400'
+                              : 'bg-sky-400'
                       }`}
                       style={{ width: `${o2Pct}%` }}
                     />
@@ -505,10 +606,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                         ? 'text-rose-300 font-bold'
                         : hud.vitalAlerts.oxygen === 'low'
                           ? 'text-amber-300 font-semibold'
-                          : 'text-slate-200'
+                          : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                            ? 'text-emerald-300'
+                            : 'text-slate-200'
                     }`}
                   >
-                    {hud.oxygen}/{hud.maxOxygen}
+                    {!isOrbit && hud.breathableAtmosphere && !hud.isUnderwater && o2Pct >= 99
+                      ? 'Ar OK'
+                      : `${hud.oxygen}/${hud.maxOxygen}`}
                   </span>
                 </div>
 
@@ -646,19 +751,19 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
 
-              {/* Quick Consumables: Water (Q) & Food (V) */}
-              <div className="mt-2 pt-2 border-t border-slate-800 grid grid-cols-2 gap-1.5">
+              {/* Quick Consumables: Water (Q), Food (V) & Portable O₂ Tank (Z) */}
+              <div className="mt-2 pt-2 border-t border-slate-800 grid grid-cols-3 gap-1">
                 <button
                   type="button"
                   onClick={onDrinkWater}
-                  className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  title="Beber Água (Q)"
+                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
                     hud.waterCount > 0
                       ? 'bg-cyan-950/70 hover:bg-cyan-900/80 border-cyan-500/40 text-cyan-200'
                       : 'bg-slate-900/80 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <Droplets className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                  <span>Água</span>
+                  <Droplets className="w-3 h-3 text-cyan-400 shrink-0" />
                   <span className="font-mono-num">×{hud.waterCount}</span>
                   <span className="text-[9px] text-slate-400 hidden sm:inline">Q</span>
                 </button>
@@ -666,41 +771,78 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={onEatFood}
-                  className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  title="Comer Ração (V)"
+                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
                     hud.foodCount > 0
                       ? 'bg-emerald-950/70 hover:bg-emerald-900/80 border-emerald-500/40 text-emerald-200'
                       : 'bg-slate-900/80 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <Utensils className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>Ração</span>
+                  <Utensils className="w-3 h-3 text-emerald-400 shrink-0" />
                   <span className="font-mono-num">×{hud.foodCount}</span>
                   <span className="text-[9px] text-slate-400 hidden sm:inline">V</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={onUseO2Tank}
+                  title="Usar Tanque de O₂ Portátil (Z)"
+                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                    hud.o2TankCount > 0
+                      ? 'bg-sky-950/75 hover:bg-sky-900/85 border-sky-400/50 text-sky-200'
+                      : 'bg-slate-900/80 border-slate-800 text-slate-500'
+                  }`}
+                >
+                  <Wind className="w-3 h-3 text-sky-300 shrink-0" />
+                  <span className="font-mono-num">×{hud.o2TankCount}</span>
+                  <span className="text-[9px] text-slate-400 hidden sm:inline">Z</span>
+                </button>
               </div>
 
-              {/* Active Equipment Switcher: Mining Extractor (Cell) vs Plasma Firearm (Ammo) */}
+              {/* Active Equipment Switcher: Bare Hands / Multitool vs Procedural Firearm */}
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => onSelectTool('miner')}
                   className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
-                    hud.activeTool === 'miner'
-                      ? 'bg-sky-950/80 border-sky-400/80 text-sky-100'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                    hud.holdingMultitool
+                      ? 'bg-sky-950/85 border-sky-400/85 text-sky-100'
+                      : hud.activeTool === 'miner' && hud.miningTier === 0
+                        ? 'bg-amber-950/70 border-amber-400/75 text-amber-100'
+                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <div className="flex items-center justify-between text-[10px] font-semibold">
-                    <span className="flex items-center gap-1">
-                      <Pickaxe className="w-3 h-3 text-sky-400" />
-                      Extrator Nv.{hud.miningTier}
+                    <span className="flex items-center gap-1 truncate">
+                      <Pickaxe
+                        className={`w-3 h-3 shrink-0 ${
+                          hud.holdingMultitool
+                            ? 'text-sky-400'
+                            : hud.miningTier === 0
+                              ? 'text-amber-300'
+                              : 'text-slate-400'
+                        }`}
+                      />
+                      {hud.miningTier === 0
+                        ? 'Mãos (Manual)'
+                        : hud.holdingMultitool
+                          ? `Multif. Nv.${hud.miningTier}`
+                          : `Multif. (Na Barra)`}
                     </span>
                   </div>
                   <div className="mt-0.5 flex items-center justify-between font-mono-num text-[10px]">
-                    <span className={hud.miningCharge <= 20 ? 'text-rose-400' : 'text-emerald-300'}>
-                      {hud.miningCharge}%
-                    </span>
-                    <span className="text-slate-400">Cél ×{hud.energyCellCount}</span>
+                    {hud.miningTier === 0 ? (
+                      <span className="text-amber-300">Fabricar em C</span>
+                    ) : (
+                      <>
+                        <span className={hud.miningCharge <= 20 ? 'text-rose-400' : 'text-emerald-300'}>
+                          {hud.miningCharge}%
+                        </span>
+                        <span className="text-slate-400">
+                          {hud.holdingMultitool ? `Cél ×${hud.energyCellCount}` : 'Tab p/ usar'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </button>
 
@@ -708,36 +850,108 @@ export const GameHud: React.FC<GameHudProps> = ({
                   type="button"
                   onClick={() => onSelectTool('weapon')}
                   className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
-                    hud.activeTool === 'weapon'
-                      ? 'bg-orange-950/80 border-orange-400/80 text-orange-100'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                    weaponBroken
+                      ? 'bg-rose-950/80 border-rose-500/80 text-rose-100'
+                      : hud.activeTool === 'weapon'
+                        ? 'bg-orange-950/80 border-orange-400/80 text-orange-100'
+                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[10px] font-semibold">
-                    <span className="flex items-center gap-1">
-                      <Crosshair className="w-3 h-3 text-orange-400" />
-                      Arma Nv.{hud.weaponTier}
+                  <div className="flex items-center justify-between text-[10px] font-semibold gap-1">
+                    <span
+                      className="flex items-center gap-1 truncate"
+                      style={{ color: equippedWeapon ? (weaponBroken ? '#fda4af' : weaponRarityColor) : '#94a3b8' }}
+                    >
+                      <Crosshair className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        {equippedWeapon ? equippedWeapon.name : 'Sem Arma'}
+                      </span>
                     </span>
-                    <span className="text-[9px] text-slate-400 hidden sm:inline">Tab</span>
+                    <span className="text-[9px] text-slate-400 hidden sm:inline shrink-0">Tab</span>
                   </div>
-                  <div className="mt-0.5 flex items-center justify-between font-mono-num text-[10px]">
-                    <span className={hud.ammoCount <= 5 ? 'text-rose-400' : 'text-amber-300'}>
-                      {hud.ammoCount} mun.
-                    </span>
-                    <span className="text-slate-400">G</span>
+                  <div className="mt-0.5 flex items-center justify-between font-mono-num text-[10px] gap-1">
+                    {equippedWeapon ? (
+                      <>
+                        <span className={hud.ammoCount <= 5 ? 'text-rose-400' : 'text-amber-300'}>
+                          {hud.ammoCount} mun.
+                        </span>
+                        <span
+                          className={
+                            weaponBroken
+                              ? 'text-rose-400 font-bold'
+                              : weaponDurPct <= 20
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                          }
+                        >
+                          {weaponBroken ? '0%!' : `${weaponDurPct}%`} · {weaponRepairsLeft}/3
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400 truncate">Explore planetas</span>
+                    )}
                   </div>
+                  {equippedWeapon && (
+                    <div className="mt-1 h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${weaponDurPct}%`,
+                          backgroundColor: weaponBroken
+                            ? '#f43f5e'
+                            : weaponDurPct <= 25
+                              ? '#f59e0b'
+                              : '#22c55e',
+                        }}
+                      />
+                    </div>
+                  )}
                 </button>
               </div>
 
-              {hud.miningCharge < 75 && hud.energyCellCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenArsenal}
+                className={`mt-1.5 w-full h-6 rounded border text-[10px] font-semibold flex items-center justify-between px-2 cursor-pointer transition-colors ${
+                  weaponBroken
+                    ? 'bg-rose-950/90 hover:bg-rose-900/90 border-rose-500/70 text-rose-100'
+                    : weaponDurPct <= 25
+                      ? 'bg-amber-950/85 hover:bg-amber-900/85 border-amber-500/60 text-amber-100'
+                      : 'bg-slate-900/85 hover:bg-slate-800/90 border-slate-700/80 text-slate-200'
+                }`}
+              >
+                <span className="flex items-center gap-1 truncate">
+                  <Crosshair className="w-3 h-3 shrink-0 text-amber-400" />
+                  {weaponBroken
+                    ? weaponRepairsLeft > 0
+                      ? 'Arma Quebrada — Consertar (K)'
+                      : 'Arma Esgotada — Trocar (K)'
+                    : `Arsenal Procedural (${hud.weaponsArsenal.length})`}
+                </span>
+                <span className="font-mono-num text-[9px] text-slate-400 shrink-0">K</span>
+              </button>
+
+              {hud.miningTier >= 1 && hud.miningCharge < 75 && hud.energyCellCount > 0 && (
                 <button
                   type="button"
                   onClick={onReloadCell}
                   className="mt-1.5 w-full h-6 rounded bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/40 text-[10px] font-semibold text-emerald-200 flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <BatteryCharging className="w-3 h-3 text-emerald-400" />
-                  Recarregar Célula do Extrator (R)
+                  Recarregar Célula da Multiferramenta (R)
                 </button>
+              )}
+
+              {hud.plantedCropCount > 0 && !isOrbit && (
+                <div className="mt-1.5 px-2 py-1 rounded bg-emerald-950/55 border border-emerald-500/35 flex items-center justify-between text-[10px] font-semibold text-emerald-200">
+                  <span className="flex items-center gap-1">
+                    <Sprout className="w-3 h-3 text-emerald-400" />
+                    Plantações ({hud.plantedCropCount})
+                  </span>
+                  <span className="font-mono-num text-emerald-300">
+                    {hud.matureCropCount > 0 ? `${hud.matureCropCount} pronta(s)!` : 'Crescendo'}
+                  </span>
+                </div>
               )}
 
               <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400 font-mono-num gap-1">
@@ -851,13 +1065,15 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 text-[10px]">
                 <span className="font-display font-semibold tracking-wide uppercase truncate">
-                  Nv. {hud.wantedLevel} · {WANTED_LEVEL_LABELS[hud.wantedLevel] || 'Alerta Zirax'}
+                  Nv. {hud.wantedLevel} ·{' '}
+                  {hud.wantedFactionId ? `${ALL_FACTIONS[hud.wantedFactionId].shortName} · ` : ''}
+                  {WANTED_LEVEL_LABELS[hud.wantedLevel] || 'Alerta Tático'}
                 </span>
                 <span className="text-slate-300/85 shrink-0 hidden sm:inline">
                   {hud.wantedState === 'searching'
                     ? 'Evite combate para escapar'
                     : hud.wantedState === 'reinforcing'
-                      ? 'Esquadrão Zirax em dobra'
+                      ? 'Esquadrão em dobra'
                       : isOrbit
                         ? 'Fuja p/ Estação Polaris'
                         : 'Fuja ou derrote a onda'}
@@ -946,20 +1162,91 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             )}
 
-            {hud.hasBuiltShip && (hud.nearShip || hud.inShip) && (
-              <button
-                type="button"
-                onClick={onToggleShip}
-                className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                  hud.inShip
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-[#070b16]/88 text-amber-300 border-amber-500/60 hover:bg-amber-500/20'
-                }`}
-              >
-                <Rocket className="w-4 h-4" />
-                {hud.inShip ? 'Sair Nave (F)' : 'Pilotar (F)'}
-              </button>
-            )}
+            {(hud.hasBuiltShip || hud.nearRemoteShipName || hud.boardedShip) &&
+              (hud.nearShip || hud.inShip || hud.inShipInterior) && (
+                <button
+                  type="button"
+                  onClick={onToggleShip}
+                  className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                    hud.inShip
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-[#070b16]/88 text-amber-300 border-amber-500/60 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <Rocket className="w-4 h-4" />
+                  {hud.inShip ? 'Sair Piloto (F)' : 'Pilotar (F)'}
+                </button>
+              )}
+
+            {(hud.hasBuiltShip || hud.nearRemoteShipName || hud.boardedShip) &&
+              (hud.nearShip || hud.inShip || hud.inShipInterior) && (
+                <button
+                  type="button"
+                  onClick={hud.inShipInterior ? onExitShipInterior : onEnterShipInterior}
+                  className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                    hud.inShipInterior
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                      : 'bg-[#070b16]/88 text-cyan-300 border-cyan-500/55 hover:bg-cyan-500/20'
+                  }`}
+                >
+                  {hud.inShipInterior ? (
+                    <>
+                      <DoorOpen className="w-4 h-4" />
+                      Sair Nave (X)
+                    </>
+                  ) : (
+                    <>
+                      <Footprints className="w-4 h-4" />
+                      Andar Dentro (X)
+                    </>
+                  )}
+                </button>
+              )}
+
+            <button
+              type="button"
+              onClick={onOpenFactions}
+              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hud.activeMissions.some((m) => m.progress >= m.targetCount)
+                  ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/75 text-emerald-100'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+              }`}
+              title="Diplomacia de Facções & 80 Missões (J)"
+            >
+              <Flag className="w-4 h-4 text-sky-400" />
+              <span className="hidden sm:inline">Facções</span>
+              {hud.activeMissions.some((m) => m.progress >= m.targetCount) ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-bold">
+                  Pronta!
+                </span>
+              ) : hud.activeMissions.length > 0 ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200">
+                  {hud.activeMissions.length}
+                </span>
+              ) : (
+                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">J</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenPowerGrid}
+              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hud.powerGrid.totalGenerationKw > 0
+                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-400/60 text-amber-100'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+              }`}
+            >
+              <Zap className="w-4 h-4 text-amber-400" />
+              <span className="hidden sm:inline">Energia</span>
+              {hud.powerGrid.totalGenerationKw > 0 ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
+                  +{hud.powerGrid.totalGenerationKw}kW
+                </span>
+              ) : (
+                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">P</span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -1105,24 +1392,38 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         {hud.targetedEnemy && (
-          <div className="absolute top-40 px-3 py-1.5 rounded-lg bg-[#070b16]/90 border border-slate-700/80 min-w-[200px]">
+          <div className="absolute top-40 px-3 py-1.5 rounded-lg bg-[#070b16]/90 border border-slate-700/80 min-w-[220px]">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
-              <span className={hud.targetedEnemy.provoked ? 'text-rose-300' : 'text-sky-200'}>
-                {hud.targetedEnemy.name}
-              </span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: hud.targetedEnemy.factionColor }}
+                />
+                <span className="truncate" style={{ color: hud.targetedEnemy.factionColor }}>
+                  {hud.targetedEnemy.name}
+                </span>
+              </div>
               <span
-                className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded ${
-                  hud.targetedEnemy.provoked
+                className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded shrink-0 ${
+                  hud.targetedEnemy.factionId === 'piratas' || hud.targetedEnemy.provoked
                     ? 'bg-rose-950 text-rose-300 border border-rose-500/50'
                     : 'bg-sky-950 text-sky-300 border border-sky-500/40'
                 }`}
               >
-                {hud.targetedEnemy.provoked ? 'HOSTIL' : 'NEUTRO'}
+                {hud.targetedEnemy.factionId === 'piratas'
+                  ? 'PIRATA'
+                  : hud.targetedEnemy.provoked
+                    ? 'HOSTIL'
+                    : 'NEUTRO'}
               </span>
             </div>
             <div className="mt-1 h-1.5 bg-slate-900 rounded-full overflow-hidden">
               <div
-                className={hud.targetedEnemy.provoked ? 'h-full bg-rose-500' : 'h-full bg-sky-400'}
+                className={
+                  hud.targetedEnemy.factionId === 'piratas' || hud.targetedEnemy.provoked
+                    ? 'h-full bg-rose-500'
+                    : 'h-full bg-sky-400'
+                }
                 style={{
                   width: `${Math.min(100, Math.round((hud.targetedEnemy.hp / Math.max(1, hud.targetedEnemy.maxHp)) * 100))}%`,
                 }}
@@ -1170,9 +1471,45 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }`}
               >
                 {hud.targetBlockName}
-                {targetNeedsUpgrade ? ` · Requer Extrator Nv. ${hud.targetRequiredTier}` : ''}
+                {targetNeedsUpgrade ? ` · Requer Multiferramenta Nv. ${hud.targetRequiredTier}` : ''}
               </span>
             )}
+
+            {hud.targetedCrop && (
+              <button
+                type="button"
+                onClick={onInteractCrop}
+                className={`pointer-events-auto mt-2.5 px-3.5 py-1.5 rounded-lg font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer ${
+                  hud.targetedCrop.mature
+                    ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                    : !hud.targetedCrop.watered
+                      ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                      : 'bg-[#070b16]/90 border border-emerald-500/50 text-emerald-200'
+                }`}
+              >
+                <Sprout className="w-4 h-4 shrink-0" />
+                {hud.targetedCrop.mature
+                  ? `Colher ${hud.targetedCrop.cropName} (E)`
+                  : !hud.targetedCrop.watered
+                    ? `Regar ${hud.targetedCrop.cropName} · ${hud.targetedCrop.progressPct}% (E)`
+                    : `${hud.targetedCrop.cropName} · ${hud.targetedCrop.progressPct}% (${hud.targetedCrop.onHydroponics ? 'Hidroponia' : 'Irrigado'})`}
+              </button>
+            )}
+
+            {!hud.targetedCrop &&
+              selectedMeta &&
+              isSeedSpecialId(selectedSpecial) &&
+              (hud.targetBlockName === BLOCK_DEFS[BlockId.REGOLITH].name ||
+                hud.targetBlockName === BLOCK_DEFS[BlockId.HYDROPONICS].name) && (
+                <button
+                  type="button"
+                  onClick={onInteractTarget}
+                  className="pointer-events-auto mt-2.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Sprout className="w-4 h-4 shrink-0" />
+                  Plantar {selectedMeta.shortName} (E / Botão Dir.)
+                </button>
+              )}
 
             {hud.nearTomb && (
               <button
@@ -1296,6 +1633,80 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : `${SHIP_CLASS_SPECS[hud.nearbyBuildableShip.shipClass].name}: faltam ${Math.max(0, hud.nearbyBuildableShip.minThrusters - hud.nearbyBuildableShip.thrusterCount)} Motor(es)`}
                 </button>
               )}
+
+            {hud.inShipInterior && hud.shipInteriorPrompt && (
+              <button
+                type="button"
+                onClick={onShipInteriorInteract}
+                className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                {hud.shipInteriorPrompt.kind === 'pilot' ? (
+                  <Rocket className="w-4 h-4" />
+                ) : hud.shipInteriorPrompt.kind === 'craft' ? (
+                  <Hammer className="w-4 h-4" />
+                ) : hud.shipInteriorPrompt.kind === 'cargo' ? (
+                  <Boxes className="w-4 h-4" />
+                ) : hud.shipInteriorPrompt.kind === 'power' ? (
+                  <Zap className="w-4 h-4" />
+                ) : (
+                  <DoorOpen className="w-4 h-4" />
+                )}
+                {hud.shipInteriorPrompt.label}
+              </button>
+            )}
+
+            {!hud.inShipInterior && !hud.nearTomb && !hud.nearDungeonVault && hud.targetInteractable === 'power_block' && (
+              <button
+                type="button"
+                onClick={onOpenPowerGrid}
+                className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <Zap className="w-4 h-4" />
+                Central de Energia & Água (E / P)
+              </button>
+            )}
+
+            {!hud.inShipInterior &&
+              !hud.nearTomb &&
+              !hud.nearDungeonVault &&
+              !hud.targetInteractable &&
+              !hud.nearVendor &&
+              !hud.nearLevelBench &&
+              !hud.nearLootPoi &&
+              !hud.nearbyBuildableShip &&
+              hud.canCollectWater && (
+                <button
+                  type="button"
+                  onClick={onCollectWater}
+                  className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Droplets className="w-4 h-4" />
+                  Coletar Água (E)
+                </button>
+              )}
+
+            {!hud.inShipInterior &&
+              !hud.nearTomb &&
+              !hud.nearDungeonVault &&
+              !hud.targetInteractable &&
+              !hud.nearVendor &&
+              !hud.nearLevelBench &&
+              !hud.nearLootPoi &&
+              !hud.nearbyBuildableShip &&
+              !hud.canCollectWater &&
+              hud.nearShip &&
+              (hud.hasBuiltShip || hud.nearRemoteShipName) && (
+                <button
+                  type="button"
+                  onClick={onEnterShipInterior}
+                  className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Footprints className="w-4 h-4" />
+                  {hud.nearRemoteShipName
+                    ? `Entrar na Nave de ${hud.nearRemoteShipName} (X) · Pilotar (F)`
+                    : 'Andar Dentro da Nave (X) · Pilotar (F)'}
+                </button>
+              )}
           </div>
         )}
 
@@ -1325,7 +1736,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             {hud.nearOrbitalSite.locked ? (
               <>
                 <Lock className="w-4 h-4 text-rose-400" />
-                {hud.nearOrbitalSite.name} — Derrote {hud.nearOrbitalSite.guardiansAlive} Guarda(s) Zirax
+                {hud.nearOrbitalSite.name} — Derrote {hud.nearOrbitalSite.guardiansAlive} Corsário(s) Pirata(s)
               </>
             ) : (
               <>
@@ -1455,98 +1866,235 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         <div className="flex flex-col items-center">
-          {hud.inShip && hud.activeShip ? (
+          {hud.inShip && (hud.activeShip || hud.boardedShip) ? (
             <div className="pointer-events-auto mb-1.5 px-3.5 py-2 rounded-xl bg-[#070b16]/92 border border-slate-700/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs">
-              <span
-                className={`font-display font-bold ${
-                  hud.activeShip.shipClass === 'large'
-                    ? 'text-amber-300'
-                    : hud.activeShip.shipClass === 'hover'
-                      ? 'text-emerald-300'
-                      : 'text-sky-300'
-                }`}
-              >
-                {SHIP_CLASS_SPECS[hud.activeShip.shipClass].name}
-              </span>
-              <span className="font-mono-num text-slate-200">
-                {isOrbit ? (
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-950 text-sky-200 border border-sky-400/50 text-[10px] font-bold">
-                    ÓRBITA REAL
-                  </span>
-                ) : (
-                  `Alt ${hud.altitude}m`
-                )}
-              </span>
-              <span
-                className={`font-mono-num flex items-center gap-1 ${
-                  hud.activeShip.orbitalFuel < 20 ? 'text-rose-400' : 'text-sky-300'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" />
-                Orbital {hud.activeShip.orbitalFuel}/{hud.activeShip.maxOrbitalFuel}
-              </span>
-              {hud.activeShip.shipClass !== 'hover' && (
-                <span
-                  className={`font-mono-num flex items-center gap-1 ${
-                    hud.activeShip.canJumpLocal ? 'text-purple-300' : 'text-slate-500'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {hud.activeShip.canJumpLocal
-                    ? `Salto ${hud.activeShip.jumpFuel}/${hud.activeShip.maxJumpFuel}`
-                    : 'Sem M. Salto'}
-                </span>
-              )}
-              <span className="font-mono-num text-orange-300 flex items-center gap-1">
-                <Boxes className="w-3.5 h-3.5" />
-                Carga {hud.activeShip.cargoUsed}/{hud.activeShip.cargoCapacity}
-              </span>
-              <span className="text-[10px] text-cyan-300 hidden sm:inline">
-                Clique Esq: Canhões
-              </span>
-              {hud.canExitAtmosphere && (
-                <button
-                  type="button"
-                  onClick={onEnterOrbit}
-                  className="px-2.5 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Orbit className="w-3 h-3" />
-                  Sair p/ Órbita (O)
-                </button>
-              )}
-              {hud.canReenterPlanet && (
-                <button
-                  type="button"
-                  onClick={onReenterPlanet}
-                  className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Orbit className="w-3 h-3" />
-                  Reentrar Planeta (O)
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onOpenShip}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer"
-              >
-                Painel (B)
-              </button>
+              {(() => {
+                const shipClass = hud.boardedShip?.shipClass ?? hud.activeShip!.shipClass;
+                const isRemote = Boolean(hud.boardedShip?.isRemote);
+                const crewCount = hud.boardedShip?.crewCount ?? 1;
+                return (
+                  <>
+                    <span
+                      className={`font-display font-bold ${
+                        shipClass === 'large'
+                          ? 'text-amber-300'
+                          : shipClass === 'hover'
+                            ? 'text-emerald-300'
+                            : 'text-sky-300'
+                      }`}
+                    >
+                      {isRemote
+                        ? `Nave de ${hud.boardedShip!.ownerName}`
+                        : SHIP_CLASS_SPECS[shipClass].name}
+                    </span>
+                    {crewCount > 1 && (
+                      <span className="font-mono-num px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/50 text-cyan-200 text-[10px] font-bold flex items-center gap-1">
+                        <Users className="w-3 h-3" />
+                        Tripulação {crewCount}
+                      </span>
+                    )}
+                    <span className="font-mono-num text-slate-200">
+                      {isOrbit ? (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-950 text-sky-200 border border-sky-400/50 text-[10px] font-bold">
+                          ÓRBITA REAL
+                        </span>
+                      ) : (
+                        `Alt ${hud.altitude}m`
+                      )}
+                    </span>
+                    {!isRemote && hud.activeShip && (
+                      <>
+                        <span
+                          className={`font-mono-num flex items-center gap-1 ${
+                            hud.activeShip.orbitalFuel < 20 ? 'text-rose-400' : 'text-sky-300'
+                          }`}
+                        >
+                          <Flame className="w-3.5 h-3.5" />
+                          Orbital {hud.activeShip.orbitalFuel}/{hud.activeShip.maxOrbitalFuel}
+                        </span>
+                        {hud.activeShip.shipClass !== 'hover' && (
+                          <span
+                            className={`font-mono-num flex items-center gap-1 ${
+                              hud.activeShip.canJumpLocal ? 'text-purple-300' : 'text-slate-500'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            {hud.activeShip.canJumpLocal
+                              ? `Salto ${hud.activeShip.jumpFuel}/${hud.activeShip.maxJumpFuel}`
+                              : 'Sem M. Salto'}
+                          </span>
+                        )}
+                        <span className="font-mono-num text-orange-300 flex items-center gap-1">
+                          <Boxes className="w-3.5 h-3.5" />
+                          Carga {hud.activeShip.cargoUsed}/{hud.activeShip.cargoCapacity}
+                        </span>
+                      </>
+                    )}
+                    <span className="text-[10px] text-cyan-300 hidden sm:inline">
+                      Clique Esq: Canhões
+                    </span>
+                    {hud.canExitAtmosphere && (
+                      <button
+                        type="button"
+                        onClick={onEnterOrbit}
+                        className="px-2.5 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Orbit className="w-3 h-3" />
+                        Sair p/ Órbita (O)
+                      </button>
+                    )}
+                    {hud.canReenterPlanet && (
+                      <button
+                        type="button"
+                        onClick={onReenterPlanet}
+                        className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Orbit className="w-3 h-3" />
+                        Reentrar Planeta (O)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onEnterShipInterior}
+                      className="px-2.5 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Footprints className="w-3 h-3" />
+                      Andar na Nave (X)
+                    </button>
+                    {!isRemote && (
+                      <button
+                        type="button"
+                        onClick={onOpenShip}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer"
+                      >
+                        Painel (B)
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          ) : hud.inShipInterior && (hud.boardedShip || hud.activeShip) ? (
+            <div className="pointer-events-auto mb-1.5 px-3.5 py-1.5 rounded-xl bg-[#070b16]/92 border border-cyan-500/55 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+              {(() => {
+                const bs = hud.boardedShip;
+                const shipClass = bs?.shipClass ?? hud.activeShip!.shipClass;
+                const isRemote = Boolean(bs?.isRemote);
+                const pilotName = bs?.pilotName ?? null;
+                const crewCount = bs?.crewCount ?? 1;
+                const powerKw = bs?.shipPowerKw ?? hud.activeShip?.shipPowerKw ?? 0;
+                return (
+                  <>
+                    <span className="font-display font-bold text-cyan-300 flex items-center gap-1.5">
+                      <Footprints className="w-3.5 h-3.5" />
+                      {isRemote
+                        ? `A Bordo — Nave de ${bs!.ownerName}`
+                        : `A Bordo — ${SHIP_CLASS_SPECS[shipClass].name}`}
+                    </span>
+                    {pilotName && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/50 text-emerald-200 text-[10px] font-bold flex items-center gap-1">
+                        <Rocket className="w-3 h-3 text-emerald-400" />
+                        Piloto: {pilotName}
+                      </span>
+                    )}
+                    {crewCount > 1 && (
+                      <span className="font-mono-num px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1">
+                        <Users className="w-3 h-3" />
+                        {crewCount} a bordo
+                      </span>
+                    )}
+                    {powerKw > 0 && (
+                      <span className="font-mono-num text-amber-300 flex items-center gap-1">
+                        <Zap className="w-3.5 h-3.5" />+{powerKw} kW
+                      </span>
+                    )}
+                    {!pilotName && (
+                      <button
+                        type="button"
+                        onClick={onToggleShip}
+                        className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-bold cursor-pointer"
+                      >
+                        Pilotar (F)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenPowerGrid}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-200 text-[10px] font-bold cursor-pointer"
+                    >
+                      Energia (P)
+                    </button>
+                    {!isRemote && (
+                      <button
+                        type="button"
+                        onClick={onOpenShip}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer"
+                      >
+                        Porão (B)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onExitShipInterior}
+                      className="px-2 py-0.5 rounded bg-cyan-950 hover:bg-cyan-900 border border-cyan-500/50 text-cyan-200 text-[10px] font-bold cursor-pointer"
+                    >
+                      Sair (X)
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           ) : (
-            <div className="mb-1 text-[11px] text-slate-200 font-medium px-2.5 py-0.5 rounded bg-[#070b16]/85 flex items-center gap-2">
+            <div className="mb-1 text-[11px] text-slate-200 font-medium px-2.5 py-0.5 rounded bg-[#070b16]/85 flex flex-wrap items-center justify-center gap-2">
               {selectedMeta && selectedSlotData ? (
-                <>
-                  <span>
-                    {selectedMeta.name} ({isCreative && selectedMeta.blockId !== null ? '∞' : selectedSlotData.count})
-                  </span>
-                  {(selectedSpecial === 'water' ||
-                    selectedSpecial === 'food' ||
-                    selectedSpecial === 'energy_cell') && (
-                    <span className="text-[10px] text-emerald-300">· Botão Dir. para usar</span>
-                  )}
-                </>
+                selectedSpecial === 'multitool' ? (
+                  <>
+                    <span className="text-sky-300 font-semibold">
+                      {MINING_TIERS[Math.max(1, hud.miningTier)]?.name || 'Multiferramenta'}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-emerald-300">
+                      · Bateria {hud.miningCharge}% · Esq. minerar · R recarregar
+                    </span>
+                  </>
+                ) : selectedHotbarWeapon ? (
+                  <>
+                    <span
+                      className="font-semibold"
+                      style={{ color: WEAPON_RARITY_META[selectedHotbarWeapon.rarity].color }}
+                    >
+                      {selectedHotbarWeapon.name}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-amber-300">
+                      · {getWeaponDurabilityPct(selectedHotbarWeapon)}% ·{' '}
+                      {Math.max(0, selectedHotbarWeapon.maxRepairs - selectedHotbarWeapon.repairsUsed)}/
+                      {selectedHotbarWeapon.maxRepairs} consertos · Esq. atirar
+                    </span>
+                  </>
+                ) : selectedArmorId ? (
+                  <>
+                    <span style={{ color: selectedMeta.accentColor }} className="font-semibold">
+                      {selectedMeta.name}
+                    </span>
+                    <span className="text-[10px] text-emerald-300">· Botão Dir. para equipar</span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {selectedMeta.name} (
+                      {isCreative && selectedMeta.blockId !== null ? '∞' : selectedSlotData.count})
+                    </span>
+                    {(selectedSpecial === 'water' ||
+                      selectedSpecial === 'food' ||
+                      selectedSpecial === 'o2_tank' ||
+                      selectedSpecial === 'energy_cell') && (
+                      <span className="text-[10px] text-emerald-300">· Botão Dir. para usar</span>
+                    )}
+                  </>
+                )
               ) : (
-                <span className="text-slate-400">Slot Vazio · Pressione I para abrir Inventário</span>
+                <span className="text-slate-400">
+                  Slot Vazio · Pressione I para organizar Barra Rápida, Armas e Armadura
+                </span>
               )}
             </div>
           )}
@@ -1555,14 +2103,44 @@ export const GameHud: React.FC<GameHudProps> = ({
             {Array.from({ length: HOTBAR_SIZE }, (_, idx) => {
               const slot = hotbarSlots[idx] ?? null;
               const active = idx === hud.selectedSlot;
-              const meta = slot ? getInventoryItemMeta(slot.itemId) : null;
+              const meta = slot ? getInventoryItemMeta(slot.itemId, hud.weaponsArsenal) : null;
               const isBlockInfinite = isCreative && meta?.blockId !== null;
+              const isMt = Boolean(slot && itemIdToSpecial(slot.itemId) === 'multitool');
+              const wId = slot ? itemIdToWeapon(slot.itemId) : null;
+              const wObj = wId ? hud.weaponsArsenal.find((w) => w.id === wId) ?? null : null;
+              const aId = slot ? itemIdToArmor(slot.itemId) : null;
+              const aDef = aId ? ARMOR_DEFS[aId] : null;
+              const isUnique = isMt || Boolean(wId) || Boolean(aId);
+              const barPct = isMt
+                ? hud.miningCharge
+                : wObj
+                  ? getWeaponDurabilityPct(wObj)
+                  : null;
+              const barColor =
+                barPct === null
+                  ? '#38bdf8'
+                  : barPct <= 0
+                    ? '#f43f5e'
+                    : barPct <= 25
+                      ? '#f59e0b'
+                      : isMt
+                        ? '#38bdf8'
+                        : '#22c55e';
+
               return (
                 <button
                   key={idx}
                   type="button"
                   onClick={() => onSelectSlot(idx)}
-                  title={meta ? `${meta.name} (${slot?.count ?? 0})` : `Slot ${idx + 1} (Vazio)`}
+                  title={
+                    meta
+                      ? isMt
+                        ? `${MINING_TIERS[Math.max(1, hud.miningTier)]?.name || meta.name} (${hud.miningCharge}%)`
+                        : isUnique
+                          ? meta.name
+                          : `${meta.name} (${slot?.count ?? 0})`
+                      : `Slot ${idx + 1} (Vazio)`
+                  }
                   className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-lg flex flex-col items-center justify-center shrink-0 transition-transform cursor-pointer ${
                     active
                       ? 'bg-slate-800 border-2 border-sky-400 -translate-y-0.5'
@@ -1576,14 +2154,45 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                   {slot && (
                     <>
-                      <ItemIcon itemId={slot.itemId} tilePreviews={tilePreviews} size="md" />
-                      <span
-                        className={`absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
-                          isBlockInfinite ? 'text-purple-300' : 'text-slate-100'
-                        }`}
-                      >
-                        {isBlockInfinite ? '∞' : slot.count}
-                      </span>
+                      <ItemIcon
+                        itemId={slot.itemId}
+                        tilePreviews={tilePreviews}
+                        weaponsArsenal={hud.weaponsArsenal}
+                        size="md"
+                      />
+                      {isMt && (
+                        <span className="absolute top-0.5 right-1 font-mono-num text-[8px] font-bold text-sky-300">
+                          N{Math.max(1, hud.miningTier)}
+                        </span>
+                      )}
+                      {aDef && (
+                        <span
+                          className="absolute bottom-0.5 right-1 font-mono-num text-[8px] font-bold"
+                          style={{ color: ARMOR_SETS[aDef.tier].color }}
+                        >
+                          N{aDef.tier}
+                        </span>
+                      )}
+                      {!isUnique && (
+                        <span
+                          className={`absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
+                            isBlockInfinite ? 'text-purple-300' : 'text-slate-100'
+                          }`}
+                        >
+                          {isBlockInfinite ? '∞' : slot.count}
+                        </span>
+                      )}
+                      {barPct !== null && (
+                        <div className="absolute bottom-1 left-1.5 right-1.5 h-1 rounded-full bg-slate-950/90 overflow-hidden pointer-events-none">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(0, Math.min(100, barPct))}%`,
+                              backgroundColor: barColor,
+                            }}
+                          />
+                        </div>
+                      )}
                     </>
                   )}
                 </button>

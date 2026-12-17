@@ -1,5 +1,37 @@
-export type StarSystemId = 'kepler_sys' | 'cygnus_sys' | 'helios_sys';
-export type PlanetId =
+import {
+  buildProceduralPlanetConfig,
+  buildProceduralPlanetVillage,
+  computeStarDistanceLy,
+  formatStarId,
+  GALAXY_SECTORS,
+  GALAXY_STAR_COUNT,
+  generateProceduralStarSystems,
+  isValidGalaxyPlanetId,
+  parseProceduralPlanetId,
+  SPECTRAL_CLASSES,
+  type GalaxySector,
+  type SpectralClass,
+  type SpectralInfo,
+} from './galaxy';
+import type { ProceduralWeapon } from './weapons';
+import type { TargetedCropHud } from './farming';
+import type { ActiveMission, FactionId, HumanFactionId, StandingMap } from './factions';
+import type { EconomyTier, StarEconomyId, TradeCargoMap } from './economy';
+import { ARMOR_DEFS, ARMOR_SLOT_LABELS, type ArmorBonuses, type ArmorLoadout } from './armor';
+
+export {
+  computeStarDistanceLy,
+  GALAXY_SECTORS,
+  GALAXY_STAR_COUNT,
+  SPECTRAL_CLASSES,
+  type GalaxySector,
+  type SpectralClass,
+  type SpectralInfo,
+};
+
+export type ClassicStarSystemId = 'kepler_sys' | 'cygnus_sys' | 'helios_sys';
+export type StarSystemId = string;
+export type ClassicPlanetId =
   | 'kepler'
   | 'gliese'
   | 'vespera'
@@ -9,6 +41,7 @@ export type PlanetId =
   | 'verdantia'
   | 'solaris'
   | 'thalassa';
+export type PlanetId = string;
 export type BiomeId =
   | 'plains'
   | 'highlands'
@@ -383,8 +416,8 @@ export const SKILL_TREE: SkillNodeDef[] = [
     branch: 'combat',
     tier: 3,
     name: 'Caçador de Angelitas',
-    description: 'Extração limpa dos núcleos energéticos de unidades Zirax abatidas.',
-    effectSummary: '+1 Angelita extra por inimigo Zirax derrotado',
+    description: 'Extração limpa dos núcleos energéticos de piratas e unidades hostis abatidas.',
+    effectSummary: '+1 Angelita extra por inimigo derrotado',
     requiresSkillId: 'comb_ammo',
     minLevel: 4,
     pointCost: 1,
@@ -555,6 +588,36 @@ export const TECH_TREE: TechNodeDef[] = [
     unlocksRecipeIds: ['jump_drive', 'jump_fuel'],
   },
   {
+    id: 'tech_renewables',
+    tier: 1,
+    category: 'base',
+    name: 'Engenharia Hídrica & Eólica',
+    description: 'Desbloqueia Bomba Hidrelétrica, Turbina Eólica, Gerador a Carvão e Escotilha de Nave.',
+    angelitaCost: 2,
+    requiresTechIds: ['tech_life_support'],
+    unlocksRecipeIds: ['water_pump', 'wind_turbine', 'coal_generator', 'ship_door'],
+  },
+  {
+    id: 'tech_fission',
+    tier: 3,
+    category: 'base',
+    name: 'Energia Nuclear de Fissão',
+    description: 'Desbloqueia o Reator de Fissão a Urânio com resfriamento a água (+140 kW).',
+    angelitaCost: 5,
+    requiresTechIds: ['tech_renewables', 'tech_extractor_3'],
+    unlocksRecipeIds: ['fission_reactor'],
+  },
+  {
+    id: 'tech_fusion',
+    tier: 4,
+    category: 'base',
+    name: 'Fusão Nuclear Tokamak',
+    description: 'Desbloqueia o Reator de Fusão de Deutério/Água (+350 kW) para bases e naves capitais.',
+    angelitaCost: 9,
+    requiresTechIds: ['tech_fission', 'tech_extractor_4'],
+    unlocksRecipeIds: ['fusion_reactor'],
+  },
+  {
     id: 'tech_capital_ship',
     tier: 4,
     category: 'ship',
@@ -614,7 +677,7 @@ export interface TechTombHud {
   distance: number;
 }
 
-export const PLANET_VILLAGES: Record<PlanetId, { name: string; x: number; z: number }> = {
+const CLASSIC_PLANET_VILLAGES: Record<string, { name: string; x: number; z: number }> = {
   kepler: { name: 'Entreposto Polaris Akua', x: -38, z: -28 },
   gliese: { name: 'Vila Termal Polaris Ningues', x: 34, z: -32 },
   vespera: { name: 'Posto Avançado Talon Masperon', x: -34, z: 36 },
@@ -625,6 +688,25 @@ export const PLANET_VILLAGES: Record<PlanetId, { name: string; x: number; z: num
   solaris: { name: 'Oásis Solar Helios-V', x: 38, z: 26 },
   thalassa: { name: 'Porto Criogênico Thalassa', x: -36, z: 32 },
 };
+
+const PROCEDURAL_VILLAGE_CACHE = new Map<string, { name: string; x: number; z: number }>();
+
+export const PLANET_VILLAGES: Record<PlanetId, { name: string; x: number; z: number }> = new Proxy(
+  CLASSIC_PLANET_VILLAGES,
+  {
+    get(target, prop) {
+      if (typeof prop !== 'string') return Reflect.get(target, prop);
+      if (prop in target) return target[prop];
+      let cached = PROCEDURAL_VILLAGE_CACHE.get(prop);
+      if (!cached) {
+        const pCfg = PLANETS[prop];
+        cached = buildProceduralPlanetVillage(prop, pCfg?.name ?? prop);
+        PROCEDURAL_VILLAGE_CACHE.set(prop, cached);
+      }
+      return cached;
+    },
+  },
+);
 
 export const ORBITAL_STATION_POS = {
   x: 0,
@@ -658,6 +740,15 @@ export const BlockId = {
   CRAFTING_BENCH: 21, // Bancada de Fabricação (obrigatória para itens não-essenciais)
   STORAGE_CRATE: 22, // Baú de Armazenamento de Base (27 slots persistentes)
   HOVER_CORE: 23, // Núcleo de Veículo Planador (HV — exploração planetária de superfície)
+  WATER: 24, // Água planetária líquida (mares, lagos, rios e poças subterrâneas)
+  COAL_ORE: 25, // Minério de Carvão Mineral (combustível termoelétrico)
+  URANIUM_ORE: 26, // Minério de Urânio Enriquecido (combustível nuclear de fissão)
+  WATER_PUMP: 27, // Bomba Hidrelétrica / Captação de Água (gera energia + resfria reatores)
+  WIND_TURBINE: 28, // Turbina Eólica (gera energia limpa com vento e altitude)
+  COAL_GENERATOR: 29, // Gerador Termoelétrico a Carvão (+30% eficiência com vapor d'água)
+  FISSION_REACTOR: 30, // Reator Nuclear de Fissão (alta potência, exige resfriamento hídrico)
+  FUSION_REACTOR: 31, // Reator Nuclear de Fusão Tokamak (energia máxima com Água/Deutério)
+  SHIP_DOOR: 32, // Escotilha / Porta Pressurizada de Nave e Base (atravessável a pé)
 } as const;
 
 export type BlockIdValue = (typeof BlockId)[keyof typeof BlockId];
@@ -668,15 +759,25 @@ export const STORAGE_SLOT_COUNT = 27; // 3x9 Base Storage Container
 export const MAX_STACK_SIZE = 64;
 
 export type SpecialItemId =
+  | 'multitool'
   | 'angelita'
   | 'water'
   | 'food'
+  | 'o2_tank'
   | 'ammo'
   | 'energy_cell'
   | 'orbital_fuel'
-  | 'jump_fuel';
+  | 'jump_fuel'
+  | 'seed_fungo'
+  | 'seed_fruta'
+  | 'seed_alga'
+  | 'seed_angelita';
 
-export type InventoryItemId = `block:${BlockIdValue}` | `item:${SpecialItemId}`;
+export type InventoryItemId =
+  | `block:${BlockIdValue}`
+  | `item:${SpecialItemId}`
+  | `weapon:${string}`
+  | `armor:${string}`;
 
 export interface InventorySlot {
   itemId: InventoryItemId;
@@ -703,6 +804,14 @@ export function specialToItemId(specialId: SpecialItemId): InventoryItemId {
   return `item:${specialId}`;
 }
 
+export function weaponToItemId(weaponId: string): InventoryItemId {
+  return `weapon:${weaponId}`;
+}
+
+export function armorToItemId(armorDefId: string): InventoryItemId {
+  return `armor:${armorDefId}`;
+}
+
 export function itemIdToBlock(itemId: InventoryItemId): BlockIdValue | null {
   if (!itemId.startsWith('block:')) return null;
   const num = Number(itemId.slice(6));
@@ -712,6 +821,18 @@ export function itemIdToBlock(itemId: InventoryItemId): BlockIdValue | null {
 export function itemIdToSpecial(itemId: InventoryItemId): SpecialItemId | null {
   if (!itemId.startsWith('item:')) return null;
   return itemId.slice(5) as SpecialItemId;
+}
+
+export function itemIdToWeapon(itemId: InventoryItemId): string | null {
+  if (!itemId.startsWith('weapon:')) return null;
+  const id = itemId.slice(7);
+  return id || null;
+}
+
+export function itemIdToArmor(itemId: InventoryItemId): string | null {
+  if (!itemId.startsWith('armor:')) return null;
+  const id = itemId.slice(6);
+  return id || null;
 }
 
 export const SPECIAL_ITEM_DEFS: Record<
@@ -725,6 +846,15 @@ export const SPECIAL_ITEM_DEFS: Record<
     description: string;
   }
 > = {
+  multitool: {
+    id: 'multitool',
+    name: 'Multiferramenta Extratora',
+    shortName: 'Multitool',
+    accentColor: '#38bdf8',
+    maxStack: 1,
+    description:
+      'Coloque na Barra Rápida (1–9) e selecione para minerar minérios e asteroides. Atalho rápido: Tab.',
+  },
   angelita: {
     id: 'angelita',
     name: 'Cristal de Angelita',
@@ -750,13 +880,21 @@ export const SPECIAL_ITEM_DEFS: Record<
     maxStack: 64,
     description: 'Restaura +45% Fome e +12% Vida. Use na barra rápida (Botão Dir.) ou pressione V.',
   },
+  o2_tank: {
+    id: 'o2_tank',
+    name: 'Tanque de O₂ Portátil',
+    shortName: 'Tanque O₂',
+    accentColor: '#67e8f9',
+    maxStack: 64,
+    description: 'Recarrega +100% do Oxigênio do traje instantaneamente. Use na barra rápida ou pressione Z.',
+  },
   ammo: {
     id: 'ammo',
     name: 'Munição de Plasma',
     shortName: 'Munição',
     accentColor: '#f97316',
     maxStack: 64,
-    description: 'Cartuchos de energia para Pistola e Rifle de Plasma.',
+    description: 'Cartuchos de energia para armas procedurais de plasma.',
   },
   energy_cell: {
     id: 'energy_cell',
@@ -764,7 +902,7 @@ export const SPECIAL_ITEM_DEFS: Record<
     shortName: 'Célula',
     accentColor: '#22c55e',
     maxStack: 64,
-    description: 'Recarrega 100% da bateria do Extrator. Use na barra rápida ou pressione R.',
+    description: 'Recarrega 100% da bateria da Multiferramenta. Use na barra rápida ou pressione R.',
   },
   orbital_fuel: {
     id: 'orbital_fuel',
@@ -782,9 +920,44 @@ export const SPECIAL_ITEM_DEFS: Record<
     maxStack: 64,
     description: 'Abastece +2 cargas no Motor de Salto da nave (B).',
   },
+  seed_fungo: {
+    id: 'seed_fungo',
+    name: 'Semente de Fungo Estelar',
+    shortName: 'Sem. Fungo',
+    accentColor: '#34d399',
+    maxStack: 64,
+    description: 'Plante em Regolito ou Estufa Hidropônica (E / Botão Dir.). Colhe 3× Fungo Estelar.',
+  },
+  seed_fruta: {
+    id: 'seed_fruta',
+    name: 'Semente de Fruta Solar',
+    shortName: 'Sem. Fruta',
+    accentColor: '#fbbf24',
+    maxStack: 64,
+    description: 'Plante em Regolito ou Estufa Hidropônica. Colhe 2× Ração Espacial + 1× Água.',
+  },
+  seed_alga: {
+    id: 'seed_alga',
+    name: 'Semente de Alga de O₂',
+    shortName: 'Sem. Alga',
+    accentColor: '#38bdf8',
+    maxStack: 64,
+    description: 'Plante em Regolito ou Estufa Hidropônica. Colhe Gelo de O₂ + 1× Tanque de O₂.',
+  },
+  seed_angelita: {
+    id: 'seed_angelita',
+    name: 'Semente de Flor Angelita',
+    shortName: 'Sem. Angelita',
+    accentColor: '#e879f9',
+    maxStack: 64,
+    description: 'Cultivo raro. Plante em Regolito ou Estufa Hidropônica para colher Angelitas e Cristal.',
+  },
 };
 
-export function getInventoryItemMeta(itemId: InventoryItemId): {
+export function getInventoryItemMeta(
+  itemId: InventoryItemId,
+  weaponsArsenal?: ProceduralWeapon[],
+): {
   name: string;
   shortName: string;
   accentColor: string;
@@ -792,6 +965,8 @@ export function getInventoryItemMeta(itemId: InventoryItemId): {
   description: string;
   blockId: BlockIdValue | null;
   specialId: SpecialItemId | null;
+  weaponId: string | null;
+  armorId: string | null;
 } {
   const bId = itemIdToBlock(itemId);
   if (bId !== null) {
@@ -804,10 +979,60 @@ export function getInventoryItemMeta(itemId: InventoryItemId): {
       description: def?.description || '',
       blockId: bId,
       specialId: null,
+      weaponId: null,
+      armorId: null,
     };
   }
+  const wId = itemIdToWeapon(itemId);
+  if (wId !== null) {
+    const weapon = weaponsArsenal?.find((w) => w.id === wId) ?? null;
+    if (weapon) {
+      const durPct =
+        weapon.maxDurability > 0 ? Math.round((weapon.durability / weapon.maxDurability) * 100) : 0;
+      const repairsLeft = Math.max(0, weapon.maxRepairs - weapon.repairsUsed);
+      return {
+        name: weapon.name,
+        shortName: weapon.name.split(' ').slice(0, 2).join(' '),
+        accentColor: weapon.primaryColor || '#fb923c',
+        maxStack: 1,
+        description: `Arma Procedural Nv.${weapon.level} · Integridade ${durPct}% · ${repairsLeft}/3 consertos. Selecione na Barra (ou Tab) para disparar.`,
+        blockId: null,
+        specialId: null,
+        weaponId: wId,
+        armorId: null,
+      };
+    }
+    return {
+      name: 'Arma Procedural',
+      shortName: 'Arma',
+      accentColor: '#fb923c',
+      maxStack: 1,
+      description: 'Coloque na Barra Rápida e selecione (ou pressione Tab) para empunhar e disparar.',
+      blockId: null,
+      specialId: null,
+      weaponId: wId,
+      armorId: null,
+    };
+  }
+  const aId = itemIdToArmor(itemId);
+  if (aId !== null) {
+    const aDef = ARMOR_DEFS[aId];
+    if (aDef) {
+      return {
+        name: aDef.name,
+        shortName: aDef.shortName,
+        accentColor: aDef.accentColor,
+        maxStack: 1,
+        description: `[${ARMOR_SLOT_LABELS[aDef.slot]}] ${aDef.description} Clique Dir. ou equipe no Inventário (I).`,
+        blockId: null,
+        specialId: null,
+        weaponId: null,
+        armorId: aId,
+      };
+    }
+  }
   const sId = itemIdToSpecial(itemId);
-  const sDef = sId ? SPECIAL_ITEM_DEFS[sId] : SPECIAL_ITEM_DEFS.angelita;
+  const sDef = (sId && SPECIAL_ITEM_DEFS[sId]) ? SPECIAL_ITEM_DEFS[sId] : SPECIAL_ITEM_DEFS.angelita;
   return {
     name: sDef.name,
     shortName: sDef.shortName,
@@ -816,6 +1041,8 @@ export function getInventoryItemMeta(itemId: InventoryItemId): {
     description: sDef.description,
     blockId: null,
     specialId: sId,
+    weaponId: null,
+    armorId: null,
   };
 }
 
@@ -833,6 +1060,12 @@ export const SHIP_PART_BLOCKS = new Set<number>([
   BlockId.SHIP_THRUSTER,
   BlockId.JUMP_DRIVE,
   BlockId.CARGO_POD,
+  BlockId.CRAFTING_BENCH,
+  BlockId.STORAGE_CRATE,
+  BlockId.COAL_GENERATOR,
+  BlockId.FISSION_REACTOR,
+  BlockId.FUSION_REACTOR,
+  BlockId.SHIP_DOOR,
 ]);
 
 export interface ShipClassSpec {
@@ -861,8 +1094,8 @@ export const SHIP_CLASS_SPECS: Record<ShipClass, ShipClassSpec> = {
     shortName: 'HV Planador',
     coreBlock: BlockId.HOVER_CORE,
     minThrusters: 1,
-    maxBlocks: 44,
-    buildHalfExtent: 4,
+    maxBlocks: 56,
+    buildHalfExtent: 5,
     baseCargo: 120,
     cargoPerPod: 50,
     maxOrbitalFuel: 90,
@@ -879,8 +1112,8 @@ export const SHIP_CLASS_SPECS: Record<ShipClass, ShipClassSpec> = {
     shortName: 'SV Pequena',
     coreBlock: BlockId.SHIP_COCKPIT,
     minThrusters: 1,
-    maxBlocks: 58,
-    buildHalfExtent: 5,
+    maxBlocks: 110,
+    buildHalfExtent: 6,
     baseCargo: 85,
     cargoPerPod: 40,
     maxOrbitalFuel: 110,
@@ -897,8 +1130,8 @@ export const SHIP_CLASS_SPECS: Record<ShipClass, ShipClassSpec> = {
     shortName: 'CV Capital',
     coreBlock: BlockId.SHIP_CORE_LARGE,
     minThrusters: 2,
-    maxBlocks: 180,
-    buildHalfExtent: 8,
+    maxBlocks: 340,
+    buildHalfExtent: 10,
     baseCargo: 320,
     cargoPerPod: 100,
     maxOrbitalFuel: 260,
@@ -926,6 +1159,14 @@ export interface ModularShipData {
   cargoPodCount: number;
   hasO2Gen: boolean;
   hasSolar: boolean;
+  hasCraftingBench?: boolean;
+  hasHydroponics?: boolean;
+  hasDoor?: boolean;
+  solarCount?: number;
+  coalGenCount?: number;
+  fissionCount?: number;
+  fusionCount?: number;
+  interiorWalkableCount?: number;
   cargoCapacity: number;
   orbitalFuel: number;
   maxOrbitalFuel: number;
@@ -940,6 +1181,14 @@ export interface ShipSummaryHud {
   thrusterCount: number;
   jumpDriveCount: number;
   cargoPodCount: number;
+  hasO2Gen: boolean;
+  hasCraftingBench: boolean;
+  hasHydroponics: boolean;
+  hasDoor: boolean;
+  reactorCount: number;
+  fusionCount: number;
+  interiorWalkableCount: number;
+  shipPowerKw: number;
   cargoUsed: number;
   cargoCapacity: number;
   orbitalFuel: number;
@@ -962,7 +1211,45 @@ export interface NearbyBuildableShip {
   jumpDriveCount: number;
   cargoPodCount: number;
   cargoCapacity: number;
+  interiorWalkableCount: number;
+  reactorCount: number;
   readyToMount: boolean;
+}
+
+export interface ShipInteriorPrompt {
+  kind: 'pilot' | 'craft' | 'cargo' | 'power' | 'exit';
+  label: string;
+}
+
+export interface PowerGridHud {
+  context: 'base' | 'ship';
+  solarKw: number;
+  windKw: number;
+  hydroKw: number;
+  coalKw: number;
+  fissionKw: number;
+  fusionKw: number;
+  totalGenerationKw: number;
+  totalDemandKw: number;
+  netKw: number;
+  batteryKwh: number;
+  maxBatteryKwh: number;
+  waterSupplyActive: boolean;
+  waterPumpsCount: number;
+  windTurbinesCount: number;
+  solarPanelsCount: number;
+  coalGensCount: number;
+  fissionReactorsCount: number;
+  fusionReactorsCount: number;
+  coalFuelSec: number;
+  uraniumFuelSec: number;
+  deuteriumWaterSec: number;
+  fissionTempC: number;
+  fissionWaterCooled: boolean;
+  coalSteamBoost: boolean;
+  fusionIgnited: boolean;
+  windSpeedPct: number;
+  sunEfficiencyPct: number;
 }
 
 export interface BlockDefinition {
@@ -987,17 +1274,25 @@ export const MINING_TIERS: Record<
   number,
   { tier: number; name: string; speedMult: number; energyCost: number; color: string; unlocks: string }
 > = {
+  0: {
+    tier: 0,
+    name: 'Mãos (Coleta Manual)',
+    speedMult: 0.48,
+    energyCost: 0,
+    color: '#94a3b8',
+    unlocks: 'Coleta lenta de superfície — fabrique a Multiferramenta em (C)',
+  },
   1: {
     tier: 1,
-    name: 'Extrator Nv. 1',
+    name: 'Multiferramenta Nv. 1',
     speedMult: 1.0,
     energyCost: 12,
     color: '#38bdf8',
-    unlocks: 'Regolito, Basalto, Gelo O₂ e Fungos',
+    unlocks: 'Regolito, Basalto, Carvão, Gelo O₂, Fungos e Blocos',
   },
   2: {
     tier: 2,
-    name: 'Extrator Nv. 2',
+    name: 'Multiferramenta Nv. 2',
     speedMult: 1.3,
     energyCost: 10,
     color: '#f59e0b',
@@ -1005,15 +1300,15 @@ export const MINING_TIERS: Record<
   },
   3: {
     tier: 3,
-    name: 'Extrator Nv. 3',
+    name: 'Multiferramenta Nv. 3',
     speedMult: 1.6,
     energyCost: 8.5,
     color: '#22d3ee',
-    unlocks: 'Libera Cristais de Plasma',
+    unlocks: 'Libera Cristais de Plasma e Urânio Nuclear',
   },
   4: {
     tier: 4,
-    name: 'Extrator Nv. 4',
+    name: 'Multiferramenta Nv. 4',
     speedMult: 2.0,
     energyCost: 7,
     color: '#a855f7',
@@ -1073,13 +1368,13 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     solid: true,
     transparent: false,
     hardness: 0.45,
-    minMiningTier: 1,
+    minMiningTier: 0,
     dropId: BlockId.REGOLITH,
     dropCount: 1,
     category: 'natural',
     tiles: [0, 1, 2],
     accentColor: '#b86141',
-    description: 'Solo superficial rico em minerais alienígenas.',
+    description: 'Solo fértil de superfície. Coletável à mão; aceita sementes para plantação.',
   },
   [BlockId.ALIEN_ROCK]: {
     id: BlockId.ALIEN_ROCK,
@@ -1088,13 +1383,13 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     solid: true,
     transparent: false,
     hardness: 0.68,
-    minMiningTier: 1,
+    minMiningTier: 0,
     dropId: BlockId.ALIEN_ROCK,
     dropCount: 1,
     category: 'natural',
     tiles: [2, 2, 2],
     accentColor: '#64748b',
-    description: 'Rocha densa usada para aprimorar ferramentas e bases.',
+    description: 'Rocha densa coletável à mão para fabricar a Multiferramenta e a Bancada.',
   },
   [BlockId.TITANIUM_ORE]: {
     id: BlockId.TITANIUM_ORE,
@@ -1109,7 +1404,7 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     category: 'ore',
     tiles: [3, 3, 3],
     accentColor: '#94a3b8',
-    description: 'Requer Extrator Nv. 2. Metal essencial para bases e naves.',
+    description: 'Requer Multiferramenta Nv. 2. Metal essencial para bases e naves.',
   },
   [BlockId.ENERGY_CRYSTAL]: {
     id: BlockId.ENERGY_CRYSTAL,
@@ -1125,7 +1420,7 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     category: 'ore',
     tiles: [4, 4, 4],
     accentColor: '#22d3ee',
-    description: 'Requer Extrator Nv. 3. Fonte de energia para células, motores e combustíveis.',
+    description: 'Requer Multiferramenta Nv. 3. Fonte de energia para células, motores e combustíveis.',
   },
   [BlockId.OXYGEN_ICE]: {
     id: BlockId.OXYGEN_ICE,
@@ -1134,13 +1429,13 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     solid: true,
     transparent: true,
     hardness: 0.48,
-    minMiningTier: 1,
+    minMiningTier: 0,
     dropId: BlockId.OXYGEN_ICE,
     dropCount: 2,
     category: 'ore',
     tiles: [5, 5, 5],
     accentColor: '#7dd3fc',
-    description: 'Extrator Nv. 1. Gera Água Purificada, Combustível Orbital e recarrega O₂.',
+    description: 'Coletável à mão. Gera Água Purificada, Tanques de O₂ e Combustível Orbital.',
   },
   [BlockId.BASE_HULL]: {
     id: BlockId.BASE_HULL,
@@ -1305,13 +1600,13 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     transparent: false,
     emissive: true,
     hardness: 0.35,
-    minMiningTier: 1,
+    minMiningTier: 0,
     dropId: BlockId.ALIEN_FLORA,
     dropCount: 2,
     category: 'natural',
     tiles: [16, 16, 16],
     accentColor: '#4ade80',
-    description: 'Extrator Nv. 1. Biomassa nutritiva para fabricar Ração Espacial.',
+    description: 'Coletável à mão. Solta sementes para plantação e biomassa para Ração Espacial.',
   },
   [BlockId.HYDROPONICS]: {
     id: BlockId.HYDROPONICS,
@@ -1423,6 +1718,154 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     accentColor: '#10b981',
     description:
       'Núcleo de Veículo Planador (HV) estilo Empyrion. Flutua sobre terrenos planetários com alto porão (120+ carga) e canhões de plasma.',
+  },
+  [BlockId.WATER]: {
+    id: BlockId.WATER,
+    name: 'Água Planetária',
+    shortName: 'Água',
+    solid: false,
+    transparent: true,
+    hardness: 0.35,
+    minMiningTier: 1,
+    dropId: BlockId.WATER,
+    dropCount: 1,
+    category: 'natural',
+    tiles: [24, 24, 24],
+    accentColor: '#0ea5e9',
+    description:
+      'Água líquida natural. Pressione E próximo a lagos/mares para coletar água ou instale Bombas Hidrelétricas.',
+  },
+  [BlockId.COAL_ORE]: {
+    id: BlockId.COAL_ORE,
+    name: 'Carvão Mineral',
+    shortName: 'Carvão',
+    solid: true,
+    transparent: false,
+    hardness: 0.62,
+    minMiningTier: 1,
+    dropId: BlockId.COAL_ORE,
+    dropCount: 2,
+    category: 'ore',
+    tiles: [24, 24, 24],
+    accentColor: '#f97316',
+    description: 'Extrator Nv. 1. Combustível sólido para Geradores Termoelétricos a Carvão.',
+  },
+  [BlockId.URANIUM_ORE]: {
+    id: BlockId.URANIUM_ORE,
+    name: 'Minério de Urânio',
+    shortName: 'Urânio',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 1.05,
+    minMiningTier: 3,
+    dropId: BlockId.URANIUM_ORE,
+    dropCount: 2,
+    category: 'ore',
+    tiles: [25, 25, 25],
+    accentColor: '#84cc16',
+    description: 'Requer Extrator Nv. 3. Combustível radioativo para Reatores Nucleares de Fissão.',
+  },
+  [BlockId.WATER_PUMP]: {
+    id: BlockId.WATER_PUMP,
+    name: 'Bomba Hidrelétrica',
+    shortName: 'Hidro',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.7,
+    minMiningTier: 1,
+    dropId: BlockId.WATER_PUMP,
+    dropCount: 1,
+    category: 'base',
+    tiles: [26, 26, 6],
+    accentColor: '#06b6d4',
+    description:
+      'Instale perto de água: gera +18 kW hidrelétricos, resfria Reatores de Fissão, injeta vapor no Carvão e alimenta a Eletrólise.',
+  },
+  [BlockId.WIND_TURBINE]: {
+    id: BlockId.WIND_TURBINE,
+    name: 'Turbina Eólica',
+    shortName: 'Eólica',
+    solid: true,
+    transparent: false,
+    hardness: 0.72,
+    minMiningTier: 1,
+    dropId: BlockId.WIND_TURBINE,
+    dropCount: 1,
+    category: 'base',
+    tiles: [27, 27, 6],
+    accentColor: '#38bdf8',
+    description:
+      'Gera energia eólica limpa 24h por dia conforme a atmosfera e altitude do planeta (instale ao ar livre).',
+  },
+  [BlockId.COAL_GENERATOR]: {
+    id: BlockId.COAL_GENERATOR,
+    name: 'Gerador a Carvão',
+    shortName: 'Termo',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.8,
+    minMiningTier: 1,
+    dropId: BlockId.COAL_GENERATOR,
+    dropCount: 1,
+    category: 'base',
+    tiles: [28, 28, 6],
+    accentColor: '#f97316',
+    description:
+      'Queima Carvão Mineral gerando +45 kW (ou +58 kW com bônus de vapor d’água conectado à rede). Pode ir em naves.',
+  },
+  [BlockId.FISSION_REACTOR]: {
+    id: BlockId.FISSION_REACTOR,
+    name: 'Reator de Fissão Nuclear',
+    shortName: 'Fissão',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.95,
+    minMiningTier: 1,
+    dropId: BlockId.FISSION_REACTOR,
+    dropCount: 1,
+    category: 'base',
+    tiles: [29, 29, 6],
+    accentColor: '#a3e635',
+    description:
+      'Consome Urânio gerando até +140 kW! Exige resfriamento a água (Bomba Hidro) para potência máxima sem superaquecer.',
+  },
+  [BlockId.FUSION_REACTOR]: {
+    id: BlockId.FUSION_REACTOR,
+    name: 'Reator de Fusão Tokamak',
+    shortName: 'Fusão',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 1.1,
+    minMiningTier: 1,
+    dropId: BlockId.FUSION_REACTOR,
+    dropCount: 1,
+    category: 'base',
+    tiles: [30, 30, 6],
+    accentColor: '#e879f9',
+    description:
+      'Energia estelar limpa (+350 kW) movida a Água/Deutério. Em naves, reduz o gasto de combustível em 45% e recarrega o tanque!',
+  },
+  [BlockId.SHIP_DOOR]: {
+    id: BlockId.SHIP_DOOR,
+    name: 'Escotilha Pressurizada',
+    shortName: 'Escotilha',
+    solid: false,
+    transparent: true,
+    emissive: true,
+    hardness: 0.5,
+    minMiningTier: 1,
+    dropId: BlockId.SHIP_DOOR,
+    dropCount: 1,
+    category: 'ship',
+    tiles: [31, 31, 31],
+    accentColor: '#22d3ee',
+    description:
+      'Porta com campo de força atravessável a pé para entrar, caminhar e sair de naves modulares ou bases.',
   },
 };
 
@@ -1567,41 +2010,96 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
 
 export interface StarSystemConfig {
   id: StarSystemId;
+  index: number;
+  catalogCode: string;
   name: string;
   subtitle: string;
   distanceLabel: string;
   starColor: string;
+  spectralClass: SpectralClass;
+  sector: GalaxySector;
+  gx: number;
+  gy: number;
   planets: PlanetId[];
+  economyId: StarEconomyId;
+  economyTier: EconomyTier;
+  controllingFaction: HumanFactionId;
 }
 
-export const STAR_SYSTEMS: Record<StarSystemId, StarSystemConfig> = {
+const CLASSIC_STAR_SYSTEMS: Record<ClassicStarSystemId, StarSystemConfig> = {
   kepler_sys: {
     id: 'kepler_sys',
+    index: 0,
+    catalogCode: 'AV-0001',
     name: 'Sistema Akua-Kepler',
-    subtitle: 'Setor Inicial Polaris · Saltos locais com SV ou CV + Motor de Salto',
-    distanceLabel: '0 Anos-Luz',
+    subtitle: 'Setor Inicial da Federação Solar · Economia de Mineração (venda em Manufatura)',
+    distanceLabel: '0,0 Anos-Luz',
     starColor: '#fbbf24',
+    spectralClass: 'G',
+    sector: 'Núcleo Polaris',
+    gx: 0,
+    gy: 0,
     planets: ['kepler', 'gliese', 'vespera'],
+    economyId: 'mining',
+    economyTier: 2,
+    controllingFaction: 'federacao',
   },
   cygnus_sys: {
     id: 'cygnus_sys',
+    index: 1,
+    catalogCode: 'AV-0002',
     name: 'Sistema Omicron-Cygnus',
-    subtitle: 'Fronteira Zirax Distante · Salto interestelar exige Nave Capital (CV) + Motor de Salto',
+    subtitle: 'Entreposto do Consórcio Mercante · Economia de Manufatura (compra Mineração caro)',
     distanceLabel: '14,2 Anos-Luz',
     starColor: '#38bdf8',
+    spectralClass: 'B',
+    sector: 'Braço de Orion',
+    gx: 11.8,
+    gy: -7.9,
     planets: ['aether', 'kronos', 'nyx'],
+    economyId: 'manufacturing',
+    economyTier: 2,
+    controllingFaction: 'consorcio',
   },
   helios_sys: {
     id: 'helios_sys',
+    index: 2,
+    catalogCode: 'AV-0003',
     name: 'Sistema Helios-Draco',
-    subtitle: 'Nebulosa Exótica Profunda · Biomas extremos, cavernas cristalinas e depósitos raros',
+    subtitle: 'Domínio do Sindicato Vespera · Alta Tecnologia Próspera (compra Manufatura caro)',
     distanceLabel: '28,6 Anos-Luz',
     starColor: '#f472b6',
+    spectralClass: 'A',
+    sector: 'Nebulosa Draco',
+    gx: -21.4,
+    gy: 19.0,
     planets: ['verdantia', 'solaris', 'thalassa'],
+    economyId: 'high_tech',
+    economyTier: 3,
+    controllingFaction: 'sindicato',
   },
 };
 
-export const STAR_SYSTEM_ORDER: StarSystemId[] = ['kepler_sys', 'cygnus_sys', 'helios_sys'];
+const GENERATED_GALAXY = generateProceduralStarSystems(CLASSIC_STAR_SYSTEMS);
+
+export const ALL_STAR_SYSTEMS: StarSystemConfig[] = GENERATED_GALAXY.systems;
+export const GALAXY_TOTAL_STARS = ALL_STAR_SYSTEMS.length; // 1024
+export const GALAXY_TOTAL_PLANETS = GENERATED_GALAXY.totalPlanets;
+
+export const STAR_SYSTEM_ORDER: StarSystemId[] = ALL_STAR_SYSTEMS.map((s) => s.id);
+
+export const STAR_SYSTEMS: Record<StarSystemId, StarSystemConfig> = new Proxy(
+  CLASSIC_STAR_SYSTEMS as Record<string, StarSystemConfig>,
+  {
+    get(_target, prop) {
+      if (typeof prop !== 'string') return undefined;
+      return GENERATED_GALAXY.systemMap.get(prop) ?? CLASSIC_STAR_SYSTEMS.kepler_sys;
+    },
+    has(_target, prop) {
+      return typeof prop === 'string' && GENERATED_GALAXY.systemMap.has(prop);
+    },
+  },
+);
 
 export interface PlanetConfig {
   id: PlanetId;
@@ -1611,6 +2109,14 @@ export interface PlanetConfig {
   gravity: number;
   gravityLabel: string;
   atmosphere: string;
+  /** true = oxigênio natural respirável na superfície (sem dreno de O₂ fora d'água) */
+  breathableAtmosphere?: boolean;
+  /** Etiqueta de clima exibida no HUD (ex: Temperado · 22°C) */
+  climateLabel?: string;
+  /** Temperatura ambiente média em °C */
+  temperatureC?: number;
+  /** Multiplicador de gasto de sede e fome (ex: 0.55 em mundos temperados fáceis) */
+  metabolismMult?: number;
   o2DrainRate: number;
   daySkyHex: number;
   sunsetSkyHex: number;
@@ -1621,6 +2127,8 @@ export interface PlanetConfig {
   hemiGroundHex: number;
   surfaceTint: [number, number, number];
   rockTint: [number, number, number];
+  seaLevel: number; // 0 = mundo árido/vulcânico sem oceanos de superfície
+  waterTint: [number, number, number];
   biomes: BiomeId[];
   seed: number;
   ringPlanetColor: number;
@@ -1628,30 +2136,37 @@ export interface PlanetConfig {
   hazardNote: string;
 }
 
-export const PLANETS: Record<PlanetId, PlanetConfig> = {
+const CLASSIC_PLANETS: Record<ClassicPlanetId, PlanetConfig> = {
   kepler: {
     id: 'kepler',
     systemId: 'kepler_sys',
     name: 'Akua-442 (Kepler)',
-    subtitle: 'Mundo Férreo de Fronteira · Setor Polaris',
-    gravity: 15.5,
-    gravityLabel: '0.68g',
-    atmosphere: 'Respirável c/ Filtro · Poeira de Ferro',
-    o2DrainRate: 0.62,
-    daySkyHex: 0x2a3b5c,
-    sunsetSkyHex: 0x8f4634,
-    nightSkyHex: 0x050814,
-    fogDensity: 0.0085,
-    sunColorHex: 0xfff0d4,
-    hemiSkyHex: 0x6ea8e5,
-    hemiGroundHex: 0x5c3425,
-    surfaceTint: [1.0, 0.56, 0.4],
-    rockTint: [0.58, 0.46, 0.45],
-    biomes: ['plains', 'canyon', 'highlands', 'spore_forest', 'crystal_grove'],
+    subtitle: 'Paraíso Temperado · Atmosfera Respirável',
+    gravity: 15.0,
+    gravityLabel: '0.66g',
+    atmosphere: 'Respirável (21% O₂) · Clima Temperado 22°C',
+    breathableAtmosphere: true,
+    climateLabel: 'Temperado · 22°C',
+    temperatureC: 22,
+    metabolismMult: 0.55,
+    o2DrainRate: 0,
+    daySkyHex: 0x3b82c4,
+    sunsetSkyHex: 0xc26d4a,
+    nightSkyHex: 0x071124,
+    fogDensity: 0.0068,
+    sunColorHex: 0xfff7e2,
+    hemiSkyHex: 0x93c5fd,
+    hemiGroundHex: 0x3f623d,
+    surfaceTint: [0.46, 0.78, 0.44],
+    rockTint: [0.56, 0.54, 0.52],
+    seaLevel: 9,
+    waterTint: [0.14, 0.78, 0.96],
+    biomes: ['plains', 'highlands', 'spore_forest', 'crystal_grove'],
     seed: 1042,
-    ringPlanetColor: 0xd98a5b,
-    ringColor: 0xe6c79c,
-    hazardNote: 'Planícies férreas, cânions com entradas de cavernas, bosques de esporos e Estação Polaris em órbita.',
+    ringPlanetColor: 0x56b881,
+    ringColor: 0xd8f3dc,
+    hazardNote:
+      'Planeta inicial amigável: atmosfera 100% respirável, clima temperado (22°C), sede/fome mais lentas, lagos abundantes e zero piratas.',
   },
   gliese: {
     id: 'gliese',
@@ -1671,11 +2186,13 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x26445c,
     surfaceTint: [0.76, 0.92, 1.0],
     rockTint: [0.42, 0.56, 0.72],
+    seaLevel: 9,
+    waterTint: [0.34, 0.86, 1.0],
     biomes: ['glacier', 'highlands', 'crystal_grove', 'canyon'],
     seed: 2891,
     ringPlanetColor: 0x54a8d9,
     ringColor: 0xa5e6ff,
-    hazardNote: 'Geleiras criogênicas e cavernas de gelo ricas em O₂ e Cristais. Cinturão de asteroides orbitais.',
+    hazardNote: 'Geleiras criogênicas, lagos polares e cavernas de gelo ricas em O₂ e Cristais.',
   },
   vespera: {
     id: 'vespera',
@@ -1695,6 +2212,8 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x3b1b1b,
     surfaceTint: [0.46, 0.34, 0.4],
     rockTint: [0.3, 0.25, 0.34],
+    seaLevel: 0,
+    waterTint: [0.22, 0.56, 0.74],
     biomes: ['ashlands', 'canyon', 'highlands', 'crystal_grove'],
     seed: 7713,
     ringPlanetColor: 0xc94a4a,
@@ -1719,11 +2238,13 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x164e3f,
     surfaceTint: [0.42, 0.88, 0.72],
     rockTint: [0.28, 0.52, 0.54],
+    seaLevel: 10,
+    waterTint: [0.12, 0.9, 0.8],
     biomes: ['spore_forest', 'crystal_grove', 'plains', 'canyon'],
     seed: 4409,
     ringPlanetColor: 0x14b8a6,
     ringColor: 0x99f6e4,
-    hazardNote: 'Florestas de esporos, grutas luminosas e abundância de Fungos Estelares e Cristais Energéticos.',
+    hazardNote: 'Florestas de esporos, lagoas turquesas bioluminescentes e grutas luminosas.',
   },
   kronos: {
     id: 'kronos',
@@ -1743,6 +2264,8 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x5c3d15,
     surfaceTint: [0.96, 0.78, 0.42],
     rockTint: [0.58, 0.45, 0.28],
+    seaLevel: 0,
+    waterTint: [0.24, 0.68, 0.84],
     biomes: ['dunes', 'canyon', 'highlands', 'ashlands'],
     seed: 6123,
     ringPlanetColor: 0xeab308,
@@ -1767,11 +2290,13 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x261742,
     surfaceTint: [0.62, 0.52, 0.86],
     rockTint: [0.34, 0.28, 0.48],
+    seaLevel: 8,
+    waterTint: [0.46, 0.48, 1.0],
     biomes: ['crystal_grove', 'glacier', 'highlands', 'canyon'],
     seed: 9017,
     ringPlanetColor: 0x9333ea,
     ringColor: 0xd8b4fe,
-    hazardNote: 'Fronteira de Omicron-Cygnus. Bosques cristalinos, cavernas profundas e asteroides de Ouro em órbita.',
+    hazardNote: 'Fronteira de Omicron-Cygnus. Lagos quânticos violeta, cavernas profundas e asteroides de Ouro.',
   },
   verdantia: {
     id: 'verdantia',
@@ -1791,11 +2316,13 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x143b24,
     surfaceTint: [0.46, 0.94, 0.52],
     rockTint: [0.32, 0.54, 0.38],
+    seaLevel: 10,
+    waterTint: [0.15, 0.86, 0.78],
     biomes: ['spore_forest', 'plains', 'crystal_grove', 'canyon', 'highlands'],
     seed: 12451,
     ringPlanetColor: 0x22c55e,
     ringColor: 0x86efac,
-    hazardNote: 'Baixíssima perda de O₂, florestas densas de flora alienígena e redes extensas de cavernas cristalinas.',
+    hazardNote: 'Baixíssima perda de O₂, rios cristalinos na selva e redes extensas de cavernas vivas.',
   },
   solaris: {
     id: 'solaris',
@@ -1815,6 +2342,8 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x4a2012,
     surfaceTint: [1.0, 0.68, 0.36],
     rockTint: [0.56, 0.34, 0.24],
+    seaLevel: 0,
+    waterTint: [0.25, 0.68, 0.85],
     biomes: ['dunes', 'ashlands', 'canyon', 'highlands'],
     seed: 15803,
     ringPlanetColor: 0xf97316,
@@ -1825,7 +2354,7 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     id: 'thalassa',
     systemId: 'helios_sys',
     name: 'Thalassa-IX (Abissal)',
-    subtitle: 'Cânions Glaciais & Grutas de Safira',
+    subtitle: 'Mares Abissais & Grutas de Safira',
     gravity: 13.0,
     gravityLabel: '0.58g',
     atmosphere: 'Fria e Cristalina · Névoa Salina',
@@ -1839,13 +2368,46 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = {
     hemiGroundHex: 0x172b4d,
     surfaceTint: [0.64, 0.86, 1.0],
     rockTint: [0.34, 0.48, 0.72],
+    seaLevel: 12,
+    waterTint: [0.1, 0.7, 1.0],
     biomes: ['glacier', 'crystal_grove', 'canyon', 'plains', 'highlands'],
     seed: 19309,
     ringPlanetColor: 0x0ea5e9,
     ringColor: 0x7dd3fc,
-    hazardNote: 'Cânions abissais congelados com cavernas enormes ricas em Gelo de O₂, Cristais Quânticos e Titânio.',
+    hazardNote: 'Mares abissais de safira, arquipélagos glaciais e cavernas submersas ricas em Cristais Quânticos.',
   },
 };
+
+const PROCEDURAL_PLANET_CACHE = new Map<string, PlanetConfig>();
+
+export function isValidPlanetId(id: unknown): id is PlanetId {
+  return isValidGalaxyPlanetId(id, (sysId) => GENERATED_GALAXY.systemMap.get(sysId));
+}
+
+export const PLANETS: Record<PlanetId, PlanetConfig> = new Proxy(
+  CLASSIC_PLANETS as Record<string, PlanetConfig>,
+  {
+    get(target, prop) {
+      if (typeof prop !== 'string') return Reflect.get(target, prop);
+      if (prop in target) return target[prop];
+      let cached = PROCEDURAL_PLANET_CACHE.get(prop);
+      if (cached) return cached;
+      const parsed = parseProceduralPlanetId(prop);
+      if (parsed) {
+        const sys = GENERATED_GALAXY.systemMap.get(formatStarId(parsed.starIdx));
+        if (sys && parsed.planetIdx < sys.planets.length) {
+          cached = buildProceduralPlanetConfig(prop, sys, parsed.starIdx, parsed.planetIdx);
+          PROCEDURAL_PLANET_CACHE.set(prop, cached);
+          return cached;
+        }
+      }
+      return target.kepler;
+    },
+    has(target, prop) {
+      return typeof prop === 'string' && (prop in target || isValidPlanetId(prop));
+    },
+  },
+);
 
 export const PLANET_ORDER: PlanetId[] = [
   'kepler',
@@ -3390,7 +3952,18 @@ export interface MapMarker {
   icon: MarkerIconType;
 }
 
-export type ConsumableType = 'water' | 'food' | 'ammo' | 'energy_cell' | 'orbital_fuel' | 'jump_fuel';
+export type ConsumableType =
+  | 'water'
+  | 'food'
+  | 'o2_tank'
+  | 'ammo'
+  | 'energy_cell'
+  | 'orbital_fuel'
+  | 'jump_fuel'
+  | 'seed_fungo'
+  | 'seed_fruta'
+  | 'seed_alga'
+  | 'seed_angelita';
 export type UpgradeType = 'mining' | 'weapon' | 'o2_tank';
 
 export interface CraftingRecipe {
@@ -3399,16 +3972,30 @@ export interface CraftingRecipe {
   outputBlock?: BlockIdValue;
   outputConsumable?: ConsumableType;
   outputUpgrade?: { type: UpgradeType; targetTier: number };
+  outputArmor?: string;
   outputCount: number;
   ingredients: Array<{ block: BlockIdValue; count: number }>;
-  category: 'gear' | 'survival' | 'base' | 'ship';
+  category: 'gear' | 'armor' | 'survival' | 'base' | 'energy' | 'ship';
   /** false = Fabricação Manual (apenas sobrevivência essencial + Bancada); true = exige Bancada de Fabricação */
   requiresBench: boolean;
   description: string;
 }
 
 export const RECIPES: CraftingRecipe[] = [
-  // === FABRICAÇÃO MANUAL (SOBREVIVÊNCIA ESSENCIAL + BANCADA) ===
+  // === FABRICAÇÃO MANUAL (SOBREVIVÊNCIA ESSENCIAL + MULTIFERRAMENTA + BANCADA) ===
+  {
+    id: 'craft_multitool_1',
+    name: 'Multiferramenta / Extrator Nv. 1',
+    outputUpgrade: { type: 'mining', targetTier: 1 },
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 4 },
+      { block: BlockId.REGOLITH, count: 4 },
+    ],
+    category: 'gear',
+    requiresBench: false,
+    description: 'Primeiro item obrigatório! Coleta Basalto e Regolito à mão para construir sua Multiferramenta a laser (vem carregada em 100%).',
+  },
   {
     id: 'crafting_bench',
     name: 'Bancada de Fabricação',
@@ -3433,6 +4020,16 @@ export const RECIPES: CraftingRecipe[] = [
     description: 'Essencial de sobrevivência. Restaura +42% Sede e +12 O₂ (tecla Q ou barra rápida).',
   },
   {
+    id: 'o2_tank_portable',
+    name: 'Tanque de O₂ Portátil',
+    outputConsumable: 'o2_tank',
+    outputCount: 2,
+    ingredients: [{ block: BlockId.OXYGEN_ICE, count: 2 }],
+    category: 'survival',
+    requiresBench: false,
+    description: 'Cilindro reserva de oxigênio. Restaura +100% do O₂ do traje instantaneamente (tecla Z).',
+  },
+  {
     id: 'space_ration',
     name: 'Ração Espacial',
     outputConsumable: 'food',
@@ -3444,7 +4041,7 @@ export const RECIPES: CraftingRecipe[] = [
   },
   {
     id: 'energy_cell_basic',
-    name: 'Célula de Energia (Extrator)',
+    name: 'Célula de Energia (Multiferramenta)',
     outputConsumable: 'energy_cell',
     outputCount: 2,
     ingredients: [
@@ -3453,7 +4050,7 @@ export const RECIPES: CraftingRecipe[] = [
     ],
     category: 'survival',
     requiresBench: false,
-    description: 'Essencial de sobrevivência. Recarrega 100% da bateria do seu Extrator (tecla R).',
+    description: 'Essencial de sobrevivência. Recarrega 100% da bateria da Multiferramenta (tecla R).',
   },
   {
     id: 'plasma_ammo',
@@ -3466,7 +4063,56 @@ export const RECIPES: CraftingRecipe[] = [
     ],
     category: 'survival',
     requiresBench: false,
-    description: 'Essencial de defesa. Cartuchos de energia para sua Pistola ou Rifle de Plasma.',
+    description: 'Essencial de defesa. Cartuchos de energia para suas armas procedurais.',
+  },
+  {
+    id: 'seed_fungo_craft',
+    name: 'Sementes de Fungo Estelar',
+    outputConsumable: 'seed_fungo',
+    outputCount: 3,
+    ingredients: [{ block: BlockId.ALIEN_FLORA, count: 1 }],
+    category: 'survival',
+    requiresBench: false,
+    description: 'Plante em Regolito ou Estufa Hidropônica (E) para cultivar Fungos Estelares.',
+  },
+  {
+    id: 'seed_fruta_craft',
+    name: 'Sementes de Fruta Solar',
+    outputConsumable: 'seed_fruta',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+      { block: BlockId.REGOLITH, count: 2 },
+    ],
+    category: 'survival',
+    requiresBench: false,
+    description: 'Plante em Regolito ou Estufa Hidropônica para colher Rações Espaciais e Água.',
+  },
+  {
+    id: 'seed_alga_craft',
+    name: 'Sementes de Alga de O₂',
+    outputConsumable: 'seed_alga',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.OXYGEN_ICE, count: 2 },
+      { block: BlockId.ALIEN_FLORA, count: 1 },
+    ],
+    category: 'survival',
+    requiresBench: false,
+    description: 'Plante em Regolito ou Estufa Hidropônica para colher Gelo de O₂ e Tanques de O₂.',
+  },
+  {
+    id: 'seed_angelita_craft',
+    name: 'Sementes de Flor Angelita',
+    outputConsumable: 'seed_angelita',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.ENERGY_CRYSTAL, count: 2 },
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+    ],
+    category: 'survival',
+    requiresBench: true,
+    description: 'Cultivo quântico raro! Colhe 2× Angelitas e Cristal de Energia em Estufa ou solo irrigado.',
   },
 
   // === EXIGE BANCADA DE FABRICAÇÃO: FERRAMENTAS E MELHORIAS ===
@@ -3629,9 +4275,81 @@ export const RECIPES: CraftingRecipe[] = [
       { block: BlockId.TITANIUM_ORE, count: 2 },
       { block: BlockId.ENERGY_CRYSTAL, count: 1 },
     ],
-    category: 'base',
+    category: 'energy',
     requiresBench: true,
-    description: 'Recarrega energia do traje, extrator e lentamente naves estacionadas.',
+    description: 'Gera +14 kW solares de dia (1.5× em planetas ensolarados e 1.4× na órbita).',
+  },
+  {
+    id: 'water_pump',
+    name: 'Bomba Hidrelétrica (Água)',
+    outputBlock: BlockId.WATER_PUMP,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 2 },
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+      { block: BlockId.OXYGEN_ICE, count: 1 },
+    ],
+    category: 'energy',
+    requiresBench: true,
+    description: 'Coloque junto à água: gera +18 kW, resfria Fissão, gera vapor para Carvão e abastece Eletrólise.',
+  },
+  {
+    id: 'wind_turbine',
+    name: 'Turbina Eólica',
+    outputBlock: BlockId.WIND_TURBINE,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 2 },
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+      { block: BlockId.ALIEN_ROCK, count: 2 },
+    ],
+    category: 'energy',
+    requiresBench: true,
+    description: 'Gera até +24 kW de energia eólica contínua (dia e noite) em áreas abertas e altas.',
+  },
+  {
+    id: 'coal_generator',
+    name: 'Gerador a Carvão',
+    outputBlock: BlockId.COAL_GENERATOR,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 3 },
+      { block: BlockId.COAL_ORE, count: 4 },
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+    ],
+    category: 'energy',
+    requiresBench: true,
+    description: 'Usina termoelétrica (+45 kW, ou +58 kW com vapor d’água). Abasteça com Carvão no Painel (P).',
+  },
+  {
+    id: 'fission_reactor',
+    name: 'Reator Nuclear de Fissão',
+    outputBlock: BlockId.FISSION_REACTOR,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 6 },
+      { block: BlockId.URANIUM_ORE, count: 4 },
+      { block: BlockId.TITANIUM_ORE, count: 4 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 2 },
+    ],
+    category: 'energy',
+    requiresBench: true,
+    description: 'Reator nuclear (+140 kW com resfriamento hídrico). Funciona em bases e naves modulares!',
+  },
+  {
+    id: 'fusion_reactor',
+    name: 'Reator Nuclear de Fusão',
+    outputBlock: BlockId.FUSION_REACTOR,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 8 },
+      { block: BlockId.GOLD_ORE, count: 4 },
+      { block: BlockId.URANIUM_ORE, count: 4 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 6 },
+    ],
+    category: 'energy',
+    requiresBench: true,
+    description: 'Reator Tokamak definitivo (+350 kW com Água/Deutério). Em naves, economiza 45% de combustível!',
   },
   {
     id: 'lamp',
@@ -3645,6 +4363,19 @@ export const RECIPES: CraftingRecipe[] = [
     category: 'base',
     requiresBench: true,
     description: 'Ilumina a noite planetária e repele drones.',
+  },
+  {
+    id: 'ship_door',
+    name: 'Escotilha Pressurizada (Porta)',
+    outputBlock: BlockId.SHIP_DOOR,
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 2 },
+      { block: BlockId.SPACE_GLASS, count: 2 },
+    ],
+    category: 'ship',
+    requiresBench: true,
+    description: 'Porta com campo de força atravessável a pé para andar dentro e sair das suas naves modulares.',
   },
 
   // === EXIGE BANCADA DE FABRICAÇÃO: VEÍCULOS (HV / SV / CV) E COMBUSTÍVEIS ===
@@ -3757,6 +4488,228 @@ export const RECIPES: CraftingRecipe[] = [
     requiresBench: true,
     description: 'Abastece +2 cargas no Motor de Salto (1 local · 3 entre sistemas estelares).',
   },
+
+  // === SISTEMA DE ARMADURAS (4 CONJUNTOS · 4 SLOTS: CAPACETE, PEITORAL, PERNEIRAS, BOTAS) ===
+  // Tier 1: Traje Colonial (acessível no início!)
+  {
+    id: 'craft_armor_helmet_1',
+    name: 'Capacete Colonial Nv. 1',
+    outputArmor: 'armor_helmet_1',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 4 },
+      { block: BlockId.REGOLITH, count: 4 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Capacete] +4% Defesa · +15 O₂ máximo · 90 durabilidade.',
+  },
+  {
+    id: 'craft_armor_chest_1',
+    name: 'Peitoral Colonial Nv. 1',
+    outputArmor: 'armor_chest_1',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 6 },
+      { block: BlockId.REGOLITH, count: 6 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Peitoral] +7% Defesa · +15 Vida máxima · 110 durabilidade.',
+  },
+  {
+    id: 'craft_armor_legs_1',
+    name: 'Perneiras Coloniais Nv. 1',
+    outputArmor: 'armor_legs_1',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 5 },
+      { block: BlockId.REGOLITH, count: 4 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Perneiras] +5% Defesa · -8% gasto Jetpack · 100 durabilidade.',
+  },
+  {
+    id: 'craft_armor_boots_1',
+    name: 'Botas Coloniais Nv. 1',
+    outputArmor: 'armor_boots_1',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 4 },
+      { block: BlockId.REGOLITH, count: 3 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Botas] +4% Defesa · +6% velocidade · 95 durabilidade.',
+  },
+
+  // Tier 2: Armadura Tática de Titânio
+  {
+    id: 'craft_armor_helmet_2',
+    name: 'Capacete Tático de Titânio',
+    outputArmor: 'armor_helmet_2',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 4 },
+      { block: BlockId.SPACE_GLASS, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Capacete] +7% Defesa · +28 O₂ máximo · 145 durabilidade.',
+  },
+  {
+    id: 'craft_armor_chest_2',
+    name: 'Peitoral Tático de Titânio',
+    outputArmor: 'armor_chest_2',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 6 },
+      { block: BlockId.BASE_HULL, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Peitoral] +12% Defesa · +30 Vida máxima · 175 durabilidade.',
+  },
+  {
+    id: 'craft_armor_legs_2',
+    name: 'Perneiras Táticas de Titânio',
+    outputArmor: 'armor_legs_2',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 5 },
+      { block: BlockId.BASE_HULL, count: 1 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Perneiras] +9% Defesa · -14% gasto Jetpack · 160 durabilidade.',
+  },
+  {
+    id: 'craft_armor_boots_2',
+    name: 'Botas Táticas de Titânio',
+    outputArmor: 'armor_boots_2',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 4 },
+      { block: BlockId.ALIEN_ROCK, count: 3 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Botas] +8% Defesa · +10% velocidade · 150 durabilidade.',
+  },
+
+  // Tier 3: Exoesqueleto de Plasma
+  {
+    id: 'craft_armor_helmet_3',
+    name: 'Elmo de Plasma Nv. 3',
+    outputArmor: 'armor_helmet_3',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 5 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 3 },
+      { block: BlockId.SPACE_GLASS, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Capacete] +11% Defesa · +48 O₂ máximo · 210 durabilidade.',
+  },
+  {
+    id: 'craft_armor_chest_3',
+    name: 'Couraça de Plasma Nv. 3',
+    outputArmor: 'armor_chest_3',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 8 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 4 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Peitoral] +18% Defesa · +50 Vida máxima · 250 durabilidade.',
+  },
+  {
+    id: 'craft_armor_legs_3',
+    name: 'Exoperneiras de Plasma Nv. 3',
+    outputArmor: 'armor_legs_3',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 6 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 3 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Perneiras] +14% Defesa · -22% gasto Jetpack · 225 durabilidade.',
+  },
+  {
+    id: 'craft_armor_boots_3',
+    name: 'Propulsores de Plasma Nv. 3',
+    outputArmor: 'armor_boots_3',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 5 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Botas] +11% Defesa · +14% velocidade · 215 durabilidade.',
+  },
+
+  // Tier 4: Armadura Quântica Estelar
+  {
+    id: 'craft_armor_helmet_4',
+    name: 'Elmo Quântico Estelar',
+    outputArmor: 'armor_helmet_4',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.GOLD_ORE, count: 4 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 4 },
+      { block: BlockId.URANIUM_ORE, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Capacete] +15% Defesa · +75 O₂ máximo · 290 durabilidade.',
+  },
+  {
+    id: 'craft_armor_chest_4',
+    name: 'Couraça Quântica Estelar',
+    outputArmor: 'armor_chest_4',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.GOLD_ORE, count: 6 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 5 },
+      { block: BlockId.URANIUM_ORE, count: 3 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Peitoral] +23% Defesa · +85 Vida máxima · 340 durabilidade.',
+  },
+  {
+    id: 'craft_armor_legs_4',
+    name: 'Exoperneiras Quânticas',
+    outputArmor: 'armor_legs_4',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.GOLD_ORE, count: 5 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 4 },
+      { block: BlockId.URANIUM_ORE, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Perneiras] +18% Defesa · -32% gasto Jetpack · 310 durabilidade.',
+  },
+  {
+    id: 'craft_armor_boots_4',
+    name: 'Botas Gravitacionais',
+    outputArmor: 'armor_boots_4',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.GOLD_ORE, count: 4 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 3 },
+      { block: BlockId.URANIUM_ORE, count: 2 },
+    ],
+    category: 'armor',
+    requiresBench: true,
+    description: '[Botas] +14% Defesa · +18% velocidade · 295 durabilidade.',
+  },
 ];
 
 export interface BlueprintItem {
@@ -3858,79 +4811,180 @@ export const BLUEPRINTS: BlueprintDef[] = [
   },
   {
     id: 'small_modular_ship',
-    name: 'Chassi: Nave Pequena (SV)',
+    name: 'Chassi: Nave Pequena Caminhável (SV)',
     description:
-      'Posiciona os blocos de uma Nave Pequena SV (editável bloco a bloco). Capaz de sair para o Espaço Orbital e acoplar na Estação Polaris!',
+      'Nave SV com cabine interna caminhável, janelas panorâmicas, Escotilha traseira, Gerador de O₂ e Porão. Monte com G e ande dentro dela com X!',
     shipClass: 'small',
     cost: [
       { block: BlockId.SHIP_COCKPIT, count: 1 },
       { block: BlockId.SHIP_THRUSTER, count: 2 },
-      { block: BlockId.BASE_HULL, count: 6 },
+      { block: BlockId.BASE_HULL, count: 14 },
+      { block: BlockId.SPACE_GLASS, count: 5 },
       { block: BlockId.CARGO_POD, count: 1 },
+      { block: BlockId.SHIP_DOOR, count: 1 },
     ],
-    blocks: [
-      // Nose & Cockpit
-      { dx: 0, dy: 0, dz: -2, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: -1, block: BlockId.SHIP_COCKPIT },
-      { dx: 0, dy: 1, dz: -1, block: BlockId.SPACE_GLASS },
-      // Center fuselage + cargo pod
-      { dx: 0, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 1, dz: 0, block: BlockId.CARGO_POD },
-      { dx: 0, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      // Wings
-      { dx: -1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: -2, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 2, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      // Twin common engines
-      { dx: -1, dy: 0, dz: 1, block: BlockId.SHIP_THRUSTER },
-      { dx: 1, dy: 0, dz: 1, block: BlockId.SHIP_THRUSTER },
-    ],
+    blocks: (() => {
+      const list: BlueprintItem[] = [];
+      // 3-wide x 5-long walkable cabin (interior open at x=0, y=1..2, z=-1..1)
+      for (let x = -1; x <= 1; x++) {
+        for (let z = -2; z <= 2; z++) {
+          list.push({ dx: x, dy: 0, dz: z, block: BlockId.BASE_HULL });
+          // Ceiling at y=3
+          const isRoofGlass = x === 0 && (z === -1 || z === 0);
+          list.push({ dx: x, dy: 3, dz: z, block: isRoofGlass ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
+        }
+      }
+      // Front nose cockpit & panoramic glass (z = -2)
+      list.push({ dx: 0, dy: 1, dz: -2, block: BlockId.SHIP_COCKPIT });
+      list.push({ dx: -1, dy: 1, dz: -2, block: BlockId.SPACE_GLASS });
+      list.push({ dx: 1, dy: 1, dz: -2, block: BlockId.SPACE_GLASS });
+      list.push({ dx: -1, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
+      list.push({ dx: 0, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
+      list.push({ dx: 1, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
+      // Side walls (x = -1, +1) for z = -1..1
+      for (let z = -1; z <= 1; z++) {
+        list.push({ dx: -1, dy: 1, dz: z, block: z === 0 ? BlockId.CARGO_POD : BlockId.BASE_HULL });
+        list.push({ dx: 1, dy: 1, dz: z, block: z === 0 ? BlockId.O2_GENERATOR : BlockId.BASE_HULL });
+        list.push({ dx: -1, dy: 2, dz: z, block: z === 0 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
+        list.push({ dx: 1, dy: 2, dz: z, block: z === 0 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
+      }
+      // Rear bulkhead (z = 2) with walkable pressurized Ship Door at x=0, y=1..2
+      list.push({ dx: -1, dy: 1, dz: 2, block: BlockId.BASE_HULL });
+      list.push({ dx: 1, dy: 1, dz: 2, block: BlockId.BASE_HULL });
+      list.push({ dx: -1, dy: 2, dz: 2, block: BlockId.BASE_HULL });
+      list.push({ dx: 1, dy: 2, dz: 2, block: BlockId.BASE_HULL });
+      list.push({ dx: 0, dy: 1, dz: 2, block: BlockId.SHIP_DOOR });
+      list.push({ dx: 0, dy: 2, dz: 2, block: BlockId.SHIP_DOOR });
+      // Wings + Twin Thrusters + Solar Roof
+      list.push({ dx: -2, dy: 1, dz: 0, block: BlockId.BASE_HULL });
+      list.push({ dx: 2, dy: 1, dz: 0, block: BlockId.BASE_HULL });
+      list.push({ dx: -2, dy: 1, dz: 1, block: BlockId.BASE_HULL });
+      list.push({ dx: 2, dy: 1, dz: 1, block: BlockId.BASE_HULL });
+      list.push({ dx: -2, dy: 1, dz: 2, block: BlockId.SHIP_THRUSTER });
+      list.push({ dx: 2, dy: 1, dz: 2, block: BlockId.SHIP_THRUSTER });
+      list.push({ dx: 0, dy: 3, dz: 1, block: BlockId.BASE_LAMP });
+      return list;
+    })(),
   },
   {
     id: 'large_modular_ship',
-    name: 'Chassi: Nave Grande Interestelar',
+    name: 'Chassi: Fragata Capital Caminhável (CV)',
     description:
-      'Posiciona os blocos de uma Nave Grande (editável bloco a bloco) com Ponte, 4 Motores, 2 Porões de Carga e Motor de Salto!',
+      'Nave Capital CV com interior completo para caminhar: Ponte Panorâmica, Bancada, Estufa, Porão, Sala de Reator, Motor de Salto e Escotilha!',
     shipClass: 'large',
     cost: [
       { block: BlockId.SHIP_CORE_LARGE, count: 1 },
       { block: BlockId.SHIP_THRUSTER, count: 4 },
       { block: BlockId.JUMP_DRIVE, count: 1 },
       { block: BlockId.CARGO_POD, count: 2 },
-      { block: BlockId.BASE_HULL, count: 14 },
+      { block: BlockId.BASE_HULL, count: 28 },
+      { block: BlockId.SPACE_GLASS, count: 8 },
+      { block: BlockId.SHIP_DOOR, count: 2 },
+    ],
+    blocks: (() => {
+      const list: BlueprintItem[] = [];
+      // 5-wide (x=-2..2) x 7-long (z=-3..3) spacious interior hull (walkable at x=-1..1, y=1..2, z=-2..2)
+      for (let x = -2; x <= 2; x++) {
+        for (let z = -3; z <= 3; z++) {
+          list.push({ dx: x, dy: 0, dz: z, block: BlockId.BASE_HULL });
+          const isSkyLight = Math.abs(x) <= 1 && (z === -1 || z === 1);
+          const isSolar = Math.abs(x) === 2 && (z === -1 || z === 1);
+          list.push({
+            dx: x,
+            dy: 3,
+            dz: z,
+            block: isSkyLight ? BlockId.SPACE_GLASS : isSolar ? BlockId.SOLAR_PANEL : BlockId.BASE_HULL,
+          });
+        }
+      }
+      // Front panoramic bridge wall (z = -3)
+      for (let x = -2; x <= 2; x++) {
+        list.push({
+          dx: x,
+          dy: 1,
+          dz: -3,
+          block: x === 0 ? BlockId.SHIP_CORE_LARGE : Math.abs(x) === 1 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
+        });
+        list.push({
+          dx: x,
+          dy: 2,
+          dz: -3,
+          block: Math.abs(x) <= 1 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
+        });
+      }
+      // Side walls (x = -2, +2) for z = -2..2 with onboard equipment recessed cleanly
+      for (let z = -2; z <= 2; z++) {
+        let leftBlock: BlockIdValue = BlockId.BASE_HULL;
+        let rightBlock: BlockIdValue = BlockId.BASE_HULL;
+        if (z === -1) {
+          leftBlock = BlockId.CRAFTING_BENCH;
+          rightBlock = BlockId.O2_GENERATOR;
+        } else if (z === 0) {
+          leftBlock = BlockId.CARGO_POD;
+          rightBlock = BlockId.HYDROPONICS;
+        } else if (z === 1) {
+          leftBlock = BlockId.CARGO_POD;
+          rightBlock = BlockId.STORAGE_CRATE;
+        } else if (z === 2) {
+          leftBlock = BlockId.JUMP_DRIVE;
+          rightBlock = BlockId.FISSION_REACTOR;
+        }
+        list.push({ dx: -2, dy: 1, dz: z, block: leftBlock });
+        list.push({ dx: 2, dy: 1, dz: z, block: rightBlock });
+        const sideWindow = z === -1 || z === 0;
+        list.push({ dx: -2, dy: 2, dz: z, block: sideWindow ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
+        list.push({ dx: 2, dy: 2, dz: z, block: sideWindow ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
+      }
+      // Rear bulkhead (z = 3) with center walkable Airlock Door (x=0, y=1..2)
+      for (let x = -2; x <= 2; x++) {
+        if (x === 0) {
+          list.push({ dx: 0, dy: 1, dz: 3, block: BlockId.SHIP_DOOR });
+          list.push({ dx: 0, dy: 2, dz: 3, block: BlockId.SHIP_DOOR });
+        } else {
+          list.push({ dx: x, dy: 1, dz: 3, block: BlockId.BASE_HULL });
+          list.push({ dx: x, dy: 2, dz: 3, block: x === -1 || x === 1 ? BlockId.BASE_LAMP : BlockId.BASE_HULL });
+        }
+      }
+      // Outboard Engine Nacelles & 4 Thrusters
+      for (const sx of [-3, 3]) {
+        list.push({ dx: sx, dy: 1, dz: 0, block: BlockId.BASE_HULL });
+        list.push({ dx: sx, dy: 1, dz: 1, block: BlockId.BASE_HULL });
+        list.push({ dx: sx, dy: 1, dz: 2, block: BlockId.BASE_HULL });
+        list.push({ dx: sx, dy: 1, dz: 3, block: BlockId.SHIP_THRUSTER });
+        list.push({ dx: sx, dy: 2, dz: 3, block: BlockId.SHIP_THRUSTER });
+      }
+      return list;
+    })(),
+  },
+  {
+    id: 'hybrid_power_plant',
+    name: 'Usina Híbrida (Energia & Água)',
+    description:
+      'Plataforma energética com Painéis Solares, Turbina Eólica, Bomba Hidrelétrica e Gerador a Carvão para alimentar sua base.',
+    cost: [
+      { block: BlockId.BASE_HULL, count: 8 },
+      { block: BlockId.SOLAR_PANEL, count: 2 },
+      { block: BlockId.WIND_TURBINE, count: 1 },
+      { block: BlockId.WATER_PUMP, count: 1 },
+      { block: BlockId.COAL_GENERATOR, count: 1 },
     ],
     blocks: [
-      // Lower hull spine (3 wide x 5 long)
-      { dx: 0, dy: 0, dz: -3, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: -2, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: -2, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: -2, block: BlockId.BASE_HULL },
       { dx: -1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
       { dx: 0, dy: 0, dz: -1, block: BlockId.BASE_HULL },
       { dx: 1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: 0, block: BlockId.CARGO_POD },
+      { dx: -1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
       { dx: 0, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: 0, block: BlockId.CARGO_POD },
+      { dx: 1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
       { dx: -1, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: 1, block: BlockId.JUMP_DRIVE },
+      { dx: 0, dy: 0, dz: 1, block: BlockId.BASE_HULL },
       { dx: 1, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      // Command bridge deck
-      { dx: 0, dy: 1, dz: -2, block: BlockId.SPACE_GLASS },
-      { dx: -1, dy: 1, dz: -1, block: BlockId.SPACE_GLASS },
-      { dx: 0, dy: 1, dz: -1, block: BlockId.SHIP_CORE_LARGE },
-      { dx: 1, dy: 1, dz: -1, block: BlockId.SPACE_GLASS },
-      { dx: 0, dy: 1, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 1, dz: 1, block: BlockId.BASE_LAMP },
-      // Heavy wing nacelles & 4 common thrusters
-      { dx: -2, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 2, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: -3, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 3, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: -2, dy: 0, dz: 2, block: BlockId.SHIP_THRUSTER },
-      { dx: -1, dy: 0, dz: 2, block: BlockId.SHIP_THRUSTER },
-      { dx: 1, dy: 0, dz: 2, block: BlockId.SHIP_THRUSTER },
-      { dx: 2, dy: 0, dz: 2, block: BlockId.SHIP_THRUSTER },
+      { dx: -1, dy: 1, dz: -1, block: BlockId.SOLAR_PANEL },
+      { dx: 1, dy: 1, dz: -1, block: BlockId.SOLAR_PANEL },
+      { dx: 0, dy: 1, dz: 0, block: BlockId.COAL_GENERATOR },
+      { dx: -1, dy: 1, dz: 1, block: BlockId.WATER_PUMP },
+      { dx: 1, dy: 1, dz: 1, block: BlockId.BASE_HULL },
+      { dx: 1, dy: 2, dz: 1, block: BlockId.BASE_HULL },
+      { dx: 1, dy: 3, dz: 1, block: BlockId.WIND_TURBINE },
     ],
   },
 ];
@@ -3952,6 +5006,7 @@ export interface RemotePlayerInfo {
   name: string;
   color: string;
   planetId: PlanetId;
+  playfield?: PlayfieldType;
   x: number;
   y: number;
   z: number;
@@ -3960,6 +5015,48 @@ export interface RemotePlayerInfo {
   jetpack: boolean;
   inShip: boolean;
   holdingBlock: number;
+  aboardShipId?: string | null;
+  shipLocalX?: number;
+  shipLocalY?: number;
+  shipLocalZ?: number;
+  shipLocalYaw?: number;
+}
+
+export interface SharedShipInfo {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  pilotId: string | null;
+  pilotName: string | null;
+  shipClass: ShipClass;
+  planetId: PlanetId;
+  playfield: PlayfieldType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  thrusting: boolean;
+  blocks: ShipVoxel[];
+  hasCraftingBench: boolean;
+  hasO2Gen: boolean;
+  hasHydroponics: boolean;
+  hasDoor: boolean;
+  reactorCount: number;
+  fusionCount: number;
+  interiorWalkableCount: number;
+}
+
+export interface BoardedShipHud {
+  shipId: string;
+  shipClass: ShipClass;
+  ownerName: string;
+  pilotName: string | null;
+  isRemote: boolean;
+  crewCount: number;
+  shipPowerKw: number;
 }
 
 export interface ChatMessage {
@@ -3981,9 +5078,11 @@ export const RAW_SELL_PRICES: Record<number, number> = {
   [BlockId.OXYGEN_ICE]: 6,
   [BlockId.ALIEN_FLORA]: 7,
   [BlockId.ASTEROID_STONE]: 9,
+  [BlockId.COAL_ORE]: 10,
   [BlockId.TITANIUM_ORE]: 15,
   [BlockId.ENERGY_CRYSTAL]: 26,
   [BlockId.MAGMA_ROCK]: 32,
+  [BlockId.URANIUM_ORE]: 38,
   [BlockId.GOLD_ORE]: 45,
 };
 
@@ -4002,6 +5101,12 @@ export const PRODUCIBLE_BLOCK_IDS = new Set<number>([
   BlockId.CARGO_POD,
   BlockId.CRAFTING_BENCH,
   BlockId.STORAGE_CRATE,
+  BlockId.WATER_PUMP,
+  BlockId.WIND_TURBINE,
+  BlockId.COAL_GENERATOR,
+  BlockId.FISSION_REACTOR,
+  BlockId.FUSION_REACTOR,
+  BlockId.SHIP_DOOR,
 ]);
 
 export interface ShopOffer {
@@ -4043,6 +5148,39 @@ export const SHOP_OFFERS: ShopOffer[] = [
     producibleByPlayer: true,
   },
   {
+    id: 'vil_o2_tank',
+    hub: 'village',
+    vendorName: 'Mercador de Suprimentos',
+    name: 'Tanque de O₂ Portátil',
+    description: 'Recarrega +100% do Oxigênio do traje instantaneamente (tecla Z).',
+    price: 30,
+    outputConsumable: 'o2_tank',
+    outputCount: 2,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_seed_fruta',
+    hub: 'village',
+    vendorName: 'Botânico da Colônia',
+    name: 'Sementes de Fruta Solar',
+    description: 'Plante em Regolito ou Estufa para colher Ração e Água.',
+    price: 28,
+    outputConsumable: 'seed_fruta',
+    outputCount: 3,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_seed_alga',
+    hub: 'village',
+    vendorName: 'Botânico da Colônia',
+    name: 'Sementes de Alga de O₂',
+    description: 'Plante em Regolito ou Estufa para colher Gelo e Tanque de O₂.',
+    price: 34,
+    outputConsumable: 'seed_alga',
+    outputCount: 3,
+    producibleByPlayer: true,
+  },
+  {
     id: 'vil_ammo',
     hub: 'village',
     vendorName: 'Mercador de Suprimentos',
@@ -4057,8 +5195,8 @@ export const SHOP_OFFERS: ShopOffer[] = [
     id: 'vil_cell',
     hub: 'village',
     vendorName: 'Mercador de Suprimentos',
-    name: 'Célula de Energia (Extrator)',
-    description: 'Recarrega 100% da bateria do extrator de mineração.',
+    name: 'Célula de Energia (Multiferramenta)',
+    description: 'Recarrega 100% da bateria da Multiferramenta.',
     price: 30,
     outputConsumable: 'energy_cell',
     outputCount: 2,
@@ -4146,10 +5284,54 @@ export const SHOP_OFFERS: ShopOffer[] = [
     hub: 'village',
     vendorName: 'Engenheiro Colonial',
     name: 'Farol de Base',
-    description: 'Ilumina a noite e mantém patrulhas Zirax à distância.',
+    description: 'Ilumina a noite e mantém patrulhas hostis à distância.',
     price: 40,
     outputBlock: BlockId.BASE_LAMP,
     outputCount: 3,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_water_pump',
+    hub: 'village',
+    vendorName: 'Engenheiro Colonial',
+    name: 'Bomba Hidrelétrica',
+    description: 'Gera +18 kW perto de água, resfria reatores e abastece eletrólise.',
+    price: 92,
+    outputBlock: BlockId.WATER_PUMP,
+    outputCount: 1,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_wind_turbine',
+    hub: 'village',
+    vendorName: 'Engenheiro Colonial',
+    name: 'Turbina Eólica',
+    description: 'Gera energia limpa 24h conforme vento e altitude.',
+    price: 98,
+    outputBlock: BlockId.WIND_TURBINE,
+    outputCount: 1,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_coal_gen',
+    hub: 'village',
+    vendorName: 'Engenheiro Colonial',
+    name: 'Gerador a Carvão',
+    description: 'Queima Carvão Mineral (+45 a +58 kW com vapor d’água).',
+    price: 135,
+    outputBlock: BlockId.COAL_GENERATOR,
+    outputCount: 1,
+    producibleByPlayer: true,
+  },
+  {
+    id: 'vil_ship_door',
+    hub: 'village',
+    vendorName: 'Engenheiro Colonial',
+    name: 'Escotilha Pressurizada',
+    description: 'Porta atravessável para andar dentro das suas naves modulares.',
+    price: 55,
+    outputBlock: BlockId.SHIP_DOOR,
+    outputCount: 2,
     producibleByPlayer: true,
   },
   // --- Orbital Station Vendors (Modular Ships, Fuels & High-Tech Gear) ---
@@ -4257,11 +5439,11 @@ export const SHOP_OFFERS: ShopOffer[] = [
 export type WantedState = 'clear' | 'engaging' | 'reinforcing' | 'searching';
 
 export const WANTED_LEVEL_LABELS: Record<number, string> = {
-  1: 'Patrulha Zirax',
+  1: 'Alerta de Patrulha',
   2: 'Força de Intervenção',
   3: 'Esquadrão Tático',
   4: 'Blindado Pesado',
-  5: 'Bloqueio Imperial',
+  5: 'Bloqueio de Frota',
 };
 
 export interface HudSnapshot {
@@ -4281,6 +5463,12 @@ export interface HudSnapshot {
   lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null;
   angelitas: number;
   credits: number;
+  // 4 Human Factions, Pirates, 80 Mission Types & NMS Galactic Economy
+  factionStandings: StandingMap;
+  activeMissions: ActiveMission[];
+  completedMissionsCount: number;
+  tradeCargo: TradeCargoMap;
+  currentSystemId: StarSystemId;
   maxHealth: number;
   health: number;
   oxygen: number;
@@ -4291,13 +5479,24 @@ export interface HudSnapshot {
   energy: number;
   waterCount: number;
   foodCount: number;
-  // Tool & Weapon progression
+  o2TankCount: number;
+  plantedCropCount: number;
+  matureCropCount: number;
+  targetedCrop: TargetedCropHud | null;
+  // Tool, Weapon & Armor progression
   activeTool: ActiveToolMode;
+  holdingMultitool: boolean;
   miningTier: number;
   miningCharge: number; // 0..100
   energyCellCount: number;
   weaponTier: number;
   ammoCount: number;
+  weaponsArsenal: ProceduralWeapon[];
+  equippedWeaponId: string | null;
+  armorLoadout: ArmorLoadout;
+  armorBonuses: ArmorBonuses;
+  breathableAtmosphere: boolean;
+  climateLabel: string;
   // Modular Ship, True Orbital Space & Dual Fuels
   playfield: PlayfieldType;
   canExitAtmosphere: boolean;
@@ -4313,10 +5512,19 @@ export interface HudSnapshot {
     kind: 'station' | 'asteroid' | 'planet' | 'orbital_site';
     explored?: boolean;
   }>;
-  targetedEnemy: { name: string; hp: number; maxHp: number; provoked: boolean } | null;
-  // No Man's Sky-style Zirax Wanted Level (0..5)
+  targetedEnemy: {
+    name: string;
+    factionId: FactionId;
+    factionName: string;
+    factionColor: string;
+    hp: number;
+    maxHp: number;
+    provoked: boolean;
+  } | null;
+  // Wanted Level (0..5) for pursuing faction or pirates
   wantedLevel: number;
   wantedState: WantedState;
+  wantedFactionId: FactionId | null;
   wantedTimer: number;
   wantedMaxTimer: number;
   wantedHostilesRemaining: number;
@@ -4347,7 +5555,7 @@ export interface HudSnapshot {
   nearVendor: { kind: VendorHubKind; name: string; vendorTitle: string } | null;
   nearLevelBench: boolean;
   nearCraftingBench: boolean;
-  targetInteractable: 'crafting_bench' | 'storage_crate' | null;
+  targetInteractable: 'crafting_bench' | 'storage_crate' | 'power_block' | null;
   openStorage: StorageContainerData | null;
   storageCountOnPlanet: number;
   villageCoords: [number, number];
@@ -4355,17 +5563,25 @@ export interface HudSnapshot {
   pois: PoiStatusInfo[];
   markers: MapMarker[];
   trackedMarkerId: string | null;
-  // Environment & Movement
+  // Environment, Movement, Walkable Ship Interior & Power Grid
   jetpackActive: boolean;
   inShip: boolean;
+  inShipInterior: boolean;
+  shipInteriorPrompt: ShipInteriorPrompt | null;
+  boardedShip: BoardedShipHud | null;
+  nearRemoteShipName: string | null;
   nearShip: boolean;
   nearBaseO2: boolean;
   nearHydroponics: boolean;
   nearSolar: boolean;
+  powerGrid: PowerGridHud;
   planetId: PlanetId;
   currentBiomeName: string;
   currentBiomeColor: string;
   isUnderground: boolean;
+  inWater: boolean;
+  isUnderwater: boolean;
+  canCollectWater: boolean;
   timeOfDay: number;
   isNight: boolean;
   altitude: number;

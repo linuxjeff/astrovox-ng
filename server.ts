@@ -9,6 +9,7 @@ interface PlayerState {
   name: string;
   color: string;
   planetId: string;
+  playfield: 'planet' | 'orbit';
   x: number;
   y: number;
   z: number;
@@ -17,6 +18,45 @@ interface PlayerState {
   jetpack: boolean;
   inShip: boolean;
   holdingBlock: number;
+  aboardShipId: string | null;
+  shipLocalX: number;
+  shipLocalY: number;
+  shipLocalZ: number;
+  shipLocalYaw: number;
+}
+
+interface SharedShipVoxel {
+  dx: number;
+  dy: number;
+  dz: number;
+  block: number;
+}
+
+interface SharedShipState {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  pilotId: string | null;
+  pilotName: string | null;
+  shipClass: 'hover' | 'small' | 'large';
+  planetId: string;
+  playfield: 'planet' | 'orbit';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  thrusting: boolean;
+  blocks: SharedShipVoxel[];
+  hasCraftingBench: boolean;
+  hasO2Gen: boolean;
+  hasHydroponics: boolean;
+  hasDoor: boolean;
+  reactorCount: number;
+  fusionCount: number;
+  interiorWalkableCount: number;
 }
 
 interface ChatEntry {
@@ -33,6 +73,7 @@ interface RoomState {
   /** planetId -> Map<"x,y,z", blockId> */
   blocks: Map<string, Map<string, number>>;
   players: Map<string, { ws: WebSocket; state: PlayerState }>;
+  ships: Map<string, SharedShipState>;
   chat: ChatEntry[];
   /** Epoch ms used to derive synced planetary time of day */
   epochMs: number;
@@ -41,6 +82,11 @@ interface RoomState {
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 const MAX_BLOCKS_PER_PLANET = 12000;
+const MAX_PLANET_MAPS_PER_ROOM = 32;
+const MAX_SHIPS_PER_ROOM = 16;
+const MAX_SHIP_VOXELS = 340;
+const GALAXY_STAR_COUNT = 1024;
+const MAX_PLANETS_PER_STAR = 6;
 const SUIT_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#fb7185', '#a78bfa', '#f97316', '#22d3ee', '#eab308'];
 
 const rooms = new Map<string, RoomState>();
@@ -76,7 +122,58 @@ function sanitizePlanetId(raw: unknown): string {
   ) {
     return id;
   }
+  const m = /^g_(\d{1,4})_(\d)$/.exec(id);
+  if (m) {
+    const starIdx = Number(m[1]);
+    const planetIdx = Number(m[2]);
+    if (
+      Number.isInteger(starIdx) &&
+      starIdx >= 3 &&
+      starIdx < GALAXY_STAR_COUNT &&
+      Number.isInteger(planetIdx) &&
+      planetIdx >= 0 &&
+      planetIdx < MAX_PLANETS_PER_STAR
+    ) {
+      return `g_${starIdx}_${planetIdx}`;
+    }
+  }
   return 'kepler';
+}
+
+function sanitizePlayfield(raw: unknown): 'planet' | 'orbit' {
+  return raw === 'orbit' ? 'orbit' : 'planet';
+}
+
+function sanitizeShipClass(raw: unknown): 'hover' | 'small' | 'large' {
+  if (raw === 'hover' || raw === 'large') return raw;
+  return 'small';
+}
+
+function clampFinite(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeShipVoxels(raw: unknown): SharedShipVoxel[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SharedShipVoxel[] = [];
+  const limit = Math.min(raw.length, MAX_SHIP_VOXELS);
+  for (let i = 0; i < limit; i++) {
+    const item = raw[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const dx = Math.trunc(Number(item.dx));
+    const dy = Math.trunc(Number(item.dy));
+    const dz = Math.trunc(Number(item.dz));
+    const block = Math.trunc(Number(item.block));
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz) || !Number.isFinite(block)) {
+      continue;
+    }
+    if (Math.abs(dx) > 16 || Math.abs(dy) > 16 || Math.abs(dz) > 16) continue;
+    if (block < 1 || block > 32) continue;
+    out.push({ dx, dy, dz, block });
+  }
+  return out;
 }
 
 function getOrCreateRoom(code: string): RoomState {
@@ -87,6 +184,7 @@ function getOrCreateRoom(code: string): RoomState {
       createdAt: Date.now(),
       blocks: new Map(),
       players: new Map(),
+      ships: new Map(),
       chat: [],
       epochMs: Date.now() - 35_000, // Start near bright morning
     };
@@ -98,8 +196,22 @@ function getOrCreateRoom(code: string): RoomState {
 function getPlanetBlockMap(room: RoomState, planetId: string): Map<string, number> {
   let map = room.blocks.get(planetId);
   if (!map) {
+    if (room.blocks.size >= MAX_PLANET_MAPS_PER_ROOM) {
+      // Evict the oldest unoccupied planet block map to keep server memory bounded across 1,024 stars
+      const activePlanets = new Set<string>();
+      for (const p of room.players.values()) activePlanets.add(p.state.planetId);
+      for (const s of room.ships.values()) activePlanets.add(s.planetId);
+      for (const existingKey of room.blocks.keys()) {
+        if (!activePlanets.has(existingKey)) {
+          room.blocks.delete(existingKey);
+          break;
+        }
+      }
+    }
     map = new Map();
-    room.blocks.set(planetId, map);
+    if (room.blocks.size < MAX_PLANET_MAPS_PER_ROOM) {
+      room.blocks.set(planetId, map);
+    }
   }
   return map;
 }
@@ -112,6 +224,40 @@ function broadcast(room: RoomState, payload: unknown, excludeId?: string) {
       entry.ws.send(data);
     }
   }
+}
+
+function cleanupPlayerFromRoom(room: RoomState, playerId: string) {
+  room.players.delete(playerId);
+  for (const [shipId, ship] of room.ships) {
+    if (ship.pilotId === playerId) {
+      ship.pilotId = null;
+      ship.pilotName = null;
+      ship.thrusting = false;
+      ship.vx = 0;
+      ship.vy = 0;
+      ship.vz = 0;
+      broadcast(room, {
+        type: 'ship:pilotChanged',
+        shipId,
+        pilotId: null,
+        pilotName: null,
+      });
+    }
+    if (ship.ownerId === playerId) {
+      let anyCrew = false;
+      for (const p of room.players.values()) {
+        if (p.state.aboardShipId === shipId) {
+          anyCrew = true;
+          break;
+        }
+      }
+      if (!anyCrew && !ship.pilotId) {
+        room.ships.delete(shipId);
+        broadcast(room, { type: 'ship:removed', shipId });
+      }
+    }
+  }
+  broadcast(room, { type: 'player:left', id: playerId });
 }
 
 function serializeBlocksForPlanet(room: RoomState, planetId: string): Array<[string, number]> {
@@ -152,7 +298,7 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
@@ -199,8 +345,7 @@ async function startServer() {
         const planetId = sanitizePlanetId(msg.planetId);
 
         if (activeRoom) {
-          activeRoom.players.delete(playerId);
-          broadcast(activeRoom, { type: 'player:left', id: playerId });
+          cleanupPlayerFromRoom(activeRoom, playerId);
         }
 
         const room = getOrCreateRoom(roomCode);
@@ -216,6 +361,7 @@ async function startServer() {
           name,
           color,
           planetId,
+          playfield: 'planet',
           x: Number(msg.x) || 0,
           y: Number(msg.y) || 14,
           z: Number(msg.z) || 0,
@@ -224,11 +370,17 @@ async function startServer() {
           jetpack: false,
           inShip: false,
           holdingBlock: 1,
+          aboardShipId: null,
+          shipLocalX: 0,
+          shipLocalY: 0,
+          shipLocalZ: 0,
+          shipLocalYaw: 0,
         };
 
         room.players.set(playerId, { ws, state: playerState });
 
         const playersList = Array.from(room.players.values()).map((p) => p.state);
+        const shipsList = Array.from(room.ships.values());
         ws.send(
           JSON.stringify({
             type: 'welcome',
@@ -238,6 +390,7 @@ async function startServer() {
             epochMs: room.epochMs,
             serverNow: Date.now(),
             players: playersList,
+            ships: shipsList,
             planetId,
             blocks: serializeBlocksForPlanet(room, planetId),
             chat: room.chat.slice(-20),
@@ -265,9 +418,10 @@ async function startServer() {
         const y = Number(msg.y);
         const z = Number(msg.z);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
-        s.x = Math.max(-256, Math.min(256, x));
-        s.y = Math.max(-32, Math.min(220, y));
-        s.z = Math.max(-256, Math.min(256, z));
+        s.playfield = sanitizePlayfield(msg.playfield ?? s.playfield);
+        s.x = Math.max(-600, Math.min(600, x));
+        s.y = Math.max(-32, Math.min(260, y));
+        s.z = Math.max(-600, Math.min(600, z));
         s.yaw = Number.isFinite(Number(msg.yaw)) ? Number(msg.yaw) : s.yaw;
         s.pitch = Number.isFinite(Number(msg.pitch)) ? Number(msg.pitch) : s.pitch;
         s.jetpack = Boolean(msg.jetpack);
@@ -275,6 +429,12 @@ async function startServer() {
         if (Number.isInteger(Number(msg.holdingBlock))) {
           s.holdingBlock = Number(msg.holdingBlock);
         }
+        const rawAboard = typeof msg.aboardShipId === 'string' && msg.aboardShipId.length > 0 ? msg.aboardShipId : null;
+        s.aboardShipId = rawAboard && activeRoom.ships.has(rawAboard) ? rawAboard : null;
+        s.shipLocalX = clampFinite(msg.shipLocalX, -24, 24, 0);
+        s.shipLocalY = clampFinite(msg.shipLocalY, -16, 24, 0);
+        s.shipLocalZ = clampFinite(msg.shipLocalZ, -24, 24, 0);
+        s.shipLocalYaw = clampFinite(msg.shipLocalYaw, -Math.PI * 4, Math.PI * 4, 0);
 
         broadcast(
           activeRoom,
@@ -282,6 +442,7 @@ async function startServer() {
             type: 'player:moved',
             id: playerId,
             planetId: s.planetId,
+            playfield: s.playfield,
             x: s.x,
             y: s.y,
             z: s.z,
@@ -290,18 +451,165 @@ async function startServer() {
             jetpack: s.jetpack,
             inShip: s.inShip,
             holdingBlock: s.holdingBlock,
+            aboardShipId: s.aboardShipId,
+            shipLocalX: s.shipLocalX,
+            shipLocalY: s.shipLocalY,
+            shipLocalZ: s.shipLocalZ,
+            shipLocalYaw: s.shipLocalYaw,
           },
           playerId,
         );
         return;
       }
 
+      if (type === 'ship:upsert') {
+        const blocks = sanitizeShipVoxels(msg.blocks);
+        if (blocks.length === 0) return;
+        const shipId = `ship_${playerId}`;
+        if (!activeRoom.ships.has(shipId) && activeRoom.ships.size >= MAX_SHIPS_PER_ROOM) {
+          return;
+        }
+        const existing = activeRoom.ships.get(shipId);
+        const wantPilot = Boolean(msg.isPiloting);
+        const pilotId = wantPilot ? playerId : existing?.pilotId && existing.pilotId !== playerId ? existing.pilotId : null;
+        const pilotName = pilotId ? activeRoom.players.get(pilotId)?.state.name ?? selfEntry.state.name : null;
+
+        const shipState: SharedShipState = {
+          id: shipId,
+          ownerId: playerId,
+          ownerName: selfEntry.state.name,
+          pilotId,
+          pilotName,
+          shipClass: sanitizeShipClass(msg.shipClass),
+          planetId: sanitizePlanetId(msg.planetId ?? selfEntry.state.planetId),
+          playfield: sanitizePlayfield(msg.playfield ?? selfEntry.state.playfield),
+          x: clampFinite(msg.x, -600, 600, selfEntry.state.x),
+          y: clampFinite(msg.y, -24, 260, selfEntry.state.y),
+          z: clampFinite(msg.z, -600, 600, selfEntry.state.z),
+          yaw: clampFinite(msg.yaw, -Math.PI * 4, Math.PI * 4, 0),
+          vx: clampFinite(msg.vx, -80, 80, 0),
+          vy: clampFinite(msg.vy, -80, 80, 0),
+          vz: clampFinite(msg.vz, -80, 80, 0),
+          thrusting: Boolean(msg.thrusting),
+          blocks,
+          hasCraftingBench: Boolean(msg.hasCraftingBench),
+          hasO2Gen: Boolean(msg.hasO2Gen),
+          hasHydroponics: Boolean(msg.hasHydroponics),
+          hasDoor: Boolean(msg.hasDoor),
+          reactorCount: Math.max(0, Math.min(20, Math.trunc(Number(msg.reactorCount) || 0))),
+          fusionCount: Math.max(0, Math.min(20, Math.trunc(Number(msg.fusionCount) || 0))),
+          interiorWalkableCount: Math.max(0, Math.min(340, Math.trunc(Number(msg.interiorWalkableCount) || 0))),
+        };
+        activeRoom.ships.set(shipId, shipState);
+        broadcast(activeRoom, { type: 'ship:upserted', ship: shipState });
+        return;
+      }
+
+      if (type === 'ship:update') {
+        const shipId = typeof msg.shipId === 'string' ? msg.shipId : `ship_${playerId}`;
+        const ship = activeRoom.ships.get(shipId);
+        if (!ship) return;
+        // Server-authoritative flight control: only active pilot (or unpiloted owner) can move the ship
+        if (ship.pilotId !== playerId && !(ship.pilotId === null && ship.ownerId === playerId)) {
+          return;
+        }
+        ship.planetId = sanitizePlanetId(msg.planetId ?? ship.planetId);
+        ship.playfield = sanitizePlayfield(msg.playfield ?? ship.playfield);
+        ship.x = clampFinite(msg.x, -600, 600, ship.x);
+        ship.y = clampFinite(msg.y, -24, 260, ship.y);
+        ship.z = clampFinite(msg.z, -600, 600, ship.z);
+        ship.yaw = clampFinite(msg.yaw, -Math.PI * 4, Math.PI * 4, ship.yaw);
+        ship.vx = clampFinite(msg.vx, -80, 80, 0);
+        ship.vy = clampFinite(msg.vy, -80, 80, 0);
+        ship.vz = clampFinite(msg.vz, -80, 80, 0);
+        ship.thrusting = Boolean(msg.thrusting);
+
+        broadcast(
+          activeRoom,
+          {
+            type: 'ship:updated',
+            shipId: ship.id,
+            planetId: ship.planetId,
+            playfield: ship.playfield,
+            x: ship.x,
+            y: ship.y,
+            z: ship.z,
+            yaw: ship.yaw,
+            vx: ship.vx,
+            vy: ship.vy,
+            vz: ship.vz,
+            thrusting: ship.thrusting,
+          },
+          playerId,
+        );
+        return;
+      }
+
+      if (type === 'ship:pilot') {
+        const shipId = typeof msg.shipId === 'string' ? msg.shipId : '';
+        const action = msg.action === 'release' ? 'release' : 'claim';
+        const ship = activeRoom.ships.get(shipId);
+        if (!ship) return;
+
+        if (action === 'claim') {
+          if (ship.pilotId !== null && ship.pilotId !== playerId) {
+            ws.send(
+              JSON.stringify({
+                type: 'ship:pilotDenied',
+                shipId: ship.id,
+                pilotId: ship.pilotId,
+                pilotName: ship.pilotName || 'Piloto',
+              }),
+            );
+            return;
+          }
+          ship.pilotId = playerId;
+          ship.pilotName = selfEntry.state.name;
+          broadcast(activeRoom, {
+            type: 'ship:pilotChanged',
+            shipId: ship.id,
+            pilotId: ship.pilotId,
+            pilotName: ship.pilotName,
+          });
+        } else {
+          if (ship.pilotId === playerId) {
+            ship.pilotId = null;
+            ship.pilotName = null;
+            ship.thrusting = false;
+            ship.vx = 0;
+            ship.vy = 0;
+            ship.vz = 0;
+            broadcast(activeRoom, {
+              type: 'ship:pilotChanged',
+              shipId: ship.id,
+              pilotId: null,
+              pilotName: null,
+            });
+          }
+        }
+        return;
+      }
+
+      if (type === 'ship:remove') {
+        const shipId = typeof msg.shipId === 'string' ? msg.shipId : `ship_${playerId}`;
+        const ship = activeRoom.ships.get(shipId);
+        if (!ship || ship.ownerId !== playerId) return;
+        activeRoom.ships.delete(shipId);
+        for (const entry of activeRoom.players.values()) {
+          if (entry.state.aboardShipId === shipId) {
+            entry.state.aboardShipId = null;
+          }
+        }
+        broadcast(activeRoom, { type: 'ship:removed', shipId });
+        return;
+      }
+
       if (type === 'planet:switch') {
         const planetId = sanitizePlanetId(msg.planetId);
         selfEntry.state.planetId = planetId;
-        selfEntry.state.x = Number(msg.x) || 0;
-        selfEntry.state.y = Number(msg.y) || 14;
-        selfEntry.state.z = Number(msg.z) || 0;
+        selfEntry.state.x = clampFinite(msg.x, -600, 600, 0);
+        selfEntry.state.y = clampFinite(msg.y, -32, 260, 14);
+        selfEntry.state.z = clampFinite(msg.z, -600, 600, 0);
         ws.send(
           JSON.stringify({
             type: 'planet:blocks',
@@ -315,14 +623,20 @@ async function startServer() {
             type: 'player:moved',
             id: playerId,
             planetId,
+            playfield: selfEntry.state.playfield,
             x: selfEntry.state.x,
             y: selfEntry.state.y,
             z: selfEntry.state.z,
             yaw: selfEntry.state.yaw,
             pitch: selfEntry.state.pitch,
-            jetpack: false,
-            inShip: false,
+            jetpack: selfEntry.state.jetpack,
+            inShip: selfEntry.state.inShip,
             holdingBlock: selfEntry.state.holdingBlock,
+            aboardShipId: selfEntry.state.aboardShipId,
+            shipLocalX: selfEntry.state.shipLocalX,
+            shipLocalY: selfEntry.state.shipLocalY,
+            shipLocalZ: selfEntry.state.shipLocalZ,
+            shipLocalYaw: selfEntry.state.shipLocalYaw,
           },
           playerId,
         );
@@ -386,8 +700,7 @@ async function startServer() {
     ws.on('close', () => {
       clearInterval(pingTimer);
       if (activeRoom) {
-        activeRoom.players.delete(playerId);
-        broadcast(activeRoom, { type: 'player:left', id: playerId });
+        cleanupPlayerFromRoom(activeRoom, playerId);
       }
     });
   });

@@ -4,26 +4,37 @@ import {
   Crosshair,
   Droplets,
   Flame,
+  Footprints,
   Gem,
+  Pickaxe,
+  Shield,
   Sparkles,
+  Sprout,
   Utensils,
+  Wind,
 } from 'lucide-react';
+import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import {
   BLOCK_DEFS,
   InventoryItemId,
+  itemIdToArmor,
   itemIdToBlock,
   itemIdToSpecial,
+  itemIdToWeapon,
 } from '../game/types';
+import { ProceduralWeapon, WEAPON_RARITY_META } from '../game/weapons';
 
 interface ItemIconProps {
   itemId: InventoryItemId;
   tilePreviews: Record<number, string>;
+  weaponsArsenal?: ProceduralWeapon[];
   size?: 'sm' | 'md' | 'lg';
 }
 
 export const ItemIcon: React.FC<ItemIconProps> = ({
   itemId,
   tilePreviews,
+  weaponsArsenal,
   size = 'md',
 }) => {
   const blockId = itemIdToBlock(itemId);
@@ -66,8 +77,70 @@ export const ItemIcon: React.FC<ItemIconProps> = ({
     );
   }
 
+  const weaponId = itemIdToWeapon(itemId);
+  if (weaponId) {
+    const weapon = weaponsArsenal?.find((w) => w.id === weaponId);
+    const broken = Boolean(weapon && weapon.durability <= 0);
+    const accent = broken
+      ? '#f43f5e'
+      : weapon
+        ? WEAPON_RARITY_META[weapon.rarity].color
+        : '#fb923c';
+    return (
+      <div
+        className={`${boxClass} rounded-md flex items-center justify-center pointer-events-none border`}
+        style={{
+          backgroundColor: broken ? 'rgba(76, 5, 25, 0.92)' : `${accent}22`,
+          borderColor: `${accent}cc`,
+        }}
+      >
+        <Crosshair className={iconClass} style={{ color: accent }} />
+      </div>
+    );
+  }
+
+  const armorId = itemIdToArmor(itemId);
+  if (armorId) {
+    const def = ARMOR_DEFS[armorId];
+    const setColor = def ? ARMOR_SETS[def.tier].color : '#38bdf8';
+    const SlotIcon = def?.slot === 'boots' ? Footprints : Shield;
+    return (
+      <div
+        className={`${boxClass} rounded-md flex items-center justify-center pointer-events-none border relative`}
+        style={{
+          backgroundColor: `${setColor}22`,
+          borderColor: `${setColor}cc`,
+        }}
+      >
+        <SlotIcon className={iconClass} style={{ color: setColor }} />
+        {def && size !== 'sm' && (
+          <span
+            className="absolute -top-1 -right-1 text-[8px] font-mono-num font-black px-0.5 rounded bg-slate-950/90 leading-none"
+            style={{ color: setColor }}
+          >
+            {def.slot === 'helmet'
+              ? 'C'
+              : def.slot === 'chest'
+                ? 'P'
+                : def.slot === 'legs'
+                  ? 'L'
+                  : 'B'}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   const specialId = itemIdToSpecial(itemId);
   switch (specialId) {
+    case 'multitool':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-sky-950/95 border border-sky-400/85 flex items-center justify-center pointer-events-none shadow-inner`}
+        >
+          <Pickaxe className={`${iconClass} text-sky-300`} />
+        </div>
+      );
     case 'angelita':
       return (
         <div
@@ -122,6 +195,46 @@ export const ItemIcon: React.FC<ItemIconProps> = ({
           className={`${boxClass} rounded-md bg-purple-950/90 border border-purple-400/70 flex items-center justify-center pointer-events-none`}
         >
           <Sparkles className={`${iconClass} text-purple-300`} />
+        </div>
+      );
+    case 'o2_tank':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-sky-950/90 border border-sky-300/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Wind className={`${iconClass} text-sky-300`} />
+        </div>
+      );
+    case 'seed_fungo':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-emerald-950/90 border border-emerald-400/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-emerald-300`} />
+        </div>
+      );
+    case 'seed_fruta':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-amber-950/90 border border-amber-400/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-amber-300`} />
+        </div>
+      );
+    case 'seed_alga':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-cyan-950/90 border border-cyan-400/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-cyan-300`} />
+        </div>
+      );
+    case 'seed_angelita':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-fuchsia-950/90 border border-fuchsia-400/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-fuchsia-300`} />
         </div>
       );
     default:

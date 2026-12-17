@@ -11,6 +11,7 @@ import {
   ShipVoxel,
 } from './types';
 import { DungeonLayout } from './world';
+import { ALL_FACTIONS, type FactionId } from './factions';
 
 /**
  * Composite multi-part 3D Exploration Spaceship (grounded bottom-center pivot).
@@ -406,11 +407,12 @@ export function createAstronautModel(name: string, suitColorHex: string): Astron
 }
 
 /**
- * Composite Empyrion-inspired Zirax Enemy Unit (ALL strictly NEUTRAL until provoked by the player)
+ * Composite Faction Unit (4 Human Factions start NEUTRAL; Space Pirates are ALWAYS HOSTILE)
  */
 export interface SentinelDrone {
   id: number;
   archetype: EnemyArchetype;
+  factionId: FactionId;
   displayName: string;
   grounded: boolean;
   hitRadius: number;
@@ -438,29 +440,35 @@ export interface SentinelDrone {
   orbitalSiteId?: string;
 }
 
-export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_drone'): SentinelDrone {
+export function createDroneModel(
+  id: number,
+  archetype: EnemyArchetype = 'zirax_drone',
+  factionId: FactionId = 'federacao',
+): SentinelDrone {
   const group = new THREE.Group();
+  const faction = ALL_FACTIONS[factionId] ?? ALL_FACTIONS.federacao;
+  const isPirate = factionId === 'piratas';
 
   const armorDark = new THREE.MeshStandardMaterial({
-    color: 0x1b1e2b,
+    color: faction.bodyHex,
     roughness: 0.42,
     metalness: 0.72,
   });
   const armorCrimson = new THREE.MeshStandardMaterial({
-    color: 0x991b1b,
+    color: faction.accentHex,
     roughness: 0.36,
     metalness: 0.58,
   });
   const gunmetal = new THREE.MeshStandardMaterial({
-    color: 0x64748b,
+    color: isPirate ? 0x3f3f46 : 0x64748b,
     roughness: 0.3,
     metalness: 0.85,
   });
-  // Neutral calm cyan eye until provoked by player
+  // Pirates glow crimson immediately; human factions start with their faction visor color
   const eyeMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0284c7,
-    emissiveIntensity: 1.6,
+    color: faction.visorHex,
+    emissive: isPirate ? 0xdc2626 : faction.accentHex,
+    emissiveIntensity: isPirate ? 2.1 : 1.5,
     roughness: 0.15,
   });
 
@@ -468,7 +476,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
   let eye: THREE.Mesh;
   let leftLeg: THREE.Mesh | undefined;
   let rightLeg: THREE.Mesh | undefined;
-  let displayName = 'Drone Vigia Zirax';
+  let displayName = isPirate ? 'Drone Pirata' : `Drone Vigia (${faction.code})`;
   let grounded = false;
   let hitRadius = 1.05;
   let maxHp = 4;
@@ -478,7 +486,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
   let angelitaMax = 3;
 
   if (archetype === 'zirax_trooper') {
-    displayName = 'Soldado Zirax';
+    displayName = isPirate ? 'Saqueador Pirata' : `Soldado ${faction.shortName}`;
     grounded = true;
     hitRadius = 1.0;
     maxHp = 4;
@@ -541,7 +549,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
     ring.position.set(0, 1.28, 0.26);
     group.add(ring);
   } else if (archetype === 'zirax_mech') {
-    displayName = 'Mecha de Patrulha Zirax';
+    displayName = isPirate ? 'Mecha Pirata' : `Mecha ${faction.shortName}`;
     grounded = true;
     hitRadius = 1.5;
     maxHp = 10;
@@ -600,7 +608,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
     ring.position.set(0, 2.95, 0.15);
     group.add(ring);
   } else if (archetype === 'zirax_space_drone') {
-    displayName = 'Drone Orbital Zirax';
+    displayName = isPirate ? 'Corsário Pirata' : `Interceptador ${faction.shortName}`;
     grounded = false;
     hitRadius = 1.3;
     maxHp = 6;
@@ -637,8 +645,8 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
     eye.position.set(0, 0.06, -0.84);
     group.add(eye);
   } else {
-    // Classic Empyrion Zirax Atmospheric VTOL Drone
-    displayName = 'Drone Vigia Zirax';
+    // Atmospheric VTOL Patrol Drone
+    displayName = isPirate ? 'Drone Pirata' : `Drone ${faction.shortName}`;
     grounded = false;
     hitRadius = 1.05;
     maxHp = 4;
@@ -674,6 +682,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
   return {
     id,
     archetype,
+    factionId,
     displayName,
     grounded,
     hitRadius,
@@ -694,7 +703,7 @@ export function createDroneModel(id: number, archetype: EnemyArchetype = 'zirax_
     windup: 0,
     cooldown: 1.8 + Math.random() * 1.4,
     orbitAngle: Math.random() * Math.PI * 2,
-    provoked: false,
+    provoked: isPirate,
     patrolCenter: new THREE.Vector3(),
   };
 }
@@ -1252,6 +1261,9 @@ export interface PlasmaBoltEntity {
   damage: number;
   color: string;
   isShipCannon?: boolean;
+  splashRadius?: number;
+  element?: string;
+  isCrit?: boolean;
 }
 
 export function createPlasmaBolt(
@@ -1259,19 +1271,33 @@ export function createPlasmaBolt(
   dir: THREE.Vector3,
   tier: number,
   isShipCannon = false,
+  custom?: {
+    color?: string;
+    damage?: number;
+    speed?: number;
+    radius?: number;
+    life?: number;
+    splashRadius?: number;
+    element?: string;
+    isCrit?: boolean;
+  },
 ): PlasmaBoltEntity {
-  const color = isShipCannon ? '#22d3ee' : tier >= 2 ? '#38bdf8' : '#f97316';
+  const color = custom?.color ?? (isShipCannon ? '#22d3ee' : tier >= 2 ? '#38bdf8' : '#f97316');
   const mat = new THREE.MeshBasicMaterial({ color });
-  const radius = isShipCannon ? 0.22 : tier >= 2 ? 0.12 : 0.095;
+  const radius = custom?.radius ?? (isShipCannon ? 0.22 : tier >= 2 ? 0.12 : 0.095);
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 6, 6), mat);
   mesh.position.copy(origin);
+  const speed = custom?.speed ?? (isShipCannon ? 78 : tier >= 2 ? 46 : 36);
   return {
     mesh,
-    vel: dir.clone().multiplyScalar(isShipCannon ? 78 : tier >= 2 ? 46 : 36),
-    life: isShipCannon ? 2.1 : 1.3,
-    damage: isShipCannon ? 2 : tier >= 2 ? 2 : 1,
+    vel: dir.clone().multiplyScalar(speed),
+    life: custom?.life ?? (isShipCannon ? 2.1 : 1.35),
+    damage: custom?.damage ?? (isShipCannon ? 2 : tier >= 2 ? 2 : 1),
     color,
     isShipCannon,
+    splashRadius: custom?.splashRadius ?? 0,
+    element: custom?.element,
+    isCrit: custom?.isCrit,
   };
 }
 
@@ -1280,10 +1306,65 @@ export function createPlasmaBolt(
  * Compiles any arbitrary ShipVoxel[] design into at most 2 merged BufferGeometries (opaque + transparent)
  * with internal shared-face culling, glowing ion exhausts on every Motor Comum, and quantum rings on every Motor de Salto.
  */
+export interface ShipVoxelBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+}
+
+export function getShipVoxelBounds(voxels: ShipVoxel[]): ShipVoxelBounds {
+  if (voxels.length === 0) {
+    return {
+      minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0,
+      offsetX: 0.5, offsetY: 0, offsetZ: 0.5,
+      sizeX: 1, sizeY: 1, sizeZ: 1,
+    };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const v of voxels) {
+    if (v.dx < minX) minX = v.dx;
+    if (v.dx > maxX) maxX = v.dx;
+    if (v.dy < minY) minY = v.dy;
+    if (v.dy > maxY) maxY = v.dy;
+    if (v.dz < minZ) minZ = v.dz;
+    if (v.dz > maxZ) maxZ = v.dz;
+  }
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    minZ,
+    maxZ,
+    offsetX: (minX + maxX + 1) * 0.5,
+    offsetY: minY,
+    offsetZ: (minZ + maxZ + 1) * 0.5,
+    sizeX: maxX - minX + 1,
+    sizeY: maxY - minY + 1,
+    sizeZ: maxZ - minZ + 1,
+  };
+}
+
 export interface ModularShipEntity {
   group: THREE.Group;
   thrusterGlows: THREE.Mesh[];
   jumpRings: THREE.Mesh[];
+  reactorCores: THREE.Mesh[];
+  bounds: ShipVoxelBounds;
   boundingRadius: number;
   height: number;
   dispose: () => void;
@@ -1375,39 +1456,28 @@ export function createModularShipMesh(
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
 
+  const bounds = getShipVoxelBounds(voxels);
+
   if (voxels.length === 0) {
     return {
       group,
       thrusterGlows: [],
       jumpRings: [],
+      reactorCores: [],
+      bounds,
       boundingRadius: 3,
       height: 2,
       dispose: () => {},
     };
   }
 
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-
   const lookup = new Map<string, number>();
   for (const v of voxels) {
     lookup.set(`${v.dx},${v.dy},${v.dz}`, v.block);
-    if (v.dx < minX) minX = v.dx;
-    if (v.dx > maxX) maxX = v.dx;
-    if (v.dy < minY) minY = v.dy;
-    if (v.dy > maxY) maxY = v.dy;
-    if (v.dz < minZ) minZ = v.dz;
-    if (v.dz > maxZ) maxZ = v.dz;
   }
 
   // Center horizontally & sit bottom flush at y = 0
-  const offsetX = (minX + maxX + 1) * 0.5;
-  const offsetY = minY;
-  const offsetZ = (minZ + maxZ + 1) * 0.5;
+  const { offsetX, offsetY, offsetZ, sizeX, sizeY, sizeZ } = bounds;
 
   const opPos: number[] = [];
   const opNorm: number[] = [];
@@ -1425,6 +1495,7 @@ export function createModularShipMesh(
 
   const thrusterGlows: THREE.Mesh[] = [];
   const jumpRings: THREE.Mesh[] = [];
+  const reactorCores: THREE.Mesh[] = [];
 
   const flameGeo = new THREE.ConeGeometry(0.32, 0.95, 8);
   flameGeo.rotateX(Math.PI / 2);
@@ -1444,6 +1515,22 @@ export function createModularShipMesh(
   });
   disposableGeos.push(ringGeo);
   disposableMats.push(ringMat);
+
+  const fusionRingGeo = new THREE.TorusGeometry(0.62, 0.075, 8, 20);
+  const fusionRingMat = new THREE.MeshBasicMaterial({
+    color: 0xe879f9,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const fissionGlowGeo = new THREE.BoxGeometry(1.06, 1.06, 1.06);
+  const fissionGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x84cc16,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+  });
+  disposableGeos.push(fusionRingGeo, fissionGlowGeo);
+  disposableMats.push(fusionRingMat, fissionGlowMat);
 
   for (const v of voxels) {
     const def = BLOCK_DEFS[v.block];
@@ -1527,6 +1614,22 @@ export function createModularShipMesh(
       group.add(ring);
       jumpRings.push(ring);
     }
+
+    // Attach luminous Cherenkov aura around onboard Fission Reactor
+    if (v.block === BlockId.FISSION_REACTOR) {
+      const aura = new THREE.Mesh(fissionGlowGeo, fissionGlowMat);
+      aura.position.set(bx + 0.5, by + 0.5, bz + 0.5);
+      group.add(aura);
+      reactorCores.push(aura);
+    }
+
+    // Attach spinning tokamak magnetic plasma ring around onboard Fusion Reactor
+    if (v.block === BlockId.FUSION_REACTOR) {
+      const torus = new THREE.Mesh(fusionRingGeo, fusionRingMat);
+      torus.position.set(bx + 0.5, by + 0.5, bz + 0.5);
+      group.add(torus);
+      reactorCores.push(torus);
+    }
   }
 
   if (opPos.length > 0) {
@@ -1560,17 +1663,97 @@ export function createModularShipMesh(
     group.add(mesh);
   }
 
-  const sizeX = maxX - minX + 1;
-  const sizeY = maxY - minY + 1;
-  const sizeZ = maxZ - minZ + 1;
+  // Soft interior cabin illumination so walking inside the ship feels bright and inviting
+  if (sizeY >= 3) {
+    const cabinLight = new THREE.PointLight(0xbae6fd, 1.4, Math.max(8, Math.max(sizeX, sizeZ) * 1.4), 1.6);
+    cabinLight.position.set(0, Math.min(sizeY - 0.65, 2.35), 0);
+    group.add(cabinLight);
+  }
+
   const boundingRadius = Math.max(2.6, Math.hypot(sizeX, sizeY, sizeZ) * 0.55);
 
   return {
     group,
     thrusterGlows,
     jumpRings,
+    reactorCores,
+    bounds,
     boundingRadius,
     height: sizeY,
+    dispose: () => {
+      for (const g of disposableGeos) g.dispose();
+      for (const m of disposableMats) m.dispose();
+    },
+  };
+}
+
+export interface WindTurbineProp {
+  root: THREE.Group;
+  rotor: THREE.Group;
+  dispose: () => void;
+}
+
+/** Procedural 3-blade aerospace wind turbine rotor mounted above every placed WIND_TURBINE voxel */
+export function createWindTurbineRotorMesh(): WindTurbineProp {
+  const root = new THREE.Group();
+  const disposableGeos: THREE.BufferGeometry[] = [];
+  const disposableMats: THREE.Material[] = [];
+
+  const mastMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.45 });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.6,
+    roughness: 0.25,
+    metalness: 0.3,
+  });
+  const bladeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.25 });
+  disposableMats.push(mastMat, accentMat, bladeMat);
+
+  // Tapered upper pylon extending 2.1m above the WIND_TURBINE block
+  const mastGeo = new THREE.CylinderGeometry(0.11, 0.19, 2.0, 8);
+  const mast = new THREE.Mesh(mastGeo, mastMat);
+  mast.position.set(0, 1.0, 0);
+  root.add(mast);
+
+  // Horizontal generator nacelle
+  const nacelleGeo = new THREE.BoxGeometry(0.36, 0.32, 0.68);
+  const nacelle = new THREE.Mesh(nacelleGeo, mastMat);
+  nacelle.position.set(0, 2.05, 0);
+  root.add(nacelle);
+
+  // Spinning 3-blade rotor assembly
+  const rotor = new THREE.Group();
+  rotor.position.set(0, 2.05, 0.38);
+
+  const hubGeo = new THREE.ConeGeometry(0.14, 0.28, 10);
+  hubGeo.rotateX(Math.PI / 2);
+  const hub = new THREE.Mesh(hubGeo, accentMat);
+  hub.position.z = 0.08;
+  rotor.add(hub);
+
+  const bladeGeo = new THREE.BoxGeometry(0.12, 1.48, 0.035);
+  const tipGeo = new THREE.BoxGeometry(0.11, 0.24, 0.04);
+  for (let i = 0; i < 3; i++) {
+    const arm = new THREE.Group();
+    arm.rotation.z = (i * Math.PI * 2) / 3;
+    const blade = new THREE.Mesh(bladeGeo, bladeMat);
+    blade.position.y = 0.78;
+    blade.rotation.y = 0.22;
+    arm.add(blade);
+    const tip = new THREE.Mesh(tipGeo, accentMat);
+    tip.position.y = 1.44;
+    tip.rotation.y = 0.22;
+    arm.add(tip);
+    rotor.add(arm);
+  }
+  root.add(rotor);
+
+  disposableGeos.push(mastGeo, nacelleGeo, hubGeo, bladeGeo, tipGeo);
+
+  return {
+    root,
+    rotor,
     dispose: () => {
       for (const g of disposableGeos) g.dispose();
       for (const m of disposableMats) m.dispose();
@@ -3003,6 +3186,183 @@ export function createOrbitalSiteModel(def: OrbitalSiteDefinition, explored: boo
     },
   };
 }
+
+/**
+ * Multi-stage 3D Crop Visual Entity for Planetary & Hydroponic Farming
+ */
+export interface CropVisualEntity {
+  key: string;
+  cropId: 'fungo' | 'fruta' | 'alga' | 'angelita';
+  group: THREE.Group;
+  plantGroup: THREE.Group;
+  matureGroup: THREE.Group;
+  soilMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  stage: number;
+  watered: boolean;
+  worldPos: THREE.Vector3;
+  dispose: () => void;
+}
+
+export function createCropVisualModel(
+  key: string,
+  cropId: 'fungo' | 'fruta' | 'alga' | 'angelita',
+  x: number,
+  y: number,
+  z: number,
+  stage: number,
+  watered: boolean,
+): CropVisualEntity {
+  const group = new THREE.Group();
+  group.position.set(x + 0.5, y, z + 0.5);
+
+  const palette =
+    cropId === 'fungo'
+      ? { stem: 0x15803d, leaf: 0x10b981, accent: 0x34d399 }
+      : cropId === 'fruta'
+        ? { stem: 0x4d7c0f, leaf: 0x65a30d, accent: 0xf59e0b }
+        : cropId === 'alga'
+          ? { stem: 0x0e7490, leaf: 0x06b6d4, accent: 0x38bdf8 }
+          : { stem: 0x6b21a8, leaf: 0xa855f7, accent: 0xe879f9 };
+
+  const soilMat = new THREE.MeshStandardMaterial({
+    color: watered ? 0x1f3a44 : 0x5c4636,
+    roughness: watered ? 0.45 : 0.92,
+    metalness: 0.05,
+  });
+  const stemMat = new THREE.MeshStandardMaterial({
+    color: palette.stem,
+    roughness: 0.72,
+    metalness: 0.05,
+  });
+  const leafMat = new THREE.MeshStandardMaterial({
+    color: palette.leaf,
+    emissive: palette.leaf,
+    emissiveIntensity: 0.22,
+    roughness: 0.55,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: palette.accent,
+    emissive: palette.accent,
+    emissiveIntensity: stage >= 3 ? 1.55 : 0.4,
+    roughness: 0.25,
+    metalness: cropId === 'angelita' ? 0.55 : 0.15,
+  });
+
+  // Tilled soil / hydroponic bed pad
+  const mound = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 0.84), soilMat);
+  mound.position.set(0, 0.04, 0);
+  mound.receiveShadow = true;
+  group.add(mound);
+
+  const plantGroup = new THREE.Group();
+  plantGroup.position.set(0, 0.07, 0);
+  group.add(plantGroup);
+
+  const matureGroup = new THREE.Group();
+  plantGroup.add(matureGroup);
+
+  const offsets: Array<[number, number, number]> = [
+    [-0.19, -0.17, 0.92],
+    [0.2, -0.15, 1.0],
+    [-0.14, 0.2, 0.88],
+    [0.18, 0.19, 1.06],
+  ];
+
+  for (let i = 0; i < offsets.length; i++) {
+    const [ox, oz, scaleH] = offsets[i];
+    if (cropId === 'fungo') {
+      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.42 * scaleH, 6), stemMat);
+      stalk.position.set(ox, 0.21 * scaleH, oz);
+      plantGroup.add(stalk);
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14 * scaleH, 0.16, 7), leafMat);
+      cap.position.set(ox, 0.44 * scaleH, oz);
+      plantGroup.add(cap);
+
+      const spore = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), accentMat);
+      spore.position.set(ox, 0.56 * scaleH, oz);
+      matureGroup.add(spore);
+    } else if (cropId === 'fruta') {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 0.5 * scaleH, 6), stemMat);
+      stem.position.set(ox, 0.25 * scaleH, oz);
+      plantGroup.add(stem);
+
+      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15 * scaleH, 0), leafMat);
+      bush.position.set(ox, 0.45 * scaleH, oz);
+      plantGroup.add(bush);
+
+      const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), accentMat);
+      fruit.position.set(ox * 1.15, 0.54 * scaleH, oz * 1.15);
+      matureGroup.add(fruit);
+    } else if (cropId === 'alga') {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.62 * scaleH, 0.035), leafMat);
+      blade.position.set(ox, 0.31 * scaleH, oz);
+      blade.rotation.y = i * 0.9;
+      blade.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
+      plantGroup.add(blade);
+
+      const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), accentMat);
+      bubble.position.set(ox, 0.66 * scaleH, oz);
+      matureGroup.add(bubble);
+    } else {
+      const shardBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.06, 0.48 * scaleH, 5), stemMat);
+      shardBase.position.set(ox, 0.24 * scaleH, oz);
+      plantGroup.add(shardBase);
+
+      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.12 * scaleH, 0), accentMat);
+      crystal.scale.set(0.75, 1.5, 0.75);
+      crystal.position.set(ox, 0.56 * scaleH, oz);
+      matureGroup.add(crystal);
+    }
+  }
+
+  const entity: CropVisualEntity = {
+    key,
+    cropId,
+    group,
+    plantGroup,
+    matureGroup,
+    soilMat,
+    accentMat,
+    stage: -1,
+    watered: !watered,
+    worldPos: new THREE.Vector3(x + 0.5, y + 0.45, z + 0.5),
+    dispose: () => {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+    },
+  };
+
+  updateCropVisualModel(entity, stage, watered);
+  return entity;
+}
+
+export function updateCropVisualModel(
+  entity: CropVisualEntity,
+  stage: number,
+  watered: boolean,
+) {
+  if (entity.stage !== stage) {
+    entity.stage = stage;
+    const scaleY = stage === 0 ? 0.26 : stage === 1 ? 0.56 : stage === 2 ? 0.84 : 1.08;
+    const scaleXZ = stage === 0 ? 0.45 : stage === 1 ? 0.72 : stage === 2 ? 0.92 : 1.06;
+    entity.plantGroup.scale.set(scaleXZ, scaleY, scaleXZ);
+    entity.matureGroup.visible = stage >= 2;
+    entity.accentMat.emissiveIntensity = stage >= 3 ? 1.75 : stage >= 2 ? 0.6 : 0.15;
+  }
+  if (entity.watered !== watered) {
+    entity.watered = watered;
+    entity.soilMat.color.setHex(watered ? 0x1a3b47 : 0x5c4636);
+    entity.soilMat.roughness = watered ? 0.4 : 0.92;
+  }
+}
+
 
 
 

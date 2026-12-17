@@ -546,13 +546,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 onMouseEnter={() => {
                   if (!item.disabled) setSelectedMenu(item.id);
                 }}
+                onFocus={() => {
+                  if (!item.disabled) setSelectedMenu(item.id);
+                }}
                 onClick={() => activateMenuItem(item.id)}
-                className={`w-full px-3.5 py-2.5 text-left font-display text-xs tracking-[0.14em] uppercase transition-colors duration-150 flex items-center justify-between whitespace-nowrap ${
+                className={`w-full px-3.5 py-2.5 text-left font-display text-xs tracking-[0.14em] uppercase transition-colors duration-100 flex items-center justify-between whitespace-nowrap focus:outline-none ${
                   item.disabled
                     ? 'bg-[#10141c]/75 text-slate-500 cursor-not-allowed'
-                    : isSelected || isActiveDrawer
+                    : isSelected
                       ? 'bg-[#f1f5f9] text-[#050811] font-bold cursor-pointer'
-                      : 'bg-[#1a202c]/82 text-slate-200 hover:bg-[#f1f5f9] hover:text-[#050811] font-medium cursor-pointer'
+                      : isActiveDrawer
+                        ? 'bg-[#1f2c42]/95 text-sky-200 border-l-2 border-sky-400 font-semibold cursor-pointer'
+                        : 'bg-[#1a202c]/82 text-slate-200 font-medium cursor-pointer'
                 }`}
               >
                 <span>{item.label}</span>
@@ -570,9 +575,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           })}
         </div>
 
-        {/* Quiet auto-save summary beneath menu when hovering CONTINUAR */}
+        {/* Quiet auto-save summary anchored absolutely below menu so hovering CONTINUAR never shifts menu layout */}
         {savedExpedition && selectedMenu === 'load' && activePanel === 'none' && (
-          <div className="mt-2.5 px-3 py-2 bg-[#0a101d]/90 border border-slate-700/70 text-[11px] text-slate-300 space-y-0.5">
+          <div className="absolute top-full left-0 right-0 mt-2.5 px-3 py-2 bg-[#0a101d]/92 border border-slate-700/70 text-[11px] text-slate-300 space-y-0.5 pointer-events-none shadow-xl">
             <div className="font-semibold text-white truncate">{savedExpedition.playerName}</div>
             <div className="font-mono-num text-[10px] text-sky-300 truncate">
               {PLANETS[savedExpedition.planetId]?.name} · Nv.{savedExpedition.playerLevel} · {savedExpedition.credits} CR
