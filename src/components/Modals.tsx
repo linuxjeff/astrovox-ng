@@ -29,6 +29,7 @@ import {
   ChevronUp,
   Gem,
   FlaskConical,
+  Music,
   Shield,
   Sprout,
   TrendingDown,
@@ -847,10 +848,14 @@ interface PauseModalProps {
   modularDifficulty: ModularDifficultyConfig;
   dayCycleMinutes: number;
   quality: QualityPreset;
+  musicEnabled: boolean;
+  musicVolume: number;
   showTouchControls: boolean;
   lastAutoSaveAt: number | null;
   lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null;
   onChangeQuality: (q: QualityPreset) => void;
+  onToggleMusic: () => void;
+  onChangeMusicVolume: (vol: number) => void;
   onChangeModularDifficulty: (patch: Partial<ModularDifficultyConfig>) => void;
   onToggleTouchControls: () => void;
   onManualSave: () => void;
@@ -874,10 +879,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   modularDifficulty,
   dayCycleMinutes,
   quality,
+  musicEnabled,
+  musicVolume,
   showTouchControls,
   lastAutoSaveAt,
   lastDeathLevelLoss,
   onChangeQuality,
+  onToggleMusic,
+  onChangeMusicVolume,
   onChangeModularDifficulty,
   onToggleTouchControls,
   onManualSave,
@@ -990,6 +999,39 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 )}
               </div>
             )}
+
+            <div className="p-2.5 rounded-lg bg-[#0f172a] border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-2 font-medium text-slate-200">
+                  <Music className="w-4 h-4 text-amber-400" />
+                  Trilha Sinfônica Espacial
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleMusic}
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                    musicEnabled
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {musicEnabled ? 'Ativada' : 'Silenciada'}
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(musicVolume * 100)}
+                  onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+                  className="flex-1 accent-amber-400 cursor-pointer"
+                />
+                <span className="font-mono-num text-[11px] text-amber-300 w-9 text-right">
+                  {Math.round(musicVolume * 100)}%
+                </span>
+              </div>
+            </div>
 
             <button
               type="button"

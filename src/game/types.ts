@@ -5597,6 +5597,7 @@ export interface HudSnapshot {
   pointerLocked: boolean;
   fps: number;
   dronesNearby: number;
+  inDangerMusic: boolean;
   statusBanner: string | null;
 }
 

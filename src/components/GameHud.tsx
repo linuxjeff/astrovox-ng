@@ -40,6 +40,7 @@ import {
   Footprints,
   DoorOpen,
   Flag,
+  Music,
   Shield,
   Sprout,
   Wind,
@@ -74,6 +75,7 @@ interface GameHudProps {
   roomCode: string;
   onlineCount: number;
   muted: boolean;
+  musicEnabled: boolean;
   showTouchControls: boolean;
   onSelectSlot: (idx: number) => void;
   onSelectTool: (mode: ActiveToolMode) => void;
@@ -101,6 +103,7 @@ interface GameHudProps {
   onOpenCoop: () => void;
   onPause: () => void;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
   onToggleShip: () => void;
   onEnterShipInterior: () => void;
   onExitShipInterior: () => void;
@@ -178,6 +181,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   roomCode,
   onlineCount,
   muted,
+  musicEnabled,
   showTouchControls,
   onSelectSlot,
   onSelectTool,
@@ -205,6 +209,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenCoop,
   onPause,
   onToggleMute,
+  onToggleMusic,
   onToggleShip,
   onEnterShipInterior,
   onExitShipInterior,
@@ -1349,6 +1354,28 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span className="font-mono-num">
                 {connected ? `${roomCode} · ${onlineCount}` : 'Solo'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMusic}
+              title={
+                !musicEnabled || muted
+                  ? 'Ativar Trilha Sonora Sinfônica'
+                  : hud.inDangerMusic
+                    ? 'Música de Perigo Ativa — Clique para silenciar trilha'
+                    : 'Trilha Sonora Sinfônica Ativa — Clique para silenciar'
+              }
+              aria-label={musicEnabled ? 'Desativar música' : 'Ativar música'}
+              className={`h-10 w-10 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                !musicEnabled || muted
+                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-500'
+                  : hud.inDangerMusic
+                    ? 'bg-rose-950/90 hover:bg-rose-900 border-rose-500/80 text-rose-300'
+                    : 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-500/50 text-amber-300'
+              }`}
+            >
+              <Music className="w-4 h-4" />
             </button>
 
             <button

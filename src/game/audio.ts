@@ -1,3 +1,8 @@
+import { MusicMood, SymphonicMusicEngine } from './music';
+
+const MUSIC_ENABLED_STORAGE_KEY = 'astrovox_music_enabled';
+const MUSIC_VOLUME_STORAGE_KEY = 'astrovox_music_volume';
+
 export class SpaceAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -6,6 +11,25 @@ export class SpaceAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private lastStepTime = 0;
   private lastMineTick = 0;
+  private music = new SymphonicMusicEngine();
+
+  constructor() {
+    try {
+      const savedEnabled = window.localStorage.getItem(MUSIC_ENABLED_STORAGE_KEY);
+      if (savedEnabled === 'false') {
+        this.music.setEnabled(false);
+      }
+      const savedVol = window.localStorage.getItem(MUSIC_VOLUME_STORAGE_KEY);
+      if (savedVol !== null) {
+        const parsed = Number(savedVol);
+        if (Number.isFinite(parsed)) {
+          this.music.setVolume(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -18,6 +42,7 @@ export class SpaceAudio {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.music.attach(this.ctx, this.noiseBuffer);
     return this.ctx;
   }
 
@@ -41,9 +66,51 @@ export class SpaceAudio {
 
   public setMuted(m: boolean) {
     this.muted = m;
+    this.music.setMuted(m);
+    if (!m) {
+      this.ensureContext();
+    }
     if (m && this.jetGain && this.ctx) {
       this.jetGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
     }
+  }
+
+  public setMusicEnabled(enabled: boolean) {
+    this.music.setEnabled(enabled);
+    if (enabled && !this.muted) {
+      this.ensureContext();
+    }
+    try {
+      window.localStorage.setItem(MUSIC_ENABLED_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.music.isEnabled();
+  }
+
+  public setMusicVolume(vol: number) {
+    const clamped = Math.max(0, Math.min(1, vol));
+    this.music.setVolume(clamped);
+    try {
+      window.localStorage.setItem(MUSIC_VOLUME_STORAGE_KEY, clamped.toFixed(2));
+    } catch {
+      // ignore
+    }
+  }
+
+  public getMusicVolume(): number {
+    return this.music.getVolume();
+  }
+
+  public updateMusicState(mood: MusicMood, pausedDuck = false) {
+    this.music.setState(mood, pausedDuck);
+  }
+
+  public getMusicMood(): MusicMood {
+    return this.music.getMood();
   }
 
   public playMineTick() {
@@ -584,6 +651,7 @@ export class SpaceAudio {
   }
 
   public dispose() {
+    this.music.dispose();
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

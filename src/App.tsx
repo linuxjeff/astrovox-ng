@@ -205,6 +205,7 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLocked: false,
   fps: 60,
   dronesNearby: 0,
+  inDangerMusic: false,
   statusBanner: null,
 };
 
@@ -231,6 +232,8 @@ export default function App() {
   const [quality, setQuality] = useState<QualityPreset>(detectInitialQuality);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(detectTouchDevice);
   const [muted, setMuted] = useState(false);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [musicVolume, setMusicVolume] = useState(0.62);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [tilePreviews, setTilePreviews] = useState<Record<number, string>>({});
@@ -286,6 +289,8 @@ export default function App() {
     );
 
     engineRef.current = engine;
+    setMusicEnabled(engine.isMusicEnabled());
+    setMusicVolume(engine.getMusicVolume());
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -359,6 +364,17 @@ export default function App() {
     engineRef.current?.setMuted(next);
   };
 
+  const handleToggleMusic = () => {
+    const next = !musicEnabled;
+    setMusicEnabled(next);
+    engineRef.current?.setMusicEnabled(next);
+  };
+
+  const handleChangeMusicVolume = (vol: number) => {
+    setMusicVolume(vol);
+    engineRef.current?.setMusicVolume(vol);
+  };
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#060913]">
       <div ref={canvasHostRef} className="absolute inset-0 w-full h-full" />
@@ -407,6 +423,7 @@ export default function App() {
           roomCode={roomCode}
           onlineCount={remotePlayers.length + 1}
           muted={muted}
+          musicEnabled={musicEnabled}
           showTouchControls={showTouchControls}
           onSelectSlot={(idx) => engineRef.current?.selectHotbarSlot(idx)}
           onSelectTool={(mode) => engineRef.current?.setActiveTool(mode)}
@@ -437,6 +454,7 @@ export default function App() {
           onOpenCoop={() => openModal('coop')}
           onPause={() => engineRef.current?.pauseGame()}
           onToggleMute={handleToggleMute}
+          onToggleMusic={handleToggleMusic}
           onToggleShip={() => engineRef.current?.toggleSpaceshipMode()}
           onEnterShipInterior={() => engineRef.current?.enterShipInterior()}
           onExitShipInterior={() => engineRef.current?.exitShipInteriorToWorld()}
@@ -708,10 +726,14 @@ export default function App() {
           modularDifficulty={hud.modularDifficulty}
           dayCycleMinutes={hud.dayCycleMinutes}
           quality={quality}
+          musicEnabled={musicEnabled}
+          musicVolume={musicVolume}
           showTouchControls={showTouchControls}
           lastAutoSaveAt={hud.lastAutoSaveAt}
           lastDeathLevelLoss={hud.lastDeathLevelLoss}
           onChangeQuality={handleQualityChange}
+          onToggleMusic={handleToggleMusic}
+          onChangeMusicVolume={handleChangeMusicVolume}
           onChangeModularDifficulty={(patch) => engineRef.current?.setModularDifficulty(patch)}
           onToggleTouchControls={() => setShowTouchControls((v) => !v)}
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}

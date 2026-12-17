@@ -661,6 +661,7 @@ export class AstroVoxEngine {
   private currentFps = 60;
   private titleAngle = 0.6;
   private localSaveTimer = 0;
+  private combatDangerTimer = 0;
 
   constructor(container: HTMLDivElement, callbacks: EngineCallbacks, initialQuality: QualityPreset) {
     this.container = container;
@@ -1034,6 +1035,22 @@ export class AstroVoxEngine {
 
   public setMuted(muted: boolean) {
     this.audio.setMuted(muted);
+  }
+
+  public setMusicEnabled(enabled: boolean) {
+    this.audio.setMusicEnabled(enabled);
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.audio.isMusicEnabled();
+  }
+
+  public setMusicVolume(volume: number) {
+    this.audio.setMusicVolume(volume);
+  }
+
+  public getMusicVolume(): number {
+    return this.audio.getMusicVolume();
   }
 
   public setDayCycleMinutes(minutes: number) {
@@ -7050,10 +7067,15 @@ export class AstroVoxEngine {
     }
   };
 
+  private onUnlockAudio = () => {
+    this.audio.unlock();
+  };
+
   private bindEvents() {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('pointerdown', this.onUnlockAudio);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('beforeunload', this.onBeforeUnload);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -7071,6 +7093,7 @@ export class AstroVoxEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('pointerdown', this.onUnlockAudio);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -8606,6 +8629,9 @@ export class AstroVoxEngine {
 
   private damagePlayer(amount: number, reason?: string, isEnemyDamage = false) {
     if (this.phase !== 'playing' || this.gameMode === 'creative') return;
+    if (isEnemyDamage) {
+      this.combatDangerTimer = Math.max(this.combatDangerTimer, 12.0);
+    }
     const sbSurv = this.getActiveSkillBonuses();
     const armor = this.getArmorBonuses();
     // Armor absorbs physical/combat/hazard damage (but not suffocation/starvation drain)
@@ -9324,6 +9350,9 @@ export class AstroVoxEngine {
 
       // COMBAT BEHAVIOR (against Player OR Pirate <-> Human Faction firefight!)
       const targetPos = fightNpcInsteadOfPlayer && npcTarget ? npcTarget.group.position : refCombatPos;
+      if (!fightNpcInsteadOfPlayer && playerDist < (isOrbit ? 54 : 26)) {
+        this.combatDangerTimer = Math.max(this.combatDangerTimer, 6.0);
+      }
 
       const engageDist = d.dungeonId
         ? 4.2
@@ -9388,6 +9417,9 @@ export class AstroVoxEngine {
             ? 22
             : 18;
       if (canSeeTarget && sameElevation && distToTarget < fireRange) {
+        if (!fightNpcInsteadOfPlayer) {
+          this.combatDangerTimer = Math.max(this.combatDangerTimer, 7.5);
+        }
         d.cooldown -= dt;
         if (d.cooldown <= 0.8 && d.cooldown > 0) {
           d.windup = 1 - d.cooldown / 0.8;
@@ -10302,6 +10334,7 @@ export class AstroVoxEngine {
       pointerLocked: this.pointerLocked,
       fps: this.currentFps,
       dronesNearby: this.drones.length,
+      inDangerMusic: this.combatDangerTimer > 0 && this.phase === 'playing',
       statusBanner: this.statusBanner,
       lastAutoSaveAt: this.lastAutoSaveAt,
       vitalAlerts,
@@ -10489,6 +10522,29 @@ export class AstroVoxEngine {
 
     this.updateRemoteAstronauts(dt);
     this.particles.update(dt, this.playfield === 'orbit' ? 0 : PLANETS[this.planetId].gravity);
+
+    // Adaptive Star Wars-inspired symphonic music controller
+    if (this.phase === 'playing') {
+      if (this.wantedLevel > 0 && (this.wantedState === 'engaging' || this.wantedState === 'reinforcing')) {
+        this.combatDangerTimer = Math.max(this.combatDangerTimer, 5.0);
+      } else if (this.combatDangerTimer > 0) {
+        this.combatDangerTimer = Math.max(0, this.combatDangerTimer - dt);
+      }
+    } else if (this.phase !== 'paused') {
+      this.combatDangerTimer = 0;
+    }
+
+    const desiredMusicMood =
+      this.phase === 'title' || this.phase === 'intro'
+        ? 'title'
+        : this.phase === 'gameover'
+          ? 'silent'
+          : this.combatDangerTimer > 0
+            ? 'danger'
+            : this.playfield === 'orbit'
+              ? 'orbit'
+              : 'explore';
+    this.audio.updateMusicState(desiredMusicMood, this.phase === 'paused');
 
     this.hudEmitAcc += dt;
     if (this.hudEmitAcc >= 0.085) {

@@ -22,6 +22,7 @@
   - [8. Economia Galáctica Estilo No Man's Sky](#8-economia-galáctica-estilo-no-mans-sky)
   - [9. Progressão, Angelitas, Habilidades, Tecnologias & Blueprints](#9-progressão-angelitas-habilidades-tecnologias--blueprints)
   - [10. Multiplayer Cooperativo Online](#10-multiplayer-cooperativo-online)
+  - [11. Trilha Sonora Sinfônica Adaptativa (Estilo Space Opera)](#11-trilha-sonora-sinfônica-adaptativa-estilo-space-opera)
 - [Controles e Atalhos](#controles-e-atalhos)
 - [Arquitetura do Código](#arquitetura-do-código)
 - [Como Executar Localmente e Compilar Desktop](#como-executar-localmente-e-compilar-desktop)
@@ -47,7 +48,7 @@
 | **Plantações Agrícolas** | **4** culturas cultiváveis com sementes e estufa hidropônica |
 | **Receitas de Fabricação** | **54** receitas (essenciais + Bancada de Fabricação) |
 | **Árvore de Progressão** | **12** habilidades (3 ramos) · **13** nós de tecnologia |
-| **Arquitetura do Código** | **14** módulos de motor (`src/game/`) · **16** componentes UI (`src/components/`) |
+| **Arquitetura do Código** | **15** módulos de motor (`src/game/`) · **16** componentes UI (`src/components/`) |
 <!-- AUTO-STATS:END -->
 
 ---
@@ -239,6 +240,18 @@ Comercial ──▶ Materiais Avançados ──▶ Científica ──▶ Comerci
 
 ---
 
+### 11. Trilha Sonora Sinfônica Adaptativa (Estilo Space Opera)
+
+Trilha orquestral original sintetizada em tempo real via Web Audio API com metais (trompas francesas), cordas sinfônicas, harpa celestial, flauta, tímpanos, caixa militar, coral dramático e reverberação de sala de concerto, inspirada na atmosfera clássica de *Star Wars*:
+
+- **Abertura Galáctica (Menu & Intro):** Fanfarra heroica com metais em intervalos de quintas e quartas, harpa e tímpanos.
+- **Horizonte dos Sóis Gêmeos (Exploração Planetária):** Trompa francesa melódica sobre cordas quentes, harpa e flauta.
+- **Nebulosa de Polaris (Órbita & Espaço Profundo):** Sinfonia cósmica ampla com cordas flutuantes e metais distantes em gravidade zero.
+- **Assalto Imperial (Música de Perigo & Combate):** Ativada instantaneamente com impacto orquestral sempre que o jogador está sendo atacado, sob mira de inimigos/piratas ou em perseguição de Procurado — marcha dramática em tom menor com metais pesados, cordas em staccato, caixa militar, tímpanos e coral.
+- **Controles Rápidos:** Botão de música dedicado no HUD (brilha em vermelho durante a trilha de perigo) e controle deslizante de volume independente no menu de Pausa (`Esc`).
+
+---
+
 ## Controles e Atalhos
 
 | Tecla / Entrada | Ação |
@@ -285,6 +298,7 @@ Comercial ──▶ Materiais Avançados ──▶ Científica ──▶ Comerci
 - `src/game/farming.ts` — Sistema de plantações, sementes, crescimento, hidratação e colheita
 - `src/game/galaxy.ts` — Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas
 - `src/game/inventory.ts` — Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots
+- `src/game/music.ts` — Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)
 - `src/game/network.ts` — Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)
 - `src/game/textures.ts` — Geração procedural de texturas voxel e ícones 3D em canvas
 - `src/game/types.ts` — Tipos centrais, 32 blocos, receitas, árvores de habilidades/tecnologias e presets
@@ -371,6 +385,7 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
 - **Instaladores Desktop:** `ASTROVOX-v1.1.0-debian13-amd64.deb` · `ASTROVOX-v1.1.0-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.1.0-windows-x64-setup.exe`
 
 ### v1.0.0 — 2026-12-17
+- **Trilha Sonora Sinfônica Adaptativa (Estilo Space Opera / Star Wars):** Motor orquestral em tempo real com 4 temas originais (*Abertura Galáctica*, *Horizonte dos Sóis Gêmeos*, *Nebulosa de Polaris* e *Assalto Imperial* para perigo/combate) que alternam automaticamente quando o jogador é atacado, com botão de música no HUD e volume independente na Pausa (`Esc`).
 - **Barra Rápida Física para Armas e Multiferramenta:** A Multiferramenta e todas as Armas Procedurais agora são itens físicos que precisam ser colocados na Barra Rápida (`1`–`9`) para minerar ou disparar, preservando os atalhos `1`–`9`, Scroll, `Tab`/`G` e `R`.
 - **Sistema de Armaduras:** 4 slots de equipamento (*Capacete*, *Peitoral*, *Perneiras*, *Botas*), 4 conjuntos completos (16 peças fabricáveis na aba *Armaduras* em `C` e saqueáveis em POIs/masmorras), redução de dano %, bônus 4/4, desgaste e reparo no Inventário (`I`).
 - **Planeta Inicial Respirável e Temperado (`Akua-442`):** Atmosfera respirável na superfície (`O₂` natural), clima temperado `22°C`, sede/fome 45% mais lentas, regeneração natural mais rápida e sem piratas.

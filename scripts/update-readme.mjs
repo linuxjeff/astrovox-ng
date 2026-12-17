@@ -224,6 +224,7 @@ function buildModulesBlock(m) {
     'farming.ts': 'Sistema de plantações, sementes, crescimento, hidratação e colheita',
     'galaxy.ts': 'Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas',
     'inventory.ts': 'Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots',
+    'music.ts': 'Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)',
     'network.ts': 'Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)',
     'textures.ts': 'Geração procedural de texturas voxel e ícones 3D em canvas',
     'types.ts': 'Tipos centrais, 32 blocos, receitas, árvores de habilidades/tecnologias e presets',
