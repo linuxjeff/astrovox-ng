@@ -180,6 +180,7 @@ function todayIso() {
 function buildBadgesBlock(m) {
   return [
     `![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge)`,
+    `![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-22c55e?style=for-the-badge)`,
     `![Versão](https://img.shields.io/badge/vers%C3%A3o-v${m.version}-38bdf8?style=for-the-badge)`,
     `![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-${m.starCount}_estrelas-f59e0b?style=for-the-badge)`,
     `![Missões](https://img.shields.io/badge/miss%C3%B5es-${m.missionCount}_tipos-10b981?style=for-the-badge)`,

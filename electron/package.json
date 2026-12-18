@@ -3,6 +3,7 @@
   "version": "1.2.1",
   "description": "ASTROVOX — Sobrevivência e Construção Espacial em Voxel (Desktop)",
   "author": "ASTROVOX",
+  "license": "MIT",
   "private": true,
   "main": "main.cjs",
   "scripts": {

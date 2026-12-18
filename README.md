@@ -3,7 +3,7 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 # ASTROVOX NG
 
 <!-- AUTO-BADGES:START -->
-![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge) ![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
+![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge) ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-22c55e?style=for-the-badge) ![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
 <!-- AUTO-BADGES:END -->
 
 > **Transparência de Desenvolvimento:** Este jogo é **feito com auxílio de Inteligência Artificial (IA)** — mecânicas, código, balanceamento e documentação são construídos e evoluídos com apoio de IA.
@@ -33,6 +33,7 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 - [Como Executar Localmente e Compilar Desktop](#como-executar-localmente-e-compilar-desktop)
 - [Versionamento Automático e Sincronização do README](#versionamento-automático-e-sincronização-do-readme)
 - [Releases](#releases)
+- [Licença](#licença)
 
 ---
 
@@ -500,3 +501,9 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
 - **Infraestrutura Git:** Versionamento semântico automático, sincronização automática do `README.md` via hook `pre-commit` e pipeline de instaladores Desktop (`Debian 13`, `Ubuntu 26.04` e `Windows x64`).
 - **Instaladores Desktop:** `ASTROVOX-v1.0.0-debian13-amd64.deb` · `ASTROVOX-v1.0.0-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.0.0-windows-x64-setup.exe`
 <!-- AUTO-RELEASES:END -->
+
+---
+
+## Licença
+
+Este projeto está licenciado sob a **Licença MIT** — consulte o arquivo [`LICENSE`](./LICENSE) para mais detalhes.
