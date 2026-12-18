@@ -1,24 +1,71 @@
 import { MusicMood, SymphonicMusicEngine } from './music';
 
+const AUDIO_MUTED_STORAGE_KEY = 'astrovox_audio_muted';
+const MASTER_VOLUME_STORAGE_KEY = 'astrovox_master_volume';
+const SFX_ENABLED_STORAGE_KEY = 'astrovox_sfx_enabled';
+const SFX_VOLUME_STORAGE_KEY = 'astrovox_sfx_volume';
 const MUSIC_ENABLED_STORAGE_KEY = 'astrovox_music_enabled';
 const MUSIC_VOLUME_STORAGE_KEY = 'astrovox_music_volume';
 
+export interface AudioSettings {
+  muted: boolean;
+  masterVolume: number;
+  musicEnabled: boolean;
+  musicVolume: number;
+  sfxEnabled: boolean;
+  sfxVolume: number;
+}
+
 export class SpaceAudio {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
   private muted = false;
+  private masterVolume = 0.85;
+  private sfxEnabled = true;
+  private sfxVolume = 0.85;
   private jetGain: GainNode | null = null;
   private jetFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private lastStepTime = 0;
   private lastMineTick = 0;
+  private lastPreviewTick = 0;
   private music = new SymphonicMusicEngine();
 
   constructor() {
     try {
+      const savedMuted = window.localStorage.getItem(AUDIO_MUTED_STORAGE_KEY);
+      if (savedMuted === 'true') {
+        this.muted = true;
+        this.music.setMuted(true);
+      }
+
+      const savedMaster = window.localStorage.getItem(MASTER_VOLUME_STORAGE_KEY);
+      if (savedMaster !== null) {
+        const parsed = Number(savedMaster);
+        if (Number.isFinite(parsed)) {
+          this.masterVolume = Math.max(0, Math.min(1, parsed));
+        }
+      }
+
+      const savedSfxEnabled = window.localStorage.getItem(SFX_ENABLED_STORAGE_KEY);
+      if (savedSfxEnabled === 'false') {
+        this.sfxEnabled = false;
+      }
+
+      const savedSfxVol = window.localStorage.getItem(SFX_VOLUME_STORAGE_KEY);
+      if (savedSfxVol !== null) {
+        const parsed = Number(savedSfxVol);
+        if (Number.isFinite(parsed)) {
+          this.sfxVolume = Math.max(0, Math.min(1, parsed));
+        }
+      }
+
       const savedEnabled = window.localStorage.getItem(MUSIC_ENABLED_STORAGE_KEY);
       if (savedEnabled === 'false') {
         this.music.setEnabled(false);
       }
+
       const savedVol = window.localStorage.getItem(MUSIC_VOLUME_STORAGE_KEY);
       if (savedVol !== null) {
         const parsed = Number(savedVol);
@@ -31,19 +78,54 @@ export class SpaceAudio {
     }
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+  private ensureContext(allowWhenMuted = false): AudioContext | null {
+    if (this.muted && !allowWhenMuted) return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
       this.buildNoiseBuffer(this.ctx);
+
+      const master = this.ctx.createGain();
+      master.gain.value = this.muted ? 0 : this.masterVolume;
+      master.connect(this.ctx.destination);
+      this.masterGain = master;
+
+      const sfx = this.ctx.createGain();
+      sfx.gain.value = this.sfxEnabled ? this.sfxVolume : 0;
+      sfx.connect(master);
+      this.sfxGain = sfx;
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    this.music.attach(this.ctx, this.noiseBuffer);
+    this.music.attach(this.ctx, this.noiseBuffer, this.masterGain);
     return this.ctx;
+  }
+
+  private getSfxBus(): { ctx: AudioContext; out: GainNode } | null {
+    if (this.muted || !this.sfxEnabled || this.masterVolume <= 0.001 || this.sfxVolume <= 0.001) {
+      return null;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return null;
+    return { ctx, out: this.sfxGain };
+  }
+
+  private applyBusGains() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, t, 0.03);
+    }
+    if (this.sfxGain) {
+      this.sfxGain.gain.setTargetAtTime(this.sfxEnabled ? this.sfxVolume : 0, t, 0.03);
+    }
+    if ((this.muted || !this.sfxEnabled) && this.jetGain) {
+      this.jetGain.gain.setTargetAtTime(0, t, 0.04);
+    }
   }
 
   private buildNoiseBuffer(ctx: AudioContext) {
@@ -57,7 +139,19 @@ export class SpaceAudio {
   }
 
   public unlock() {
-    this.ensureContext();
+    this.ensureContext(true);
+    this.applyBusGains();
+  }
+
+  public getSettings(): AudioSettings {
+    return {
+      muted: this.muted,
+      masterVolume: this.masterVolume,
+      musicEnabled: this.music.isEnabled(),
+      musicVolume: this.music.getVolume(),
+      sfxEnabled: this.sfxEnabled,
+      sfxVolume: this.sfxVolume,
+    };
   }
 
   public isMuted(): boolean {
@@ -68,17 +162,86 @@ export class SpaceAudio {
     this.muted = m;
     this.music.setMuted(m);
     if (!m) {
-      this.ensureContext();
+      this.ensureContext(true);
     }
-    if (m && this.jetGain && this.ctx) {
-      this.jetGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+    this.applyBusGains();
+    try {
+      window.localStorage.setItem(AUDIO_MUTED_STORAGE_KEY, String(m));
+    } catch {
+      // ignore
+    }
+  }
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  public setMasterVolume(vol: number) {
+    const clamped = Math.max(0, Math.min(1, vol));
+    this.masterVolume = clamped;
+    if (clamped > 0 && this.muted) {
+      this.muted = false;
+      this.music.setMuted(false);
+      try {
+        window.localStorage.setItem(AUDIO_MUTED_STORAGE_KEY, 'false');
+      } catch {
+        // ignore
+      }
+    }
+    this.ensureContext(true);
+    this.applyBusGains();
+    try {
+      window.localStorage.setItem(MASTER_VOLUME_STORAGE_KEY, clamped.toFixed(2));
+    } catch {
+      // ignore
+    }
+  }
+
+  public isSfxEnabled(): boolean {
+    return this.sfxEnabled;
+  }
+
+  public setSfxEnabled(enabled: boolean) {
+    this.sfxEnabled = enabled;
+    if (enabled && !this.muted) {
+      this.ensureContext(true);
+    }
+    this.applyBusGains();
+    try {
+      window.localStorage.setItem(SFX_ENABLED_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+  }
+
+  public getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  public setSfxVolume(vol: number) {
+    const clamped = Math.max(0, Math.min(1, vol));
+    this.sfxVolume = clamped;
+    if (clamped > 0 && !this.sfxEnabled) {
+      this.sfxEnabled = true;
+      try {
+        window.localStorage.setItem(SFX_ENABLED_STORAGE_KEY, 'true');
+      } catch {
+        // ignore
+      }
+    }
+    this.ensureContext(true);
+    this.applyBusGains();
+    try {
+      window.localStorage.setItem(SFX_VOLUME_STORAGE_KEY, clamped.toFixed(2));
+    } catch {
+      // ignore
     }
   }
 
   public setMusicEnabled(enabled: boolean) {
     this.music.setEnabled(enabled);
     if (enabled && !this.muted) {
-      this.ensureContext();
+      this.ensureContext(true);
     }
     try {
       window.localStorage.setItem(MUSIC_ENABLED_STORAGE_KEY, String(enabled));
@@ -93,7 +256,16 @@ export class SpaceAudio {
 
   public setMusicVolume(vol: number) {
     const clamped = Math.max(0, Math.min(1, vol));
+    if (clamped > 0 && !this.music.isEnabled()) {
+      this.music.setEnabled(true);
+      try {
+        window.localStorage.setItem(MUSIC_ENABLED_STORAGE_KEY, 'true');
+      } catch {
+        // ignore
+      }
+    }
     this.music.setVolume(clamped);
+    this.ensureContext(true);
     try {
       window.localStorage.setItem(MUSIC_VOLUME_STORAGE_KEY, clamped.toFixed(2));
     } catch {
@@ -113,13 +285,60 @@ export class SpaceAudio {
     return this.music.getMood();
   }
 
+  /** Soft sci-fi preview chime for the Volume Settings menu */
+  public playVolumeTest() {
+    const now = performance.now();
+    if (now - this.lastPreviewTick < 150) return;
+    this.lastPreviewTick = now;
+
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
+    [523.25, 783.99].forEach((freq, i) => {
+      const t = ctx.currentTime + i * 0.065;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.085, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    });
+  }
+
+  public playWaterSplash(soft = false) {
+    const bus = this.getSfxBus();
+    if (!bus || !this.noiseBuffer) return;
+    const { ctx, out } = bus;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(soft ? 720 : 1050, t);
+    filter.frequency.exponentialRampToValueAtTime(soft ? 320 : 420, t + 0.22);
+    filter.Q.value = 1.2;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(soft ? 0.07 : 0.12, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(out);
+    src.start(t);
+    src.stop(t + 0.26);
+  }
+
   public playMineTick() {
     const now = performance.now();
     if (now - this.lastMineTick < 110) return;
     this.lastMineTick = now;
 
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -131,14 +350,15 @@ export class SpaceAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.07);
   }
 
   public playBlockBreak(isCrystal = false) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
 
     // Crunchy low burst
@@ -154,7 +374,7 @@ export class SpaceAudio {
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       src.start(t);
       src.stop(t + 0.15);
     }
@@ -168,14 +388,15 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(isCrystal ? 0.09 : 0.05, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.17);
   }
 
   public playBlockPlace() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -185,7 +406,7 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.11, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.095);
   }
@@ -194,8 +415,9 @@ export class SpaceAudio {
     const now = performance.now();
     if (now - this.lastStepTime < 310) return;
     this.lastStepTime = now;
-    const ctx = this.ensureContext();
-    if (!ctx || !this.noiseBuffer) return;
+    const bus = this.getSfxBus();
+    if (!bus || !this.noiseBuffer) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -207,21 +429,22 @@ export class SpaceAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     src.start(t);
     src.stop(t + 0.065);
   }
 
   public setThrustIntensity(intensity: number, isShip = false) {
-    if (this.muted || intensity <= 0.01) {
+    if (this.muted || !this.sfxEnabled || intensity <= 0.01) {
       if (this.jetGain && this.ctx) {
         this.jetGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
       }
       return;
     }
 
-    const ctx = this.ensureContext();
-    if (!ctx || !this.noiseBuffer) return;
+    const bus = this.getSfxBus();
+    if (!bus || !this.noiseBuffer) return;
+    const { ctx, out } = bus;
 
     if (!this.jetGain || !this.jetFilter) {
       const src = ctx.createBufferSource();
@@ -238,7 +461,7 @@ export class SpaceAudio {
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       src.start();
 
       this.jetFilter = filter;
@@ -251,8 +474,9 @@ export class SpaceAudio {
   }
 
   public playCraft() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const notes = [523.25, 659.25, 783.99];
     notes.forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.065;
@@ -263,15 +487,16 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.08, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.18);
     });
   }
 
   public playWarp() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -286,14 +511,15 @@ export class SpaceAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.92);
   }
 
   public playHit() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -303,14 +529,15 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.14, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.21);
   }
 
   public playLaserZap() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -320,14 +547,15 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.075, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.13);
   }
 
   public playDrink() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [360, 480, 620].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.08;
       const osc = ctx.createOscillator();
@@ -338,15 +566,16 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.08, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.1);
     });
   }
 
   public playEat() {
-    const ctx = this.ensureContext();
-    if (!ctx || !this.noiseBuffer) return;
+    const bus = this.getSfxBus();
+    if (!bus || !this.noiseBuffer) return;
+    const { ctx, out } = bus;
     for (let i = 0; i < 3; i++) {
       const t = ctx.currentTime + i * 0.1;
       const src = ctx.createBufferSource();
@@ -360,15 +589,16 @@ export class SpaceAudio {
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       src.start(t);
       src.stop(t + 0.08);
     }
   }
 
   public playCrashAlarm() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -378,14 +608,15 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.06, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.34);
   }
 
   public playImpactBoom() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     // Deep sub-bass thump
     const osc = ctx.createOscillator();
@@ -396,7 +627,7 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.24, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.75);
 
@@ -413,15 +644,16 @@ export class SpaceAudio {
       nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
       src.connect(filter);
       filter.connect(nGain);
-      nGain.connect(ctx.destination);
+      nGain.connect(out);
       src.start(t);
       src.stop(t + 0.9);
     }
   }
 
   public playShipComplete() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [440, 554.37, 659.25, 880].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.095;
       const osc = ctx.createOscillator();
@@ -431,15 +663,16 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.11, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.35);
     });
   }
 
   public playBlasterShot(tier = 1) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
 
     // Punchy plasma crack
@@ -451,7 +684,7 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.11, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.16);
 
@@ -466,15 +699,16 @@ export class SpaceAudio {
       nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
       src.connect(filter);
       filter.connect(nGain);
-      nGain.connect(ctx.destination);
+      nGain.connect(out);
       src.start(t);
       src.stop(t + 0.09);
     }
   }
 
   public playCellReload() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [320, 480, 720].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.06;
       const osc = ctx.createOscillator();
@@ -484,15 +718,16 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.075, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.12);
     });
   }
 
   public playLootOpen() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.07;
       const osc = ctx.createOscillator();
@@ -502,15 +737,16 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.095, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.24);
     });
   }
 
   public playTierDeny() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -520,15 +756,16 @@ export class SpaceAudio {
     gain.gain.setValueAtTime(0.06, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.15);
   }
 
   /** Sci-fi life-support O2 low warning (crisp dual/triple high-tech chirp) */
   public playOxygenAlert(critical = false) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const beeps = critical ? [980, 740, 980] : [860, 640];
     const step = critical ? 0.12 : 0.15;
     beeps.forEach((freq, i) => {
@@ -549,7 +786,7 @@ export class SpaceAudio {
 
       osc.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.12);
     });
@@ -557,8 +794,9 @@ export class SpaceAudio {
 
   /** Distinct hydration sensor warning (resonant descending water-drop sonar pulse) */
   public playThirstAlert(critical = false) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const count = critical ? 3 : 2;
     for (let i = 0; i < count; i++) {
       const t = ctx.currentTime + i * 0.17;
@@ -570,7 +808,7 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(critical ? 0.11 : 0.08, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.145);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.155);
     }
@@ -578,8 +816,9 @@ export class SpaceAudio {
 
   /** Distinct bio-monitor hunger warning (low stomach rumble + soft amber bio-chime) */
   public playHungerAlert(critical = false) {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     const t = ctx.currentTime;
 
     // Low bio-rumble pulse
@@ -591,7 +830,7 @@ export class SpaceAudio {
     lowGain.gain.setValueAtTime(critical ? 0.13 : 0.095, t);
     lowGain.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
     low.connect(lowGain);
-    lowGain.connect(ctx.destination);
+    lowGain.connect(out);
     low.start(t);
     low.stop(t + 0.31);
 
@@ -606,7 +845,7 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(critical ? 0.095 : 0.07, nt);
       gain.gain.exponentialRampToValueAtTime(0.001, nt + 0.11);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(nt);
       osc.stop(nt + 0.12);
     });
@@ -614,8 +853,9 @@ export class SpaceAudio {
 
   /** Atmospheric chord when entering an underground dungeon */
   public playDungeonEnter() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [146.83, 220.0, 261.63].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.09;
       const osc = ctx.createOscillator();
@@ -625,7 +865,7 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.075, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.58);
     });
@@ -633,8 +873,9 @@ export class SpaceAudio {
 
   /** Triumphant fanfare when unlocking/claiming a Dungeon Vault */
   public playDungeonUnlock() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    const bus = this.getSfxBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
     [392.0, 493.88, 587.33, 783.99, 987.77].forEach((freq, i) => {
       const t = ctx.currentTime + i * 0.075;
       const osc = ctx.createOscillator();
@@ -644,7 +885,7 @@ export class SpaceAudio {
       gain.gain.setValueAtTime(0.105, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.36);
     });
@@ -655,6 +896,8 @@ export class SpaceAudio {
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
+      this.masterGain = null;
+      this.sfxGain = null;
       this.jetGain = null;
       this.jetFilter = null;
     }

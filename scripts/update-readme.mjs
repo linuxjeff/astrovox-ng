@@ -179,6 +179,7 @@ function todayIso() {
 
 function buildBadgesBlock(m) {
   return [
+    `![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge)`,
     `![Versão](https://img.shields.io/badge/vers%C3%A3o-v${m.version}-38bdf8?style=for-the-badge)`,
     `![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-${m.starCount}_estrelas-f59e0b?style=for-the-badge)`,
     `![Missões](https://img.shields.io/badge/miss%C3%B5es-${m.missionCount}_tipos-10b981?style=for-the-badge)`,
@@ -206,9 +207,11 @@ function buildStatsBlock(m) {
     `| **Armas Procedurais** | **${m.weaponArchetypes}** arquétipos · **${m.weaponManufacturers}** fabricantes · **${m.weaponElements}** elementos · máx. **${m.maxWeaponRepairs}** consertos |`,
     `| **Armaduras & Blindagem** | **${m.armorSets}** conjuntos completos (**${m.armorPieces}** peças em 4 slots com bônus 4/4 e reparo) |`,
     `| **Blocos & Estruturas Voxel** | **${m.blockCount}** tipos de blocos (incluindo água, energia e peças de nave) |`,
-    `| **Plantações Agrícolas** | **${m.cropCount}** culturas cultiváveis com sementes e estufa hidropônica |`,
+    `| **Fazendinha (Stardew)** | **${m.cropCount}** culturas (rebrota e estrelas) · **4** estações · **4** animais 3D · Barris Artesanais & Caixa de Expedição |`,
     `| **Receitas de Fabricação** | **${m.recipeCount}** receitas (essenciais + Bancada de Fabricação) |`,
     `| **Árvore de Progressão** | **${m.skillCount}** habilidades (3 ramos) · **${m.techCount}** nós de tecnologia |`,
+    `| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **10** conexões vivas de sinergia e balanceamento (\`Y\`) |`,
+    `| **Tutoriais em Missões** | **15** missões guiadas (**3** por bolha) com passo a passo, rastreador no HUD e recompensas (\`F1\`) |`,
     `| **Arquitetura do Código** | **${m.gameModules.length}** módulos de motor (\`src/game/\`) · **${m.uiComponents.length}** componentes UI (\`src/components/\`) |`,
   ].join('\n');
 }
@@ -218,18 +221,20 @@ function buildModulesBlock(m) {
     'armor.ts': 'Sistema de armaduras em 4 slots (Capacete, Peitoral, Perneiras, Botas), 4 conjuntos, bônus 4/4 e durabilidade',
     'audio.ts': 'Síntese procedural de efeitos sonoros (Web Audio API)',
     'economy.ts': 'Economia galáctica estilo No Man’s Sky (7 economias, 2 ciclos, 21 mercadorias)',
-    'engine.ts': 'Motor principal 3D Three.js, física, sobrevivência, combate, naves, energia e auto-save',
-    'entities.ts': 'Modelos 3D de unidades de facção, piratas, drones, mechs e avatares remotos',
+    'engine.ts': 'Motor principal 3D Three.js, física, sobrevivência, combate, fazendinha, naves, energia e auto-save',
+    'entities.ts': 'Modelos 3D de unidades de facção, piratas, animais da fazenda, plantações, drones, mechs e avatares remotos',
     'factions.ts': '4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões',
-    'farming.ts': 'Sistema de plantações, sementes, crescimento, hidratação e colheita',
+    'farming.ts': 'Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)',
     'galaxy.ts': 'Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas',
     'inventory.ts': 'Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots',
     'music.ts': 'Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)',
     'network.ts': 'Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)',
+    'synergies.ts': 'Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (10 conexões) e balanceamento centralizado',
     'textures.ts': 'Geração procedural de texturas voxel e ícones 3D em canvas',
-    'types.ts': 'Tipos centrais, 32 blocos, receitas, árvores de habilidades/tecnologias e presets',
+    'tutorials.ts': 'Jornada do Pioneiro: 15 missões tutoriais guiadas (3 por bolha), rastreio automático e recompensas iniciais',
+    'types.ts': `Tipos centrais, ${m.blockCount} blocos, receitas, árvores de habilidades/tecnologias e presets`,
     'weapons.ts': 'Gerador procedural de armas estilo Borderlands, desgaste e sistema de 3 consertos',
-    'world.ts': 'Geração de terreno voxel, biomas, oceanos/lagos, cavernas, POIs e masmorras',
+    'world.ts': 'Geração de terreno voxel, biomas, física de água, cavernas, POIs e masmorras',
   };
 
   const lines = [

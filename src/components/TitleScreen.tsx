@@ -26,13 +26,24 @@ import {
   QUALITY_SETTINGS,
   QualityPreset,
 } from '../game/types';
+import { AudioSettings } from '../game/audio';
 import { ModularDifficultyEditor } from './ModularDifficultyEditor';
+import { AudioMixerPanel } from './VolumeMenuModal';
 
 interface TitleScreenProps {
   defaultName: string;
   defaultRoom: string;
   quality: QualityPreset;
+  audio: AudioSettings;
   onChangeQuality: (q: QualityPreset) => void;
+  onToggleMute: () => void;
+  onChangeMasterVolume: (vol: number) => void;
+  onToggleMusic: () => void;
+  onChangeMusicVolume: (vol: number) => void;
+  onToggleSfx: () => void;
+  onChangeSfxVolume: (vol: number) => void;
+  onTestSfx: () => void;
+  onResetAudio: () => void;
   onStart: (opts: {
     playerName: string;
     roomCode: string;
@@ -153,7 +164,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   defaultName,
   defaultRoom,
   quality,
+  audio,
   onChangeQuality,
+  onToggleMute,
+  onChangeMasterVolume,
+  onToggleMusic,
+  onChangeMusicVolume,
+  onToggleSfx,
+  onChangeSfxVolume,
+  onTestSfx,
+  onResetAudio,
   onStart,
   onContinue,
 }) => {
@@ -762,6 +782,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <AudioMixerPanel
+                  audio={audio}
+                  onToggleMute={onToggleMute}
+                  onChangeMasterVolume={onChangeMasterVolume}
+                  onToggleMusic={onToggleMusic}
+                  onChangeMusicVolume={onChangeMusicVolume}
+                  onToggleSfx={onToggleSfx}
+                  onChangeSfxVolume={onChangeSfxVolume}
+                  onTestSfx={onTestSfx}
+                  onResetDefaults={onResetAudio}
+                  variant="title"
+                />
 
                 <ModularDifficultyEditor
                   value={modularDifficulty}

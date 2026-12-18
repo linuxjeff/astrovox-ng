@@ -14,10 +14,12 @@ import {
   type SpectralInfo,
 } from './galaxy';
 import type { ProceduralWeapon } from './weapons';
-import type { TargetedCropHud } from './farming';
+import type { FarmHudSnapshot, TargetedCropHud } from './farming';
 import type { ActiveMission, FactionId, HumanFactionId, StandingMap } from './factions';
 import type { EconomyTier, StarEconomyId, TradeCargoMap } from './economy';
 import { ARMOR_DEFS, ARMOR_SLOT_LABELS, type ArmorBonuses, type ArmorLoadout } from './armor';
+import type { EcosystemSnapshot } from './synergies';
+import type { TutorialSnapshot } from './tutorials';
 
 export {
   computeStarDistanceLy,
@@ -749,6 +751,12 @@ export const BlockId = {
   FISSION_REACTOR: 30, // Reator Nuclear de Fissão (alta potência, exige resfriamento hídrico)
   FUSION_REACTOR: 31, // Reator Nuclear de Fusão Tokamak (energia máxima com Água/Deutério)
   SHIP_DOOR: 32, // Escotilha / Porta Pressurizada de Nave e Base (atravessável a pé)
+  FARMLAND: 33, // Terra Arada fértil (criada com a Enxada de Titânio — +40% crescimento)
+  SPRINKLER: 34, // Aspersor Básico (rega automaticamente área 3×3 ao redor)
+  IRIDIUM_SPRINKLER: 35, // Aspersor de Irídio (rega área 5×5 + bônus de qualidade)
+  SCARECROW: 36, // Espantalho Orbital (protege lavouras num raio de 8 blocos + qualidade)
+  SHIPPING_BIN: 37, // Caixa de Expedição (venda rápida de colheitas e produtos artesanais)
+  ARTISAN_KEG: 38, // Barril Artesanal (produz Vinho, Geleia, Suco, Queijo, Maionese e Tecido)
 } as const;
 
 export type BlockIdValue = (typeof BlockId)[keyof typeof BlockId];
@@ -760,6 +768,11 @@ export const MAX_STACK_SIZE = 64;
 
 export type SpecialItemId =
   | 'multitool'
+  | 'farm_hoe'
+  | 'watering_can'
+  | 'fertilizer_speed'
+  | 'fertilizer_quality'
+  | 'animal_feed'
   | 'angelita'
   | 'water'
   | 'food'
@@ -771,7 +784,13 @@ export type SpecialItemId =
   | 'seed_fungo'
   | 'seed_fruta'
   | 'seed_alga'
-  | 'seed_angelita';
+  | 'seed_angelita'
+  | 'seed_parsnip'
+  | 'seed_strawberry'
+  | 'seed_blueberry'
+  | 'seed_melon'
+  | 'seed_pumpkin'
+  | 'seed_starfruit';
 
 export type InventoryItemId =
   | `block:${BlockIdValue}`
@@ -950,7 +969,95 @@ export const SPECIAL_ITEM_DEFS: Record<
     shortName: 'Sem. Angelita',
     accentColor: '#e879f9',
     maxStack: 64,
-    description: 'Cultivo raro. Plante em Regolito ou Estufa Hidropônica para colher Angelitas e Cristal.',
+    description: 'Cultivo raro. Plante em Terra Arada, Regolito ou Hidroponia para colher Angelitas.',
+  },
+  farm_hoe: {
+    id: 'farm_hoe',
+    name: 'Enxada de Titânio',
+    shortName: 'Enxada',
+    accentColor: '#d97706',
+    maxStack: 1,
+    description: 'Use Botão Direito em Regolito para arar o solo em Terra Arada (+40% velocidade de crescimento).',
+  },
+  watering_can: {
+    id: 'watering_can',
+    name: 'Regador Agrícola',
+    shortName: 'Regador',
+    accentColor: '#0ea5e9',
+    maxStack: 1,
+    description: 'Rega até 3×3 lavouras sem gastar Garrafas! Recarregue de graça mirando em qualquer água (Botão Dir.).',
+  },
+  fertilizer_speed: {
+    id: 'fertilizer_speed',
+    name: 'Fertilizante Solo-Rápido',
+    shortName: 'Fert. Rápido',
+    accentColor: '#22c55e',
+    maxStack: 64,
+    description: 'Aplique com Botão Dir. em uma lavoura para acelerar o crescimento em +45%.',
+  },
+  fertilizer_quality: {
+    id: 'fertilizer_quality',
+    name: 'Húmus Estelar (Qualidade)',
+    shortName: 'Húmus Estelar',
+    accentColor: '#facc15',
+    maxStack: 64,
+    description: 'Aplique com Botão Dir. em uma lavoura para aumentar muito a chance de colheita Ouro/Irídio.',
+  },
+  animal_feed: {
+    id: 'animal_feed',
+    name: 'Ração de Feno Estelar',
+    shortName: 'Feno',
+    accentColor: '#eab308',
+    maxStack: 64,
+    description: 'Alimenta Galinhas, Vacas, Ovelhas e Porcos para produzir Ovos, Leite, Lã e Trufas.',
+  },
+  seed_parsnip: {
+    id: 'seed_parsnip',
+    name: 'Semente de Chirívia Orbital',
+    shortName: 'Sem. Chirívia',
+    accentColor: '#fde68a',
+    maxStack: 64,
+    description: 'Primavera · Rápida (34s). Ideal para começar a fazendinha e lucrar rápido!',
+  },
+  seed_strawberry: {
+    id: 'seed_strawberry',
+    name: 'Semente de Morango Cósmico',
+    shortName: 'Sem. Morango',
+    accentColor: '#fb7185',
+    maxStack: 64,
+    description: 'Primavera · Rebrota automaticamente! Produz Morangos valiosos para Vinho Estelar.',
+  },
+  seed_blueberry: {
+    id: 'seed_blueberry',
+    name: 'Semente de Mirtilo Nebular',
+    shortName: 'Sem. Mirtilo',
+    accentColor: '#60a5fa',
+    maxStack: 64,
+    description: 'Verão · Rebrota e colhe 3–4 frutos por pé! Campeão de lucro em Geleia Cósmica.',
+  },
+  seed_melon: {
+    id: 'seed_melon',
+    name: 'Semente de Melão Solar',
+    shortName: 'Sem. Melão',
+    accentColor: '#f472b6',
+    maxStack: 64,
+    description: 'Verão · Fruto nobre de alto valor em Créditos e ótimo para Vinho Estelar.',
+  },
+  seed_pumpkin: {
+    id: 'seed_pumpkin',
+    name: 'Semente de Abóbora de Outono',
+    shortName: 'Sem. Abóbora',
+    accentColor: '#f97316',
+    maxStack: 64,
+    description: 'Outono · Abóbora pesada de alto lucro na Caixa de Expedição e em Suco Artesanal.',
+  },
+  seed_starfruit: {
+    id: 'seed_starfruit',
+    name: 'Semente de Fruta Estrela',
+    shortName: 'Sem. Estrela',
+    accentColor: '#facc15',
+    maxStack: 64,
+    description: 'Verão / Estufa · Cultura lendária com rebrota! A mais valiosa da galáxia.',
   },
 };
 
@@ -1866,6 +1973,98 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     accentColor: '#22d3ee',
     description:
       'Porta com campo de força atravessável a pé para entrar, caminhar e sair de naves modulares ou bases.',
+  },
+  [BlockId.FARMLAND]: {
+    id: BlockId.FARMLAND,
+    name: 'Terra Arada',
+    shortName: 'Terra Arada',
+    solid: true,
+    transparent: false,
+    hardness: 0.35,
+    minMiningTier: 1,
+    dropId: BlockId.REGOLITH,
+    dropCount: 1,
+    category: 'natural',
+    tiles: [32, 1, 2],
+    accentColor: '#92400e',
+    description: 'Solo fértil preparado com a Enxada (+40% velocidade de crescimento das plantações).',
+  },
+  [BlockId.SPRINKLER]: {
+    id: BlockId.SPRINKLER,
+    name: 'Aspersor Agrícola (3×3)',
+    shortName: 'Aspersor',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.55,
+    minMiningTier: 1,
+    dropId: BlockId.SPRINKLER,
+    dropCount: 1,
+    category: 'base',
+    tiles: [33, 33, 6],
+    accentColor: '#38bdf8',
+    description: 'Rega automaticamente todas as 8 lavouras adjacentes (área 3×3) estilo Stardew Valley!',
+  },
+  [BlockId.IRIDIUM_SPRINKLER]: {
+    id: BlockId.IRIDIUM_SPRINKLER,
+    name: 'Aspersor de Irídio (5×5)',
+    shortName: 'Asp. Irídio',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.65,
+    minMiningTier: 1,
+    dropId: BlockId.IRIDIUM_SPRINKLER,
+    dropCount: 1,
+    category: 'base',
+    tiles: [34, 34, 6],
+    accentColor: '#c084fc',
+    description: 'Rega automaticamente 24 lavouras ao redor (área 5×5) e aumenta a velocidade de crescimento!',
+  },
+  [BlockId.SCARECROW]: {
+    id: BlockId.SCARECROW,
+    name: 'Espantalho Orbital',
+    shortName: 'Espantalho',
+    solid: true,
+    transparent: false,
+    hardness: 0.45,
+    minMiningTier: 1,
+    dropId: BlockId.SCARECROW,
+    dropCount: 1,
+    category: 'base',
+    tiles: [35, 35, 35],
+    accentColor: '#f59e0b',
+    description: 'Protege todas as lavouras em um raio de 8 blocos contra corvos estelares e dá +12% qualidade!',
+  },
+  [BlockId.SHIPPING_BIN]: {
+    id: BlockId.SHIPPING_BIN,
+    name: 'Caixa de Expedição',
+    shortName: 'Expedição',
+    solid: true,
+    transparent: false,
+    hardness: 0.55,
+    minMiningTier: 1,
+    dropId: BlockId.SHIPPING_BIN,
+    dropCount: 1,
+    category: 'base',
+    tiles: [36, 36, 36],
+    accentColor: '#d97706',
+    description: 'Interaja (E) para vender colheitas, ovos, leite, trufas e vinhos artesanais por Créditos!',
+  },
+  [BlockId.ARTISAN_KEG]: {
+    id: BlockId.ARTISAN_KEG,
+    name: 'Barril / Prensa Artesanal',
+    shortName: 'Barril',
+    solid: true,
+    transparent: false,
+    hardness: 0.55,
+    minMiningTier: 1,
+    dropId: BlockId.ARTISAN_KEG,
+    dropCount: 1,
+    category: 'base',
+    tiles: [37, 37, 37],
+    accentColor: '#b45309',
+    description: 'Interaja (E) para transformar frutas, leite, ovos e trufas em bens artesanais de até 3.5× o valor!',
   },
 };
 
@@ -3960,10 +4159,21 @@ export type ConsumableType =
   | 'energy_cell'
   | 'orbital_fuel'
   | 'jump_fuel'
+  | 'farm_hoe'
+  | 'watering_can'
+  | 'fertilizer_speed'
+  | 'fertilizer_quality'
+  | 'animal_feed'
   | 'seed_fungo'
   | 'seed_fruta'
   | 'seed_alga'
-  | 'seed_angelita';
+  | 'seed_angelita'
+  | 'seed_parsnip'
+  | 'seed_strawberry'
+  | 'seed_blueberry'
+  | 'seed_melon'
+  | 'seed_pumpkin'
+  | 'seed_starfruit';
 export type UpgradeType = 'mining' | 'weapon' | 'o2_tank';
 
 export interface CraftingRecipe {
@@ -3975,7 +4185,7 @@ export interface CraftingRecipe {
   outputArmor?: string;
   outputCount: number;
   ingredients: Array<{ block: BlockIdValue; count: number }>;
-  category: 'gear' | 'armor' | 'survival' | 'base' | 'energy' | 'ship';
+  category: 'gear' | 'armor' | 'survival' | 'farm' | 'base' | 'energy' | 'ship';
   /** false = Fabricação Manual (apenas sobrevivência essencial + Bancada); true = exige Bancada de Fabricação */
   requiresBench: boolean;
   description: string;
@@ -4066,14 +4276,119 @@ export const RECIPES: CraftingRecipe[] = [
     description: 'Essencial de defesa. Cartuchos de energia para suas armas procedurais.',
   },
   {
+    id: 'farm_hoe_craft',
+    name: 'Enxada de Titânio',
+    outputConsumable: 'farm_hoe',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 3 },
+      { block: BlockId.REGOLITH, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Essencial da Fazendinha! Ara blocos de Regolito em Terra Arada (+40% crescimento).',
+  },
+  {
+    id: 'watering_can_craft',
+    name: 'Regador Agrícola (24 cargas)',
+    outputConsumable: 'watering_can',
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 3 },
+      { block: BlockId.OXYGEN_ICE, count: 1 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Rega até 3×3 lavouras de uma vez sem gastar garrafas! Recarregue mirando em qualquer água.',
+  },
+  {
+    id: 'seed_parsnip_craft',
+    name: 'Sementes de Chirívia Orbital',
+    outputConsumable: 'seed_parsnip',
+    outputCount: 4,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 1 },
+      { block: BlockId.REGOLITH, count: 1 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Primavera · Super rápida (34s). Perfeita para girar Créditos logo no primeiro dia!',
+  },
+  {
+    id: 'seed_strawberry_craft',
+    name: 'Sementes de Morango Cósmico',
+    outputConsumable: 'seed_strawberry',
+    outputCount: 3,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+      { block: BlockId.OXYGEN_ICE, count: 1 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Primavera · Rebrota automaticamente após colher! Excelente para Vinho Estelar.',
+  },
+  {
+    id: 'seed_blueberry_craft',
+    name: 'Sementes de Mirtilo Nebular',
+    outputConsumable: 'seed_blueberry',
+    outputCount: 3,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+      { block: BlockId.OXYGEN_ICE, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Verão · Rebrota e colhe 3–4 frutos por pé!',
+  },
+  {
+    id: 'seed_melon_craft',
+    name: 'Sementes de Melão Solar',
+    outputConsumable: 'seed_melon',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 3 },
+      { block: BlockId.REGOLITH, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Verão · Melão nobre de alto valor e ótimo para Vinho Estelar.',
+  },
+  {
+    id: 'seed_pumpkin_craft',
+    name: 'Sementes de Abóbora de Outono',
+    outputConsumable: 'seed_pumpkin',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 3 },
+      { block: BlockId.ALIEN_ROCK, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Outono · Colheita valiosa para Caixa de Expedição e Suco Artesanal.',
+  },
+  {
+    id: 'seed_starfruit_craft',
+    name: 'Sementes de Fruta Estrela',
+    outputConsumable: 'seed_starfruit',
+    outputCount: 2,
+    ingredients: [
+      { block: BlockId.ENERGY_CRYSTAL, count: 2 },
+      { block: BlockId.GOLD_ORE, count: 1 },
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: true,
+    description: 'Lendária (Verão / Estufa) · Rebrota e produz o Vinho Estelar mais valioso da galáxia!',
+  },
+  {
     id: 'seed_fungo_craft',
     name: 'Sementes de Fungo Estelar',
     outputConsumable: 'seed_fungo',
     outputCount: 3,
     ingredients: [{ block: BlockId.ALIEN_FLORA, count: 1 }],
-    category: 'survival',
+    category: 'farm',
     requiresBench: false,
-    description: 'Plante em Regolito ou Estufa Hidropônica (E) para cultivar Fungos Estelares.',
+    description: 'Plante em Terra Arada, Regolito ou Hidroponia para cultivar Fungos Estelares.',
   },
   {
     id: 'seed_fruta_craft',
@@ -4084,9 +4399,9 @@ export const RECIPES: CraftingRecipe[] = [
       { block: BlockId.ALIEN_FLORA, count: 2 },
       { block: BlockId.REGOLITH, count: 2 },
     ],
-    category: 'survival',
+    category: 'farm',
     requiresBench: false,
-    description: 'Plante em Regolito ou Estufa Hidropônica para colher Rações Espaciais e Água.',
+    description: 'Primavera / Verão · Colhe Rações Espaciais, Água e Fruta Solar.',
   },
   {
     id: 'seed_alga_craft',
@@ -4097,9 +4412,9 @@ export const RECIPES: CraftingRecipe[] = [
       { block: BlockId.OXYGEN_ICE, count: 2 },
       { block: BlockId.ALIEN_FLORA, count: 1 },
     ],
-    category: 'survival',
+    category: 'farm',
     requiresBench: false,
-    description: 'Plante em Regolito ou Estufa Hidropônica para colher Gelo de O₂ e Tanques de O₂.',
+    description: 'Outono / Inverno · Resistente ao frio! Colhe Gelo de O₂ e Tanques de O₂.',
   },
   {
     id: 'seed_angelita_craft',
@@ -4110,9 +4425,115 @@ export const RECIPES: CraftingRecipe[] = [
       { block: BlockId.ENERGY_CRYSTAL, count: 2 },
       { block: BlockId.ALIEN_FLORA, count: 2 },
     ],
-    category: 'survival',
+    category: 'farm',
     requiresBench: true,
-    description: 'Cultivo quântico raro! Colhe 2× Angelitas e Cristal de Energia em Estufa ou solo irrigado.',
+    description: 'Todas as estações · Cultivo quântico raro que rende Angelitas e Cristal de Energia.',
+  },
+  {
+    id: 'fertilizer_speed_craft',
+    name: 'Fertilizante Solo-Rápido',
+    outputConsumable: 'fertilizer_speed',
+    outputCount: 6,
+    ingredients: [
+      { block: BlockId.REGOLITH, count: 2 },
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Acelera o crescimento de qualquer lavoura em +45% (Botão Dir. na planta).',
+  },
+  {
+    id: 'fertilizer_quality_craft',
+    name: 'Húmus Estelar (Qualidade)',
+    outputConsumable: 'fertilizer_quality',
+    outputCount: 6,
+    ingredients: [
+      { block: BlockId.REGOLITH, count: 2 },
+      { block: BlockId.COAL_ORE, count: 1 },
+      { block: BlockId.ALIEN_FLORA, count: 1 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Aumenta muito a chance de colheitas Prata, Ouro e Irídio!',
+  },
+  {
+    id: 'animal_feed_craft',
+    name: 'Ração de Feno Estelar',
+    outputConsumable: 'animal_feed',
+    outputCount: 8,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 2 },
+      { block: BlockId.REGOLITH, count: 1 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Alimenta seus animais no Celeiro (U) ou interagindo com eles (E) para dobrar a produção!',
+  },
+  {
+    id: 'shipping_bin_craft',
+    name: 'Caixa de Expedição',
+    outputBlock: BlockId.SHIPPING_BIN,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_ROCK, count: 4 },
+      { block: BlockId.REGOLITH, count: 4 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Clássica caixa de vendas de Stardew Valley! Interaja (E) para despachar colheitas por Créditos.',
+  },
+  {
+    id: 'scarecrow_craft',
+    name: 'Espantalho Orbital',
+    outputBlock: BlockId.SCARECROW,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.ALIEN_FLORA, count: 3 },
+      { block: BlockId.ALIEN_ROCK, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Protege todas as lavouras em 8 blocos de raio e concede +12% de qualidade na colheita.',
+  },
+  {
+    id: 'sprinkler_craft',
+    name: 'Aspersor Agrícola (3×3)',
+    outputBlock: BlockId.SPRINKLER,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+      { block: BlockId.OXYGEN_ICE, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Rega automaticamente todas as 8 lavouras adjacentes (3×3) continuamente!',
+  },
+  {
+    id: 'iridium_sprinkler_craft',
+    name: 'Aspersor de Irídio (5×5)',
+    outputBlock: BlockId.IRIDIUM_SPRINKLER,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.GOLD_ORE, count: 2 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 2 },
+      { block: BlockId.OXYGEN_ICE, count: 2 },
+    ],
+    category: 'farm',
+    requiresBench: true,
+    description: 'Rega automaticamente 24 lavouras ao redor (área 5×5) com bônus de velocidade!',
+  },
+  {
+    id: 'artisan_keg_craft',
+    name: 'Barril / Prensa Artesanal',
+    outputBlock: BlockId.ARTISAN_KEG,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+      { block: BlockId.ALIEN_ROCK, count: 4 },
+    ],
+    category: 'farm',
+    requiresBench: false,
+    description: 'Fermenta frutas, vegetais, leite, ovos e trufas em Vinho, Queijo, Maionese e Óleo (até 3.5× lucro)!',
   },
 
   // === EXIGE BANCADA DE FABRICAÇÃO: FERRAMENTAS E MELHORIAS ===
@@ -5107,6 +5528,11 @@ export const PRODUCIBLE_BLOCK_IDS = new Set<number>([
   BlockId.FISSION_REACTOR,
   BlockId.FUSION_REACTOR,
   BlockId.SHIP_DOOR,
+  BlockId.SPRINKLER,
+  BlockId.IRIDIUM_SPRINKLER,
+  BlockId.SCARECROW,
+  BlockId.SHIPPING_BIN,
+  BlockId.ARTISAN_KEG,
 ]);
 
 export interface ShopOffer {
@@ -5483,6 +5909,7 @@ export interface HudSnapshot {
   plantedCropCount: number;
   matureCropCount: number;
   targetedCrop: TargetedCropHud | null;
+  farm: FarmHudSnapshot;
   // Tool, Weapon & Armor progression
   activeTool: ActiveToolMode;
   holdingMultitool: boolean;
@@ -5555,7 +5982,13 @@ export interface HudSnapshot {
   nearVendor: { kind: VendorHubKind; name: string; vendorTitle: string } | null;
   nearLevelBench: boolean;
   nearCraftingBench: boolean;
-  targetInteractable: 'crafting_bench' | 'storage_crate' | 'power_block' | null;
+  targetInteractable:
+    | 'crafting_bench'
+    | 'storage_crate'
+    | 'power_block'
+    | 'shipping_bin'
+    | 'artisan_keg'
+    | null;
   openStorage: StorageContainerData | null;
   storageCountOnPlanet: number;
   villageCoords: [number, number];
@@ -5599,6 +6032,8 @@ export interface HudSnapshot {
   dronesNearby: number;
   inDangerMusic: boolean;
   statusBanner: string | null;
+  ecosystem: EcosystemSnapshot;
+  tutorials: TutorialSnapshot;
 }
 
 export const QUALITY_SETTINGS: Record<

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { SkipForward } from 'lucide-react';
 import { ArsenalModal } from './components/ArsenalModal';
 import { BlueprintStudioModal } from './components/BlueprintStudioModal';
+import { EcosystemModal } from './components/EcosystemModal';
 import { FactionsModal } from './components/FactionsModal';
+import { FarmModal, FarmModalTab } from './components/FarmModal';
 import { GameHud } from './components/GameHud';
 import { InventoryModal } from './components/InventoryModal';
 import { LevelBenchModal, ProgressionTab } from './components/LevelBenchModal';
@@ -13,9 +15,15 @@ import { ShipModal } from './components/ShipModal';
 import { StorageModal } from './components/StorageModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TradeModal } from './components/TradeModal';
+import { TutorialsModal } from './components/TutorialsModal';
+import { VolumeMenuModal } from './components/VolumeMenuModal';
 import { computeArmorBonuses, createEmptyArmorLoadout } from './game/armor';
+import { AudioSettings } from './game/audio';
 import { AstroVoxEngine } from './game/engine';
 import { createInitialStandings } from './game/factions';
+import { createDefaultFarmCalendar, getFarmXpForNextLevel } from './game/farming';
+import { createDefaultEcosystemSnapshot, type BubbleId } from './game/synergies';
+import { createDefaultTutorialSnapshot, type TutorialActionTarget } from './game/tutorials';
 import {
   ChatMessage,
   DEFAULT_DAY_CYCLE_MINUTES,
@@ -86,6 +94,20 @@ const INITIAL_HUD: HudSnapshot = {
   plantedCropCount: 0,
   matureCropCount: 0,
   targetedCrop: null,
+  farm: {
+    calendar: createDefaultFarmCalendar(),
+    xpToNextLevel: getFarmXpForNextLevel(1),
+    cropsOnPlanet: [],
+    animalsOnPlanet: [],
+    artisanMachines: [],
+    pantry: [],
+    kegBlockCount: 0,
+    shippingBinCount: 0,
+    sprinklerCount: 0,
+    scarecrowCount: 0,
+    readyCount: 0,
+    targetedAnimal: null,
+  },
   activeTool: 'miner',
   holdingMultitool: false,
   miningTier: 0,
@@ -207,6 +229,8 @@ const INITIAL_HUD: HudSnapshot = {
   dronesNearby: 0,
   inDangerMusic: false,
   statusBanner: null,
+  ecosystem: createDefaultEcosystemSnapshot(),
+  tutorials: createDefaultTutorialSnapshot(),
 };
 
 type ActiveModalType =
@@ -222,7 +246,11 @@ type ActiveModalType =
   | 'levels'
   | 'trade'
   | 'arsenal'
-  | 'factions';
+  | 'factions'
+  | 'farm'
+  | 'ecosystem'
+  | 'tutorials'
+  | 'volume';
 
 export default function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -231,9 +259,14 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const [quality, setQuality] = useState<QualityPreset>(detectInitialQuality);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(detectTouchDevice);
-  const [muted, setMuted] = useState(false);
-  const [musicEnabled, setMusicEnabled] = useState(true);
-  const [musicVolume, setMusicVolume] = useState(0.62);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>({
+    muted: false,
+    masterVolume: 0.85,
+    musicEnabled: true,
+    musicVolume: 0.62,
+    sfxEnabled: true,
+    sfxVolume: 0.85,
+  });
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [tilePreviews, setTilePreviews] = useState<Record<number, string>>({});
@@ -243,6 +276,10 @@ export default function App() {
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [activeModal, setActiveModal] = useState<ActiveModalType>('none');
   const [progressionTab, setProgressionTab] = useState<ProgressionTab>('skills');
+  const [farmTab, setFarmTab] = useState<FarmModalTab>('crops');
+  const [craftInitialTab, setCraftInitialTab] = useState<
+    'farm' | 'armor' | 'gear' | 'energy' | 'ship' | undefined
+  >(undefined);
   const [tradeHub, setTradeHub] = useState<VendorHubKind>('village');
 
   useEffect(() => {
@@ -273,6 +310,7 @@ export default function App() {
           setActiveModal('levels');
         },
         onOpenCraft: () => {
+          setCraftInitialTab(undefined);
           setActiveModal('craft');
         },
         onOpenStorage: () => {
@@ -284,13 +322,16 @@ export default function App() {
         onOpenShipModal: () => {
           setActiveModal('ship');
         },
+        onOpenFarm: (tab) => {
+          setFarmTab(tab ?? 'crops');
+          setActiveModal('farm');
+        },
       },
       detectInitialQuality(),
     );
 
     engineRef.current = engine;
-    setMusicEnabled(engine.isMusicEnabled());
-    setMusicVolume(engine.getMusicVolume());
+    setAudioSettings(engine.getAudioSettings());
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -328,6 +369,12 @@ export default function App() {
       }
       else if (e.code === 'KeyK') toggleModal('arsenal');
       else if (e.code === 'KeyJ') toggleModal('factions');
+      else if (e.code === 'KeyU') {
+        setFarmTab('crops');
+        toggleModal('farm');
+      }
+      else if (e.code === 'KeyY') toggleModal('ecosystem');
+      else if (e.code === 'F1') toggleModal('tutorials');
       else if (e.code === 'KeyT') toggleModal('coop');
     };
     window.addEventListener('keydown', onKeyDown);
@@ -358,21 +405,49 @@ export default function App() {
     engineRef.current?.setQuality(q);
   };
 
+  const syncAudioState = () => {
+    if (engineRef.current) {
+      setAudioSettings(engineRef.current.getAudioSettings());
+    }
+  };
+
   const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    engineRef.current?.setMuted(next);
+    engineRef.current?.setMuted(!audioSettings.muted);
+    syncAudioState();
+  };
+
+  const handleChangeMasterVolume = (vol: number) => {
+    engineRef.current?.setMasterVolume(vol);
+    syncAudioState();
   };
 
   const handleToggleMusic = () => {
-    const next = !musicEnabled;
-    setMusicEnabled(next);
-    engineRef.current?.setMusicEnabled(next);
+    engineRef.current?.setMusicEnabled(!audioSettings.musicEnabled);
+    syncAudioState();
   };
 
   const handleChangeMusicVolume = (vol: number) => {
-    setMusicVolume(vol);
     engineRef.current?.setMusicVolume(vol);
+    syncAudioState();
+  };
+
+  const handleToggleSfx = () => {
+    engineRef.current?.setSfxEnabled(!audioSettings.sfxEnabled);
+    syncAudioState();
+  };
+
+  const handleChangeSfxVolume = (vol: number) => {
+    engineRef.current?.setSfxVolume(vol);
+    syncAudioState();
+  };
+
+  const handleTestSfx = () => {
+    engineRef.current?.playVolumeTest();
+  };
+
+  const handleResetAudio = () => {
+    engineRef.current?.resetAudioDefaults();
+    syncAudioState();
   };
 
   return (
@@ -384,7 +459,16 @@ export default function App() {
           defaultName="Explorador"
           defaultRoom={roomCode}
           quality={quality}
+          audio={audioSettings}
           onChangeQuality={handleQualityChange}
+          onToggleMute={handleToggleMute}
+          onChangeMasterVolume={handleChangeMasterVolume}
+          onToggleMusic={handleToggleMusic}
+          onChangeMusicVolume={handleChangeMusicVolume}
+          onToggleSfx={handleToggleSfx}
+          onChangeSfxVolume={handleChangeSfxVolume}
+          onTestSfx={handleTestSfx}
+          onResetAudio={handleResetAudio}
           onStart={(opts) => engineRef.current?.startGame(opts)}
           onContinue={(opts) => engineRef.current?.continueSavedGame(opts)}
         />
@@ -422,8 +506,8 @@ export default function App() {
           connected={connected}
           roomCode={roomCode}
           onlineCount={remotePlayers.length + 1}
-          muted={muted}
-          musicEnabled={musicEnabled}
+          muted={audioSettings.muted}
+          musicEnabled={audioSettings.musicEnabled}
           showTouchControls={showTouchControls}
           onSelectSlot={(idx) => engineRef.current?.selectHotbarSlot(idx)}
           onSelectTool={(mode) => engineRef.current?.setActiveTool(mode)}
@@ -442,10 +526,21 @@ export default function App() {
           onEatFood={() => engineRef.current?.eatFood()}
           onUseO2Tank={() => engineRef.current?.useO2Tank()}
           onInteractCrop={() => engineRef.current?.tryInteractTargetedCrop()}
+          onInteractAnimal={() => engineRef.current?.tryInteractTargetedAnimal()}
           onOpenInventory={() => openModal('inventory')}
           onOpenArsenal={() => openModal('arsenal')}
           onOpenFactions={() => openModal('factions')}
-          onOpenCraft={() => openModal('craft')}
+          onOpenFarm={() => {
+            setFarmTab('crops');
+            openModal('farm');
+          }}
+          onOpenEcosystem={() => openModal('ecosystem')}
+          onOpenTutorials={() => openModal('tutorials')}
+          onClaimTutorialQuest={(questId) => engineRef.current?.claimTutorialQuest(questId)}
+          onOpenCraft={() => {
+            setCraftInitialTab(undefined);
+            openModal('craft');
+          }}
           onInteractTarget={() => engineRef.current?.triggerPlaceBlock()}
           onOpenBlueprints={() => openModal('blueprints')}
           onOpenPowerGrid={() => openModal('power')}
@@ -453,7 +548,7 @@ export default function App() {
           onOpenShip={() => openModal('ship')}
           onOpenCoop={() => openModal('coop')}
           onPause={() => engineRef.current?.pauseGame()}
-          onToggleMute={handleToggleMute}
+          onOpenVolumeMenu={() => openModal('volume')}
           onToggleMusic={handleToggleMusic}
           onToggleShip={() => engineRef.current?.toggleSpaceshipMode()}
           onEnterShipInterior={() => engineRef.current?.enterShipInterior()}
@@ -563,6 +658,95 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeModal === 'farm' && (
+        <FarmModal
+          open
+          initialTab={farmTab}
+          hud={hud}
+          onClose={closeModal}
+          onBuySeed={(cropId, qty) => engineRef.current?.buyFarmSeed(cropId, qty)}
+          onAdoptAnimal={(species, name) => engineRef.current?.adoptFarmAnimal(species, name)}
+          onPetAnimal={(id) => engineRef.current?.petFarmAnimal(id)}
+          onFeedAnimal={(id) => engineRef.current?.feedFarmAnimal(id)}
+          onCollectAnimal={(id) => engineRef.current?.collectFarmAnimalProduce(id)}
+          onStartArtisan={(mId, pId, q) => engineRef.current?.startArtisanProcess(mId, pId, q)}
+          onCollectArtisan={(mId) => engineRef.current?.collectArtisanOutput(mId)}
+          onSellProduce={(pId, q, c) => engineRef.current?.sellFarmProduce(pId, q, c)}
+          onShipAll={() => engineRef.current?.shipAllFarmProduce()}
+          onAdvanceDay={() => engineRef.current?.advanceFarmDay(false)}
+          onHarvestAll={() => engineRef.current?.harvestAllMatureCropsOnPlanet()}
+          onWaterAll={() => engineRef.current?.waterAllCropsWithCan()}
+          onOpenCraftFarm={() => {
+            setCraftInitialTab('farm');
+            setActiveModal('craft');
+          }}
+        />
+      )}
+
+      {phase === 'playing' && activeModal === 'ecosystem' && (
+        <EcosystemModal
+          hud={hud}
+          onClose={closeModal}
+          onOpenTutorials={() => setActiveModal('tutorials')}
+          onJumpToBubble={(bubbleId: BubbleId) => {
+            if (bubbleId === 'survival_farm') {
+              setFarmTab('crops');
+              setActiveModal('farm');
+            } else if (bubbleId === 'industry_power') {
+              setActiveModal('power');
+            } else if (bubbleId === 'combat_loot') {
+              setActiveModal('arsenal');
+            } else if (bubbleId === 'diplomacy_economy') {
+              setActiveModal('factions');
+            } else if (bubbleId === 'ships_galaxy') {
+              setActiveModal('ship');
+            }
+          }}
+        />
+      )}
+
+      {phase === 'playing' && activeModal === 'tutorials' && (
+        <TutorialsModal
+          hud={hud}
+          onClose={closeModal}
+          onClaimQuest={(questId) => engineRef.current?.claimTutorialQuest(questId)}
+          onPinQuest={(questId) => engineRef.current?.pinTutorialQuest(questId)}
+          onOpenEcosystem={() => setActiveModal('ecosystem')}
+          onRunAction={(target: TutorialActionTarget) => {
+            if (target === 'craft') {
+              setCraftInitialTab(undefined);
+              setActiveModal('craft');
+            } else if (target === 'craft_farm') {
+              setCraftInitialTab('farm');
+              setActiveModal('craft');
+            } else if (target === 'craft_armor') {
+              setCraftInitialTab('armor');
+              setActiveModal('craft');
+            } else if (target === 'farm') {
+              setFarmTab('crops');
+              setActiveModal('farm');
+            } else if (target === 'power') {
+              setActiveModal('power');
+            } else if (target === 'arsenal') {
+              setActiveModal('arsenal');
+            } else if (target === 'inventory') {
+              setActiveModal('inventory');
+            } else if (target === 'levels') {
+              setProgressionTab('tech');
+              setActiveModal('levels');
+            } else if (target === 'factions') {
+              setActiveModal('factions');
+            } else if (target === 'map') {
+              setActiveModal('map');
+            } else if (target === 'ship') {
+              setActiveModal('ship');
+            } else if (target === 'ecosystem') {
+              setActiveModal('ecosystem');
+            }
+          }}
+        />
+      )}
+
       {phase === 'playing' && activeModal === 'trade' && (
         <TradeModal
           hub={tradeHub}
@@ -616,6 +800,7 @@ export default function App() {
           onOpenBlueprintStudio={() => setActiveModal('blueprints')}
           onOpenInventory={() => setActiveModal('inventory')}
           onEquipBlock={(id) => engineRef.current?.assignHotbarBlock(id)}
+          initialTab={craftInitialTab}
           onClose={closeModal}
         />
       )}
@@ -718,6 +903,22 @@ export default function App() {
         />
       )}
 
+      {phase === 'playing' && activeModal === 'volume' && (
+        <VolumeMenuModal
+          audio={audioSettings}
+          inDangerMusic={hud.inDangerMusic}
+          onToggleMute={handleToggleMute}
+          onChangeMasterVolume={handleChangeMasterVolume}
+          onToggleMusic={handleToggleMusic}
+          onChangeMusicVolume={handleChangeMusicVolume}
+          onToggleSfx={handleToggleSfx}
+          onChangeSfxVolume={handleChangeSfxVolume}
+          onTestSfx={handleTestSfx}
+          onResetDefaults={handleResetAudio}
+          onClose={closeModal}
+        />
+      )}
+
       {(phase === 'paused' || phase === 'gameover') && (
         <PauseModal
           phase={phase}
@@ -726,14 +927,19 @@ export default function App() {
           modularDifficulty={hud.modularDifficulty}
           dayCycleMinutes={hud.dayCycleMinutes}
           quality={quality}
-          musicEnabled={musicEnabled}
-          musicVolume={musicVolume}
+          audio={audioSettings}
           showTouchControls={showTouchControls}
           lastAutoSaveAt={hud.lastAutoSaveAt}
           lastDeathLevelLoss={hud.lastDeathLevelLoss}
           onChangeQuality={handleQualityChange}
+          onToggleMute={handleToggleMute}
+          onChangeMasterVolume={handleChangeMasterVolume}
           onToggleMusic={handleToggleMusic}
           onChangeMusicVolume={handleChangeMusicVolume}
+          onToggleSfx={handleToggleSfx}
+          onChangeSfxVolume={handleChangeSfxVolume}
+          onTestSfx={handleTestSfx}
+          onResetAudio={handleResetAudio}
           onChangeModularDifficulty={(patch) => engineRef.current?.setModularDifficulty(patch)}
           onToggleTouchControls={() => setShowTouchControls((v) => !v)}
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}

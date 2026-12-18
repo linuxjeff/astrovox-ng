@@ -12,6 +12,12 @@ import {
 } from './types';
 import { DungeonLayout } from './world';
 import { ALL_FACTIONS, type FactionId } from './factions';
+import {
+  CropId,
+  FARM_ANIMAL_SPECS,
+  FarmAnimalData,
+  FarmAnimalSpecies,
+} from './farming';
 
 /**
  * Composite multi-part 3D Exploration Spaceship (grounded bottom-center pivot).
@@ -3192,7 +3198,7 @@ export function createOrbitalSiteModel(def: OrbitalSiteDefinition, explored: boo
  */
 export interface CropVisualEntity {
   key: string;
-  cropId: 'fungo' | 'fruta' | 'alga' | 'angelita';
+  cropId: CropId;
   group: THREE.Group;
   plantGroup: THREE.Group;
   matureGroup: THREE.Group;
@@ -3204,9 +3210,22 @@ export interface CropVisualEntity {
   dispose: () => void;
 }
 
+const CROP_VISUAL_PALETTES: Record<CropId, { stem: number; leaf: number; accent: number }> = {
+  fungo: { stem: 0x15803d, leaf: 0x10b981, accent: 0x34d399 },
+  fruta: { stem: 0x4d7c0f, leaf: 0x65a30d, accent: 0xf59e0b },
+  alga: { stem: 0x0e7490, leaf: 0x06b6d4, accent: 0x38bdf8 },
+  angelita: { stem: 0x6b21a8, leaf: 0xa855f7, accent: 0xe879f9 },
+  parsnip: { stem: 0x15803d, leaf: 0x4ade80, accent: 0xfde68a },
+  strawberry: { stem: 0x166534, leaf: 0x22c55e, accent: 0xf43f5e },
+  blueberry: { stem: 0x166534, leaf: 0x16a34a, accent: 0x60a5fa },
+  melon: { stem: 0x15803d, leaf: 0x4ade80, accent: 0xf472b6 },
+  pumpkin: { stem: 0x3f6212, leaf: 0x65a30d, accent: 0xf97316 },
+  starfruit: { stem: 0x0f766e, leaf: 0x14b8a6, accent: 0xfacc15 },
+};
+
 export function createCropVisualModel(
   key: string,
-  cropId: 'fungo' | 'fruta' | 'alga' | 'angelita',
+  cropId: CropId,
   x: number,
   y: number,
   z: number,
@@ -3216,14 +3235,7 @@ export function createCropVisualModel(
   const group = new THREE.Group();
   group.position.set(x + 0.5, y, z + 0.5);
 
-  const palette =
-    cropId === 'fungo'
-      ? { stem: 0x15803d, leaf: 0x10b981, accent: 0x34d399 }
-      : cropId === 'fruta'
-        ? { stem: 0x4d7c0f, leaf: 0x65a30d, accent: 0xf59e0b }
-        : cropId === 'alga'
-          ? { stem: 0x0e7490, leaf: 0x06b6d4, accent: 0x38bdf8 }
-          : { stem: 0x6b21a8, leaf: 0xa855f7, accent: 0xe879f9 };
+  const palette = CROP_VISUAL_PALETTES[cropId] ?? CROP_VISUAL_PALETTES.fungo;
 
   const soilMat = new THREE.MeshStandardMaterial({
     color: watered ? 0x1f3a44 : 0x5c4636,
@@ -3238,7 +3250,7 @@ export function createCropVisualModel(
   const leafMat = new THREE.MeshStandardMaterial({
     color: palette.leaf,
     emissive: palette.leaf,
-    emissiveIntensity: 0.22,
+    emissiveIntensity: 0.2,
     roughness: 0.55,
   });
   const accentMat = new THREE.MeshStandardMaterial({
@@ -3246,11 +3258,11 @@ export function createCropVisualModel(
     emissive: palette.accent,
     emissiveIntensity: stage >= 3 ? 1.55 : 0.4,
     roughness: 0.25,
-    metalness: cropId === 'angelita' ? 0.55 : 0.15,
+    metalness: cropId === 'angelita' || cropId === 'starfruit' ? 0.45 : 0.12,
   });
 
   // Tilled soil / hydroponic bed pad
-  const mound = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 0.84), soilMat);
+  const mound = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.08, 0.86), soilMat);
   mound.position.set(0, 0.04, 0);
   mound.receiveShadow = true;
   group.add(mound);
@@ -3269,51 +3281,140 @@ export function createCropVisualModel(
     [0.18, 0.19, 1.06],
   ];
 
-  for (let i = 0; i < offsets.length; i++) {
-    const [ox, oz, scaleH] = offsets[i];
-    if (cropId === 'fungo') {
-      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.42 * scaleH, 6), stemMat);
-      stalk.position.set(ox, 0.21 * scaleH, oz);
-      plantGroup.add(stalk);
+  if (cropId === 'melon' || cropId === 'pumpkin') {
+    // Large centerpiece Stardew vine crop (Melon or Pumpkin)
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2 + 0.4;
+      const vine = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.05, 0.12), stemMat);
+      vine.position.set(Math.cos(ang) * 0.22, 0.04, Math.sin(ang) * 0.22);
+      vine.rotation.y = ang;
+      plantGroup.add(vine);
 
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14 * scaleH, 0.16, 7), leafMat);
-      cap.position.set(ox, 0.44 * scaleH, oz);
-      plantGroup.add(cap);
+      const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.18), leafMat);
+      leaf.position.set(Math.cos(ang) * 0.34, 0.08, Math.sin(ang) * 0.34);
+      leaf.rotation.y = ang + 0.3;
+      plantGroup.add(leaf);
+    }
+    const coreRadius = cropId === 'pumpkin' ? 0.26 : 0.24;
+    const fruitBody = new THREE.Mesh(
+      cropId === 'pumpkin'
+        ? new THREE.CylinderGeometry(coreRadius * 0.92, coreRadius, 0.34, 8)
+        : new THREE.DodecahedronGeometry(coreRadius, 1),
+      accentMat,
+    );
+    fruitBody.position.set(0, 0.2, 0);
+    matureGroup.add(fruitBody);
 
-      const spore = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), accentMat);
-      spore.position.set(ox, 0.56 * scaleH, oz);
-      matureGroup.add(spore);
-    } else if (cropId === 'fruta') {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 0.5 * scaleH, 6), stemMat);
-      stem.position.set(ox, 0.25 * scaleH, oz);
-      plantGroup.add(stem);
+    const topStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.12, 6), stemMat);
+    topStem.position.set(0, 0.41, 0);
+    matureGroup.add(topStem);
+  } else if (cropId === 'starfruit') {
+    // Glowing golden starfruit pedestal plant
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2;
+      const frond = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.42, 4), leafMat);
+      frond.position.set(Math.cos(ang) * 0.18, 0.18, Math.sin(ang) * 0.18);
+      frond.rotation.z = -Math.cos(ang) * 0.5;
+      frond.rotation.x = Math.sin(ang) * 0.5;
+      plantGroup.add(frond);
+    }
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, 0.34, 6), stemMat);
+    stalk.position.set(0, 0.17, 0);
+    plantGroup.add(stalk);
 
-      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15 * scaleH, 0), leafMat);
-      bush.position.set(ox, 0.45 * scaleH, oz);
-      plantGroup.add(bush);
+    const star1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.21, 0), accentMat);
+    star1.position.set(0, 0.44, 0);
+    matureGroup.add(star1);
 
-      const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), accentMat);
-      fruit.position.set(ox * 1.15, 0.54 * scaleH, oz * 1.15);
-      matureGroup.add(fruit);
-    } else if (cropId === 'alga') {
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.62 * scaleH, 0.035), leafMat);
-      blade.position.set(ox, 0.31 * scaleH, oz);
-      blade.rotation.y = i * 0.9;
-      blade.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
-      plantGroup.add(blade);
+    const star2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), accentMat);
+    star2.position.set(0, 0.44, 0);
+    star2.rotation.y = Math.PI / 4;
+    star2.rotation.z = Math.PI / 4;
+    matureGroup.add(star2);
+  } else {
+    for (let i = 0; i < offsets.length; i++) {
+      const [ox, oz, scaleH] = offsets[i];
+      if (cropId === 'fungo') {
+        const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.42 * scaleH, 6), stemMat);
+        stalk.position.set(ox, 0.21 * scaleH, oz);
+        plantGroup.add(stalk);
 
-      const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), accentMat);
-      bubble.position.set(ox, 0.66 * scaleH, oz);
-      matureGroup.add(bubble);
-    } else {
-      const shardBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.06, 0.48 * scaleH, 5), stemMat);
-      shardBase.position.set(ox, 0.24 * scaleH, oz);
-      plantGroup.add(shardBase);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14 * scaleH, 0.16, 7), leafMat);
+        cap.position.set(ox, 0.44 * scaleH, oz);
+        plantGroup.add(cap);
 
-      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.12 * scaleH, 0), accentMat);
-      crystal.scale.set(0.75, 1.5, 0.75);
-      crystal.position.set(ox, 0.56 * scaleH, oz);
-      matureGroup.add(crystal);
+        const spore = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), accentMat);
+        spore.position.set(ox, 0.56 * scaleH, oz);
+        matureGroup.add(spore);
+      } else if (cropId === 'parsnip') {
+        // Creamy tapered parsnip root peeking out of soil + lush green top
+        const root = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.22, 6), accentMat);
+        root.rotation.x = Math.PI;
+        root.position.set(ox, 0.11, oz);
+        matureGroup.add(root);
+
+        for (let l = 0; l < 2; l++) {
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34 * scaleH, 0.03), leafMat);
+          leaf.position.set(ox, 0.26 * scaleH, oz);
+          leaf.rotation.y = l * 1.4 + i;
+          leaf.rotation.z = (l === 0 ? 1 : -1) * 0.24;
+          plantGroup.add(leaf);
+        }
+      } else if (cropId === 'strawberry' || cropId === 'blueberry') {
+        // Leafy bush with clusters of bright berries (regrows!)
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.16 * scaleH, 0), leafMat);
+        bush.position.set(ox, 0.22 * scaleH, oz);
+        plantGroup.add(bush);
+
+        const berryCount = cropId === 'blueberry' ? 3 : 2;
+        for (let b = 0; b < berryCount; b++) {
+          const bAng = b * 2.1 + i;
+          const berry = new THREE.Mesh(
+            cropId === 'strawberry'
+              ? new THREE.ConeGeometry(0.055, 0.095, 5)
+              : new THREE.SphereGeometry(0.052, 7, 5),
+            accentMat,
+          );
+          if (cropId === 'strawberry') berry.rotation.x = Math.PI;
+          berry.position.set(
+            ox + Math.cos(bAng) * 0.11,
+            0.26 * scaleH + (b % 2) * 0.08,
+            oz + Math.sin(bAng) * 0.11,
+          );
+          matureGroup.add(berry);
+        }
+      } else if (cropId === 'fruta') {
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.042, 0.5 * scaleH, 6), stemMat);
+        stem.position.set(ox, 0.25 * scaleH, oz);
+        plantGroup.add(stem);
+
+        const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15 * scaleH, 0), leafMat);
+        bush.position.set(ox, 0.45 * scaleH, oz);
+        plantGroup.add(bush);
+
+        const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), accentMat);
+        fruit.position.set(ox * 1.15, 0.54 * scaleH, oz * 1.15);
+        matureGroup.add(fruit);
+      } else if (cropId === 'alga') {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.62 * scaleH, 0.035), leafMat);
+        blade.position.set(ox, 0.31 * scaleH, oz);
+        blade.rotation.y = i * 0.9;
+        blade.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
+        plantGroup.add(blade);
+
+        const bubble = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), accentMat);
+        bubble.position.set(ox, 0.66 * scaleH, oz);
+        matureGroup.add(bubble);
+      } else {
+        const shardBase = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.06, 0.48 * scaleH, 5), stemMat);
+        shardBase.position.set(ox, 0.24 * scaleH, oz);
+        plantGroup.add(shardBase);
+
+        const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.12 * scaleH, 0), accentMat);
+        crystal.scale.set(0.75, 1.5, 0.75);
+        crystal.position.set(ox, 0.56 * scaleH, oz);
+        matureGroup.add(crystal);
+      }
     }
   }
 
@@ -3362,6 +3463,321 @@ export function updateCropVisualModel(
     entity.soilMat.roughness = watered ? 0.4 : 0.92;
   }
 }
+
+/**
+ * 3D Voxel Farm Animal (Stardew Ranching: Chicken, Cow, Sheep, Pig)
+ */
+export interface FarmAnimalEntity {
+  id: string;
+  species: FarmAnimalSpecies;
+  group: THREE.Group;
+  bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
+  legs: THREE.Mesh[];
+  readyIndicator: THREE.Mesh;
+  worldPos: THREE.Vector3;
+  yaw: number;
+  targetX: number;
+  targetZ: number;
+  wanderTimer: number;
+  walkPhase: number;
+  heartPopTimer: number;
+  dispose: () => void;
+}
+
+export function createFarmAnimalModel(animal: FarmAnimalData): FarmAnimalEntity {
+  const spec = FARM_ANIMAL_SPECS[animal.species];
+  const group = new THREE.Group();
+  group.position.set(animal.x, animal.y, animal.z);
+
+  const bodyGroup = new THREE.Group();
+  group.add(bodyGroup);
+
+  const headGroup = new THREE.Group();
+  bodyGroup.add(headGroup);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: spec.bodyColor,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: spec.trimColor,
+    roughness: 0.6,
+    metalness: 0.08,
+  });
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.25,
+  });
+  const beakOrHoofMat = new THREE.MeshStandardMaterial({
+    color: animal.species === 'chicken' ? 0xf59e0b : 0x334155,
+    roughness: 0.55,
+  });
+
+  const legs: THREE.Mesh[] = [];
+  let indicatorY = 1.35;
+
+  if (animal.species === 'chicken') {
+    // Compact cute voxel chicken
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.52), bodyMat);
+    torso.position.set(0, 0.38, 0);
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.2, 0.16), bodyMat);
+    tail.position.set(0, 0.48, -0.3);
+    tail.rotation.x = 0.35;
+    bodyGroup.add(tail);
+
+    // Wings
+    for (const sx of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.34), bodyMat);
+      wing.position.set(sx * 0.24, 0.38, 0);
+      bodyGroup.add(wing);
+    }
+
+    headGroup.position.set(0, 0.58, 0.22);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), bodyMat);
+    headGroup.add(head);
+
+    const comb = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.18), trimMat);
+    comb.position.set(0, 0.17, 0.02);
+    headGroup.add(comb);
+
+    const beak = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.14), beakOrHoofMat);
+    beak.position.set(0, -0.02, 0.18);
+    headGroup.add(beak);
+
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.04), eyeMat);
+      eye.position.set(sx * 0.13, 0.04, 0.06);
+      headGroup.add(eye);
+    }
+
+    for (const sx of [-0.1, 0.1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.22, 0.06), beakOrHoofMat);
+      leg.position.set(sx, 0.11, 0);
+      bodyGroup.add(leg);
+      legs.push(leg);
+    }
+    indicatorY = 1.05;
+  } else if (animal.species === 'cow') {
+    // Spotted Lunar Cow
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.62, 1.18), bodyMat);
+    torso.position.set(0, 0.72, 0);
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    // Spots
+    const spot1 = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.26, 0.36), trimMat);
+    spot1.position.set(0, 0.8, 0.18);
+    bodyGroup.add(spot1);
+    const spot2 = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.24, 0.3), trimMat);
+    spot2.position.set(0, 0.65, -0.34);
+    bodyGroup.add(spot2);
+
+    headGroup.position.set(0, 0.92, 0.68);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.44), bodyMat);
+    headGroup.add(head);
+
+    const snout = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.2, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xfda4af, roughness: 0.7 }),
+    );
+    snout.position.set(0, -0.09, 0.24);
+    headGroup.add(snout);
+
+    for (const sx of [-1, 1]) {
+      const horn = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.08), beakOrHoofMat);
+      horn.position.set(sx * 0.22, 0.24, -0.04);
+      headGroup.add(horn);
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.05), eyeMat);
+      eye.position.set(sx * 0.16, 0.06, 0.22);
+      headGroup.add(eye);
+    }
+
+    const legCoords: Array<[number, number]> = [
+      [-0.24, 0.38],
+      [0.24, 0.38],
+      [-0.24, -0.38],
+      [0.24, -0.38],
+    ];
+    for (const [lx, lz] of legCoords) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.44, 0.16), trimMat);
+      leg.position.set(lx, 0.22, lz);
+      bodyGroup.add(leg);
+      legs.push(leg);
+    }
+    indicatorY = 1.6;
+  } else if (animal.species === 'sheep') {
+    // Fluffy Nebula Sheep
+    const woolMat = new THREE.MeshStandardMaterial({
+      color: spec.bodyColor,
+      emissive: 0xa855f7,
+      emissiveIntensity: 0.15,
+      roughness: 0.9,
+    });
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.6, 0.96), woolMat);
+    torso.position.set(0, 0.64, 0);
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    const puff = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.44, 0.78), woolMat);
+    puff.position.set(0, 0.66, 0);
+    bodyGroup.add(puff);
+
+    headGroup.position.set(0, 0.78, 0.56);
+    const face = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.36), trimMat);
+    headGroup.add(face);
+    const woolCap = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.14, 0.36), woolMat);
+    woolCap.position.set(0, 0.18, -0.02);
+    headGroup.add(woolCap);
+
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.05), eyeMat);
+      eye.position.set(sx * 0.12, 0.03, 0.18);
+      headGroup.add(eye);
+    }
+
+    const legCoords: Array<[number, number]> = [
+      [-0.2, 0.3],
+      [0.2, 0.3],
+      [-0.2, -0.3],
+      [0.2, -0.3],
+    ];
+    for (const [lx, lz] of legCoords) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.38, 0.14), trimMat);
+      leg.position.set(lx, 0.19, lz);
+      bodyGroup.add(leg);
+      legs.push(leg);
+    }
+    indicatorY = 1.45;
+  } else {
+    // Pink Truffle Pig
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.52, 0.96), bodyMat);
+    torso.position.set(0, 0.52, 0);
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    headGroup.position.set(0, 0.6, 0.54);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.4, 0.4), bodyMat);
+    headGroup.add(head);
+
+    const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.14), trimMat);
+    snout.position.set(0, -0.04, 0.22);
+    headGroup.add(snout);
+
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.06), trimMat);
+      ear.position.set(sx * 0.2, 0.18, 0.02);
+      headGroup.add(ear);
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.05), eyeMat);
+      eye.position.set(sx * 0.14, 0.06, 0.2);
+      headGroup.add(eye);
+    }
+
+    const legCoords: Array<[number, number]> = [
+      [-0.2, 0.3],
+      [0.2, 0.3],
+      [-0.2, -0.3],
+      [0.2, -0.3],
+    ];
+    for (const [lx, lz] of legCoords) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.3, 0.15), trimMat);
+      leg.position.set(lx, 0.15, lz);
+      bodyGroup.add(leg);
+      legs.push(leg);
+    }
+    indicatorY = 1.3;
+  }
+
+  // Floating golden sparkle indicator when produce (egg/milk/wool/truffle) is ready!
+  const readyMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xfacc15,
+    emissiveIntensity: 1.65,
+    roughness: 0.2,
+    metalness: 0.4,
+  });
+  const readyIndicator = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), readyMat);
+  readyIndicator.position.set(0, indicatorY, 0);
+  readyIndicator.visible = animal.produceReady;
+  group.add(readyIndicator);
+
+  return {
+    id: animal.id,
+    species: animal.species,
+    group,
+    bodyGroup,
+    headGroup,
+    legs,
+    readyIndicator,
+    worldPos: new THREE.Vector3(animal.x, animal.y, animal.z),
+    yaw: Math.random() * Math.PI * 2,
+    targetX: animal.x,
+    targetZ: animal.z,
+    wanderTimer: 1.5 + Math.random() * 3.5,
+    walkPhase: Math.random() * Math.PI * 2,
+    heartPopTimer: 0,
+    dispose: () => {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+    },
+  };
+}
+
+export function updateFarmAnimalModel(
+  entity: FarmAnimalEntity,
+  animal: FarmAnimalData,
+  timeSec: number,
+  dt: number,
+  isWalking: boolean,
+) {
+  entity.group.position.set(animal.x, animal.y, animal.z);
+  entity.worldPos.set(animal.x, animal.y + 0.65, animal.z);
+  entity.group.rotation.y = entity.yaw;
+
+  if (isWalking) {
+    entity.walkPhase += dt * 7.5;
+  }
+  const swing = isWalking ? Math.sin(entity.walkPhase) * 0.42 : 0;
+  for (let i = 0; i < entity.legs.length; i++) {
+    entity.legs[i].rotation.x = i % 2 === 0 ? swing : -swing;
+  }
+
+  // Happy hop right after petting
+  if (entity.heartPopTimer > 0) {
+    entity.heartPopTimer = Math.max(0, entity.heartPopTimer - dt);
+    entity.bodyGroup.position.y = Math.abs(Math.sin(entity.heartPopTimer * 12)) * 0.22;
+  } else {
+    entity.bodyGroup.position.y = isWalking ? Math.abs(Math.sin(entity.walkPhase)) * 0.04 : 0;
+  }
+
+  // Gentle grazing head nod
+  entity.headGroup.rotation.x = Math.sin(timeSec * 1.8 + entity.walkPhase * 0.3) * 0.1;
+
+  // Floating golden produce-ready indicator
+  entity.readyIndicator.visible = animal.produceReady;
+  if (animal.produceReady) {
+    entity.readyIndicator.rotation.y = timeSec * 2.4;
+    const baseY =
+      entity.species === 'cow'
+        ? 1.65
+        : entity.species === 'sheep'
+          ? 1.5
+          : entity.species === 'pig'
+            ? 1.35
+            : 1.1;
+    entity.readyIndicator.position.y = baseY + Math.sin(timeSec * 4.2) * 0.1;
+  }
+}
+
 
 
 

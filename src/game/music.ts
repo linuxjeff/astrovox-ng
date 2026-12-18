@@ -467,12 +467,12 @@ export class SymphonicMusicEngine {
   private nextStepTime = 0;
   private started = false;
 
-  public attach(ctx: AudioContext, noiseBuffer: AudioBuffer | null) {
+  public attach(ctx: AudioContext, noiseBuffer: AudioBuffer | null, outputNode?: AudioNode | null) {
     if (this.ctx === ctx && this.masterGain) return;
     this.ctx = ctx;
     this.noiseBuffer = noiseBuffer;
 
-    // Warm orchestral hall chain: moodBus -> (dry + hall reverb) -> compressor -> masterGain -> destination
+    // Warm orchestral hall chain: moodBus -> (dry + hall reverb) -> compressor -> masterGain -> outputNode
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -16;
     compressor.knee.value = 18;
@@ -505,7 +505,7 @@ export class SymphonicMusicEngine {
     dryGain.connect(compressor);
     wetGain.connect(compressor);
     compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    masterGain.connect(outputNode ?? ctx.destination);
 
     this.compressor = compressor;
     this.masterGain = masterGain;

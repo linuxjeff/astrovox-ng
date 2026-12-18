@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BatteryCharging,
+  CloudRain,
   Crosshair,
   Droplets,
   Flame,
@@ -8,10 +9,14 @@ import {
   Gem,
   Pickaxe,
   Shield,
+  Shovel,
   Sparkles,
   Sprout,
+  Star,
   Utensils,
+  Wheat,
   Wind,
+  Zap,
 } from 'lucide-react';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import {
@@ -235,6 +240,94 @@ export const ItemIcon: React.FC<ItemIconProps> = ({
           className={`${boxClass} rounded-md bg-fuchsia-950/90 border border-fuchsia-400/75 flex items-center justify-center pointer-events-none`}
         >
           <Sprout className={`${iconClass} text-fuchsia-300`} />
+        </div>
+      );
+    case 'farm_hoe':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-amber-950/90 border border-amber-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Shovel className={`${iconClass} text-amber-300`} />
+        </div>
+      );
+    case 'watering_can':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-sky-950/90 border border-sky-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <CloudRain className={`${iconClass} text-sky-300`} />
+        </div>
+      );
+    case 'fertilizer_speed':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-lime-950/90 border border-lime-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Zap className={`${iconClass} text-lime-300`} />
+        </div>
+      );
+    case 'fertilizer_quality':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-violet-950/90 border border-violet-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Star className={`${iconClass} text-violet-300`} />
+        </div>
+      );
+    case 'animal_feed':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-yellow-950/90 border border-yellow-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Wheat className={`${iconClass} text-yellow-300`} />
+        </div>
+      );
+    case 'seed_parsnip':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-yellow-950/90 border border-yellow-300/75 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-yellow-200`} />
+        </div>
+      );
+    case 'seed_strawberry':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-rose-950/90 border border-rose-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-rose-300`} />
+        </div>
+      );
+    case 'seed_blueberry':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-blue-950/90 border border-blue-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-blue-300`} />
+        </div>
+      );
+    case 'seed_melon':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-pink-950/90 border border-pink-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-pink-300`} />
+        </div>
+      );
+    case 'seed_pumpkin':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-orange-950/90 border border-orange-400/80 flex items-center justify-center pointer-events-none`}
+        >
+          <Sprout className={`${iconClass} text-orange-300`} />
+        </div>
+      );
+    case 'seed_starfruit':
+      return (
+        <div
+          className={`${boxClass} rounded-md bg-amber-950/95 border border-yellow-400/90 flex items-center justify-center pointer-events-none`}
+        >
+          <Star className={`${iconClass} text-yellow-300`} />
         </div>
       );
     default:

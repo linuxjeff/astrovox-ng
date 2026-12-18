@@ -40,14 +40,21 @@ import {
   Footprints,
   DoorOpen,
   Flag,
+  Heart,
   Music,
+  Package,
   Shield,
   Sprout,
   Wind,
+  Wine,
+  BookOpen,
+  Gift,
+  Check,
 } from 'lucide-react';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
-import { isSeedSpecialId } from '../game/farming';
-import { ALL_FACTIONS } from '../game/factions';
+import { DAYS_PER_SEASON, FARM_SEASONS, isSeedSpecialId } from '../game/farming';
+import { ALL_FACTIONS, MISSION_TEMPLATE_BY_ID } from '../game/factions';
+import { BUBBLE_DEFS } from '../game/synergies';
 import {
   ActiveToolMode,
   BLOCK_DEFS,
@@ -91,9 +98,14 @@ interface GameHudProps {
   onEatFood: () => void;
   onUseO2Tank: () => void;
   onInteractCrop: () => void;
+  onInteractAnimal: () => void;
   onOpenInventory: () => void;
   onOpenArsenal: () => void;
   onOpenFactions: () => void;
+  onOpenFarm: () => void;
+  onOpenEcosystem: () => void;
+  onOpenTutorials: () => void;
+  onClaimTutorialQuest: (questId: string) => void;
   onOpenCraft: () => void;
   onInteractTarget: () => void;
   onOpenBlueprints: () => void;
@@ -102,7 +114,7 @@ interface GameHudProps {
   onOpenShip: () => void;
   onOpenCoop: () => void;
   onPause: () => void;
-  onToggleMute: () => void;
+  onOpenVolumeMenu: () => void;
   onToggleMusic: () => void;
   onToggleShip: () => void;
   onEnterShipInterior: () => void;
@@ -197,9 +209,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onEatFood,
   onUseO2Tank,
   onInteractCrop,
+  onInteractAnimal,
   onOpenInventory,
   onOpenArsenal,
   onOpenFactions,
+  onOpenFarm,
+  onOpenEcosystem,
+  onOpenTutorials,
+  onClaimTutorialQuest,
   onOpenCraft,
   onInteractTarget,
   onOpenBlueprints,
@@ -208,7 +225,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenShip,
   onOpenCoop,
   onPause,
-  onToggleMute,
+  onOpenVolumeMenu,
   onToggleMusic,
   onToggleShip,
   onEnterShipInterior,
@@ -1235,6 +1252,72 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <button
               type="button"
+              onClick={onOpenFarm}
+              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hud.farm.readyCount > 0
+                  ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/80 text-emerald-100'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+              }`}
+              title={`Fazendinha Estelar (U) · ${FARM_SEASONS[hud.farm.calendar.season].name} Dia ${hud.farm.calendar.day}/${DAYS_PER_SEASON}`}
+            >
+              <Sprout
+                className="w-4 h-4"
+                style={{ color: FARM_SEASONS[hud.farm.calendar.season].accentColor }}
+              />
+              <span className="hidden sm:inline">Fazenda</span>
+              {hud.farm.readyCount > 0 ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold">
+                  {hud.farm.readyCount}!
+                </span>
+              ) : (
+                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">
+                  D{hud.farm.calendar.day} · U
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenTutorials}
+              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hud.tutorials.claimableCount > 0
+                  ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/80 text-emerald-100'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-400/55 text-amber-100'
+              }`}
+              title={`Jornada do Pioneiro · Tutoriais em Missões (${hud.tutorials.claimedCount}/${hud.tutorials.totalCount}) · Tecla F1`}
+            >
+              <BookOpen className="w-4 h-4 text-amber-400" />
+              <span className="hidden sm:inline">Guia</span>
+              {hud.tutorials.claimableCount > 0 ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold">
+                  {hud.tutorials.claimableCount}!
+                </span>
+              ) : (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
+                  {hud.tutorials.claimedCount}/{hud.tutorials.totalCount} · F1
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenEcosystem}
+              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                hud.ecosystem.activeLinksCount > 0
+                  ? 'bg-cyan-950/85 hover:bg-cyan-900/90 border-cyan-400/65 text-cyan-100'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+              }`}
+              title={`Ecossistema das 5 Bolhas & Sinergias (Y) · Harmonia ${hud.ecosystem.overallHarmonyPct}%`}
+            >
+              <Layers className="w-4 h-4 text-cyan-400" />
+              <span className="hidden sm:inline">Bolhas</span>
+              <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200">
+                {hud.ecosystem.activeLinksCount}/{hud.ecosystem.totalLinksCount} · Y
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenPowerGrid}
               className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                 hud.powerGrid.totalGenerationKw > 0
@@ -1380,11 +1463,16 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <button
               type="button"
-              onClick={onToggleMute}
-              aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
-              className="h-10 w-10 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-slate-700/80 text-slate-200 flex items-center justify-center cursor-pointer"
+              onClick={onOpenVolumeMenu}
+              title="Menu de Volume (Geral, Música e Efeitos)"
+              aria-label="Abrir controle de volume"
+              className={`h-10 w-10 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                muted
+                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-rose-500/50 text-rose-300'
+                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+              }`}
             >
-              {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
             <button
@@ -1397,10 +1485,198 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          {/* Compact Mission Objective Progression Line */}
-          <div className="pointer-events-none hidden sm:block max-w-sm px-3 py-1.5 rounded-lg bg-[#070b16]/82 border border-slate-800 text-[11px] text-slate-200 text-right">
-            {hud.missionObjective}
-          </div>
+          {/* Interactive Live Tutorial Quest Tracker (falls back to missionObjective once all 15 are claimed) */}
+          {hud.tutorials.activeQuest ? (
+            (() => {
+              const activeQ = hud.tutorials.activeQuest;
+              const bDef = BUBBLE_DEFS[activeQ.def.bubbleId];
+              return (
+                <div
+                  className={`pointer-events-auto hidden sm:flex flex-col gap-1.5 w-76 max-w-sm px-3 py-2 rounded-xl border shadow-lg transition ${
+                    activeQ.claimable
+                      ? 'bg-emerald-950/92 border-emerald-400/80'
+                      : 'bg-[#070b16]/90 border-amber-400/45 hover:border-amber-300/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={onOpenTutorials}
+                      className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
+                      title="Abrir Passo a Passo completo das Missões Tutoriais (F1)"
+                    >
+                      <span
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0"
+                        style={{
+                          color: bDef.color,
+                          backgroundColor: bDef.bgTint,
+                          border: `1px solid ${bDef.color}55`,
+                        }}
+                      >
+                        B{bDef.order}
+                      </span>
+                      <span className="text-[11px] font-bold text-white truncate">
+                        #{activeQ.def.guidedOrder} · {activeQ.def.title}
+                      </span>
+                    </button>
+
+                    {activeQ.claimable ? (
+                      <button
+                        type="button"
+                        onClick={() => onClaimTutorialQuest(activeQ.def.id)}
+                        className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Gift className="w-3 h-3" />
+                        Resgatar!
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenTutorials}
+                        className="text-[10px] font-mono-num text-amber-300 hover:text-amber-200 shrink-0 cursor-pointer"
+                      >
+                        F1 · {hud.tutorials.claimedCount}/{hud.tutorials.totalCount}
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onOpenTutorials}
+                    className="text-left space-y-1.5 cursor-pointer"
+                  >
+                    <p className="text-[10.5px] text-slate-300 leading-snug">
+                      {activeQ.def.shortObjective}
+                    </p>
+
+                    {activeQ.subSteps.length > 0 && (
+                      <div className="space-y-1 pt-0.5 border-t border-slate-800/90">
+                        {activeQ.subSteps.map((step) => (
+                          <div
+                            key={step.id}
+                            className="flex items-center justify-between gap-2 text-[10.5px]"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 border ${
+                                  step.done
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300'
+                                    : step.current > 0
+                                      ? 'bg-amber-500/20 border-amber-400/70 text-amber-300'
+                                      : 'bg-slate-900 border-slate-700 text-slate-500'
+                                }`}
+                              >
+                                {step.done ? (
+                                  <Check className="w-2.5 h-2.5" />
+                                ) : (
+                                  <span className="w-1 h-1 rounded-full bg-current" />
+                                )}
+                              </span>
+                              <span
+                                className={`truncate ${
+                                  step.done
+                                    ? 'text-emerald-300 line-through opacity-85'
+                                    : 'text-slate-200'
+                                }`}
+                              >
+                                {step.label}
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono-num font-bold shrink-0 ${
+                                step.done
+                                  ? 'text-emerald-300'
+                                  : step.current > 0
+                                    ? 'text-amber-300'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {step.current}/{step.target}
+                              {step.unit ?? ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700/80">
+                        <div
+                          className="h-full transition-all duration-300"
+                          style={{
+                            width: `${activeQ.progressPct}%`,
+                            backgroundColor: activeQ.completed ? '#4ade80' : bDef.color,
+                          }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-mono-num font-semibold text-slate-300 shrink-0">
+                        {activeQ.progressPct}%
+                      </span>
+                    </div>
+                  </button>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="pointer-events-none hidden sm:block max-w-sm px-3 py-1.5 rounded-lg bg-[#070b16]/82 border border-slate-800 text-[11px] text-slate-200 text-right">
+              {hud.missionObjective}
+            </div>
+          )}
+
+          {/* Live Active Faction Contracts Tracker */}
+          {hud.activeMissions.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenFactions}
+              className="pointer-events-auto hidden sm:flex flex-col gap-1 w-76 max-w-sm px-3 py-2 rounded-xl bg-[#070b16]/88 border border-indigo-400/40 hover:border-indigo-300/70 text-left shadow-lg cursor-pointer"
+              title="Abrir Contratos de Facções (J)"
+            >
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                <span className="inline-flex items-center gap-1">
+                  <Flag className="w-3 h-3" />
+                  Contratos Ativos ({hud.activeMissions.length})
+                </span>
+                <span className="font-mono-num text-slate-400">Tecla J</span>
+              </div>
+              <div className="space-y-1.5">
+                {hud.activeMissions.slice(0, 3).map((m) => {
+                  const done = m.progress >= m.targetCount;
+                  const pct = Math.min(100, Math.round((m.progress / Math.max(1, m.targetCount)) * 100));
+                  const fac = ALL_FACTIONS[m.factionId];
+                  const tpl = MISSION_TEMPLATE_BY_ID[m.templateId];
+                  return (
+                    <div key={m.instanceId} className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="truncate text-slate-200 flex items-center gap-1 min-w-0">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: fac?.color || '#818cf8' }}
+                          />
+                          <span className="truncate">{tpl?.title || 'Contrato de Facção'}</span>
+                        </span>
+                        <span
+                          className={`font-mono-num font-bold shrink-0 ${
+                            done ? 'text-emerald-300' : 'text-indigo-200'
+                          }`}
+                        >
+                          {done ? 'Pronta!' : `${m.progress}/${m.targetCount}`}
+                        </span>
+                      </div>
+                      <div className="h-1 rounded-full bg-slate-900 overflow-hidden">
+                        <div
+                          className="h-full transition-all duration-300"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: done ? '#4ade80' : fac?.color || '#818cf8',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1502,7 +1778,28 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             )}
 
-            {hud.targetedCrop && (
+            {hud.farm.targetedAnimal && (
+              <button
+                type="button"
+                onClick={onInteractAnimal}
+                className={`pointer-events-auto mt-2.5 px-3.5 py-1.5 rounded-lg font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer ${
+                  hud.farm.targetedAnimal.produceReady
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                    : 'bg-rose-500 hover:bg-rose-400 text-white'
+                }`}
+              >
+                <Heart className="w-4 h-4 shrink-0 fill-current" />
+                {hud.farm.targetedAnimal.produceReady
+                  ? `Coletar ${hud.farm.targetedAnimal.produceName} de ${hud.farm.targetedAnimal.name} (E)`
+                  : !hud.farm.targetedAnimal.pettedToday
+                    ? `Acariciar ${hud.farm.targetedAnimal.name} · ${'♥'.repeat(hud.farm.targetedAnimal.hearts)} (E)`
+                    : !hud.farm.targetedAnimal.fedToday
+                      ? `Alimentar ${hud.farm.targetedAnimal.name} (E)`
+                      : `${hud.farm.targetedAnimal.name} · ${hud.farm.targetedAnimal.produceName} ${hud.farm.targetedAnimal.producePct}%`}
+              </button>
+            )}
+
+            {!hud.farm.targetedAnimal && hud.targetedCrop && (
               <button
                 type="button"
                 onClick={onInteractCrop}
@@ -1516,17 +1813,25 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <Sprout className="w-4 h-4 shrink-0" />
                 {hud.targetedCrop.mature
-                  ? `Colher ${hud.targetedCrop.cropName} (E)`
+                  ? `Colher ${hud.targetedCrop.cropName}${hud.targetedCrop.regrows ? ' (Rebrota!)' : ''} (E)`
                   : !hud.targetedCrop.watered
                     ? `Regar ${hud.targetedCrop.cropName} · ${hud.targetedCrop.progressPct}% (E)`
-                    : `${hud.targetedCrop.cropName} · ${hud.targetedCrop.progressPct}% (${hud.targetedCrop.onHydroponics ? 'Hidroponia' : 'Irrigado'})`}
+                    : `${hud.targetedCrop.cropName} · ${hud.targetedCrop.progressPct}% (${
+                        hud.targetedCrop.onHydroponics
+                          ? 'Estufa'
+                          : hud.targetedCrop.onFarmland
+                            ? 'Terra Arada'
+                            : 'Irrigado'
+                      }${hud.targetedCrop.fertilizer === 'speed' ? ' · Rápido' : hud.targetedCrop.fertilizer === 'quality' ? ' · Húmus ★' : ''}${hud.targetedCrop.scarecrowProtected ? ' · Protegida' : ''}${!hud.targetedCrop.inSeason ? ' · Fora Estação' : ''})`}
               </button>
             )}
 
-            {!hud.targetedCrop &&
+            {!hud.farm.targetedAnimal &&
+              !hud.targetedCrop &&
               selectedMeta &&
               isSeedSpecialId(selectedSpecial) &&
-              (hud.targetBlockName === BLOCK_DEFS[BlockId.REGOLITH].name ||
+              (hud.targetBlockName === BLOCK_DEFS[BlockId.FARMLAND].name ||
+                hud.targetBlockName === BLOCK_DEFS[BlockId.REGOLITH].name ||
                 hud.targetBlockName === BLOCK_DEFS[BlockId.HYDROPONICS].name) && (
                 <button
                   type="button"
@@ -1535,6 +1840,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                 >
                   <Sprout className="w-4 h-4 shrink-0" />
                   Plantar {selectedMeta.shortName} (E / Botão Dir.)
+                </button>
+              )}
+
+            {!hud.farm.targetedAnimal &&
+              !hud.targetedCrop &&
+              selectedSpecial === 'farm_hoe' &&
+              hud.targetBlockName === BLOCK_DEFS[BlockId.REGOLITH].name && (
+                <button
+                  type="button"
+                  onClick={onInteractTarget}
+                  className="pointer-events-auto mt-2.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Sprout className="w-4 h-4 shrink-0" />
+                  Arar Solo (+40% crescimento) (Botão Dir.)
                 </button>
               )}
 
@@ -1597,6 +1916,28 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <Hammer className="w-4 h-4" />
                 Usar Bancada de Fabricação (E / Botão Dir.)
+              </button>
+            )}
+
+            {!hud.nearTomb && !hud.nearDungeonVault && hud.targetInteractable === 'shipping_bin' && (
+              <button
+                type="button"
+                onClick={onInteractTarget}
+                className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <Package className="w-4 h-4" />
+                Abrir Caixa de Expedição — Vender Colheitas (E)
+              </button>
+            )}
+
+            {!hud.nearTomb && !hud.nearDungeonVault && hud.targetInteractable === 'artisan_keg' && (
+              <button
+                type="button"
+                onClick={onInteractTarget}
+                className="pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg bg-purple-400 hover:bg-purple-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <Wine className="w-4 h-4" />
+                Abrir Barril Artesanal — Vinho/Queijo/Óleo (E)
               </button>
             )}
 
@@ -1839,6 +2180,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <>
                     <Hammer className="w-5 h-5 mb-0.5" />
                     Bancada
+                  </>
+                ) : hud.targetInteractable === 'shipping_bin' ? (
+                  <>
+                    <Package className="w-5 h-5 mb-0.5" />
+                    Vender
+                  </>
+                ) : hud.targetInteractable === 'artisan_keg' ? (
+                  <>
+                    <Wine className="w-5 h-5 mb-0.5" />
+                    Barril
                   </>
                 ) : hud.nearTomb ? (
                   <>

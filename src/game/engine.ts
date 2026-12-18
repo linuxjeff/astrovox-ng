@@ -9,6 +9,7 @@ import {
   createCropVisualModel,
   createDroneModel,
   createDungeonVisualModel,
+  createFarmAnimalModel,
   createHeldToolsModel,
   createModularShipMesh,
   createOrbitalSiteModel,
@@ -23,6 +24,7 @@ import {
   createWreckageModel,
   CropVisualEntity,
   DungeonVisualEntity,
+  FarmAnimalEntity,
   getShipVoxelBounds,
   HeldToolsEntity,
   ModularShipEntity,
@@ -36,20 +38,49 @@ import {
   SpaceshipEntity,
   TechTombEntity,
   updateCropVisualModel,
+  updateFarmAnimalModel,
   VillageHubEntity,
   WindTurbineProp,
   WreckageEntity,
 } from './entities';
 import {
+  ArtisanMachineData,
+  computeProduceSellPrice,
+  createDefaultFarmCalendar,
   CROP_DEFS,
+  CropId,
+  CropQuality,
+  DAYS_PER_SEASON,
+  FARM_ANIMAL_SPECS,
+  FARM_PRODUCE_DEFS,
+  FARM_SEASONS,
+  FarmAnimalData,
+  FarmAnimalSpecies,
+  FarmCalendarState,
+  FarmHudSnapshot,
+  FarmProduceId,
+  FarmProduceStack,
+  getAnimalHearts,
   getCropStage,
+  getFarmXpForNextLevel,
+  isFertilizerSpecialId,
   isSeedSpecialId,
   makeCropKey,
   PlantedCropData,
+  QUALITY_META,
+  rollAnimalProduceQuality,
+  rollHarvestQuality,
+  rollNextWeather,
+  sanitizeArtisanMachine,
+  sanitizeFarmAnimal,
+  sanitizeFarmCalendar,
   sanitizePlantedCrop,
+  SEASON_ORDER,
   SEED_TO_CROP,
   SeedItemId,
+  TargetedAnimalHud,
   TargetedCropHud,
+  WEATHER_META,
 } from './farming';
 import { CoopClient } from './network';
 import {
@@ -114,6 +145,7 @@ import {
   BLUEPRINTS,
   BoardedShipHud,
   ChatMessage,
+  computeStarDistanceLy,
   CustomBlueprint,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_HOTBAR,
@@ -205,6 +237,21 @@ import {
   WEAPON_RARITY_META,
   WeaponDropSource,
 } from './weapons';
+import {
+  buildEcosystemSnapshot,
+  computeCrossBubbleBonuses,
+  type CrossBubbleBonuses,
+  type EcosystemEvalInput,
+} from './synergies';
+import {
+  buildTutorialSnapshot,
+  createEmptyTutorialFlags,
+  sanitizeTutorialFlags,
+  TUTORIAL_QUESTS_BY_ID,
+  type TutorialEvalInput,
+  type TutorialFlags,
+  type TutorialSnapshot,
+} from './tutorials';
 import { VoxelHit, VoxelWorld } from './world';
 
 const STORAGE_PREFIX = 'astrovox_save_v3_';
@@ -220,6 +267,7 @@ const PROGRESSION_STORAGE_KEY = 'astrovox_progression_v1';
 const SETTINGS_STORAGE_KEY = 'astrovox_settings_v1';
 const BASE_STORAGES_KEY = 'astrovox_base_storages_v1';
 const CROPS_STORAGE_KEY = 'astrovox_planted_crops_v1';
+const FARM_STATE_STORAGE_KEY = 'astrovox_farm_state_v1';
 const ORBIT_ALTITUDE_Y = 54;
 const ORBIT_EXIT_ALTITUDE_Y = 78;
 
@@ -269,11 +317,18 @@ interface AutoSavePayload {
   equippedWeaponId?: string | null;
   armorLoadout?: ArmorLoadout;
   plantedCrops?: PlantedCropData[];
+  farmCalendar?: FarmCalendarState;
+  farmAnimals?: FarmAnimalData[];
+  artisanMachines?: ArtisanMachineData[];
+  farmPantry?: FarmProduceStack[];
   factionStandings?: StandingMap;
   activeMissions?: ActiveMission[];
   completedMissionsCount?: number;
   visitedSystemIds?: string[];
   tradeCargo?: TradeCargoMap;
+  tutorialFlags?: TutorialFlags;
+  tutorialClaimedIds?: string[];
+  pinnedTutorialQuestId?: string | null;
 }
 
 export function getAutoSaveSummary(): AutoSaveSummary | null {
@@ -357,6 +412,7 @@ export interface EngineCallbacks {
   onOpenStorage?: () => void;
   onOpenPowerGrid?: () => void;
   onOpenShipModal?: () => void;
+  onOpenFarm?: (tab?: 'crops' | 'animals' | 'artisan' | 'shipping') => void;
 }
 
 export class AstroVoxEngine {
@@ -551,12 +607,19 @@ export class AstroVoxEngine {
   private muzzleFlashTimer = 0;
   private projectiles: PlasmaBoltEntity[] = [];
 
-  // Planetary & Hydroponic Crop Farming system
+  // Planetary & Hydroponic Crop Farming + Stardew Ranching & Artisan system
   private plantedCrops = new Map<string, PlantedCropData>();
   private cropEntities = new Map<string, CropVisualEntity>();
   private targetedCrop: TargetedCropHud | null = null;
   private cropSaveAcc = 0;
   private cropDirty = false;
+  private farmCalendar: FarmCalendarState = createDefaultFarmCalendar();
+  private farmAnimals = new Map<string, FarmAnimalData>();
+  private farmAnimalEntities = new Map<string, FarmAnimalEntity>();
+  private targetedAnimal: TargetedAnimalHud | null = null;
+  private artisanMachines = new Map<string, ArtisanMachineData>();
+  private farmPantry = new Map<string, FarmProduceStack>();
+  private nextFarmAnimalSeq = 1;
 
   // Exploration POIs, Underground Dungeons & Planetary Map Markers
   private poiBeacons: PoiBeaconEntity[] = [];
@@ -576,6 +639,11 @@ export class AstroVoxEngine {
   private o2AlertCooldown = 0;
   private thirstAlertCooldown = 0;
   private hungerAlertCooldown = 0;
+
+  // 5-Bubble Tutorial Questline state
+  private tutorialFlags: TutorialFlags = createEmptyTutorialFlags();
+  private tutorialClaimedIds = new Set<string>();
+  private pinnedTutorialQuestId: string | null = null;
 
   private selectedSlot = 0;
   private slots: MaybeInventorySlot[] = createEmptySlots(INVENTORY_SIZE);
@@ -1033,8 +1101,16 @@ export class AstroVoxEngine {
     return this.quality;
   }
 
+  public getAudioSettings() {
+    return this.audio.getSettings();
+  }
+
   public setMuted(muted: boolean) {
     this.audio.setMuted(muted);
+  }
+
+  public setMasterVolume(volume: number) {
+    this.audio.setMasterVolume(volume);
   }
 
   public setMusicEnabled(enabled: boolean) {
@@ -1051,6 +1127,28 @@ export class AstroVoxEngine {
 
   public getMusicVolume(): number {
     return this.audio.getMusicVolume();
+  }
+
+  public setSfxEnabled(enabled: boolean) {
+    this.audio.setSfxEnabled(enabled);
+  }
+
+  public setSfxVolume(volume: number) {
+    this.audio.setSfxVolume(volume);
+  }
+
+  public playVolumeTest() {
+    this.audio.playVolumeTest();
+  }
+
+  public resetAudioDefaults() {
+    this.audio.setMuted(false);
+    this.audio.setMasterVolume(0.85);
+    this.audio.setMusicEnabled(true);
+    this.audio.setMusicVolume(0.62);
+    this.audio.setSfxEnabled(true);
+    this.audio.setSfxVolume(0.85);
+    this.audio.playVolumeTest();
   }
 
   public setDayCycleMinutes(minutes: number) {
@@ -1160,6 +1258,9 @@ export class AstroVoxEngine {
     this.completedMissionsCount = 0;
     this.visitedSystemIds = new Set<string>([PLANETS[this.planetId].systemId]);
     this.tradeCargo = {};
+    this.tutorialFlags = createEmptyTutorialFlags();
+    this.tutorialClaimedIds.clear();
+    this.pinnedTutorialQuestId = null;
     this.applyPlayfieldVisibility();
 
     if (this.isOnlineRoom) {
@@ -1215,6 +1316,15 @@ export class AstroVoxEngine {
       this.slots[24] = { itemId: armorToItemId('armor_chest_4'), count: 1 };
       this.slots[25] = { itemId: armorToItemId('armor_legs_4'), count: 1 };
       this.slots[26] = { itemId: armorToItemId('armor_boots_4'), count: 1 };
+      this.slots[27] = { itemId: specialToItemId('farm_hoe'), count: 1 };
+      this.slots[28] = { itemId: specialToItemId('watering_can'), count: 1 };
+      this.slots[29] = { itemId: specialToItemId('fertilizer_speed'), count: 16 };
+      this.slots[30] = { itemId: specialToItemId('fertilizer_quality'), count: 16 };
+      this.slots[31] = { itemId: specialToItemId('animal_feed'), count: 32 };
+      this.slots[32] = { itemId: specialToItemId('seed_parsnip'), count: 16 };
+      this.slots[33] = { itemId: specialToItemId('seed_strawberry'), count: 16 };
+      this.slots[34] = { itemId: specialToItemId('seed_starfruit'), count: 16 };
+      this.resetFarmStateForNewGame();
       this.syncDerivedCountsFromSlots();
       this.selectedSlot = 0;
       this.syncToolFromSelectedSlot();
@@ -1243,6 +1353,7 @@ export class AstroVoxEngine {
     this.weaponsArsenal = [];
     this.equippedWeaponId = null;
     this.lastDeathLevelLoss = null;
+    this.resetFarmStateForNewGame();
     this.syncDerivedCountsFromSlots();
     this.selectedSlot = 0;
     this.syncToolFromSelectedSlot();
@@ -1314,11 +1425,18 @@ export class AstroVoxEngine {
         equippedWeaponId: this.equippedWeaponId,
         armorLoadout: sanitizeArmorLoadout(this.armorLoadout),
         plantedCrops: Array.from(this.plantedCrops.values()).map((c) => ({ ...c })),
+        farmCalendar: { ...this.farmCalendar },
+        farmAnimals: Array.from(this.farmAnimals.values()).map((a) => ({ ...a })),
+        artisanMachines: Array.from(this.artisanMachines.values()).map((m) => ({ ...m })),
+        farmPantry: Array.from(this.farmPantry.values()).map((p) => ({ ...p })),
         factionStandings: { ...this.factionStandings },
         activeMissions: this.activeMissions.map((m) => ({ ...m })),
         completedMissionsCount: this.completedMissionsCount,
         visitedSystemIds: Array.from(this.visitedSystemIds),
         tradeCargo: { ...this.tradeCargo },
+        tutorialFlags: { ...this.tutorialFlags },
+        tutorialClaimedIds: Array.from(this.tutorialClaimedIds),
+        pinnedTutorialQuestId: this.pinnedTutorialQuestId,
       };
       localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
       this.lastAutoSaveAt = savedAt;
@@ -1437,6 +1555,45 @@ export class AstroVoxEngine {
           if (cleanC) this.plantedCrops.set(cleanC.key, cleanC);
         }
       }
+      if (saved.farmCalendar) {
+        this.farmCalendar = sanitizeFarmCalendar(saved.farmCalendar);
+      }
+      if (Array.isArray(saved.farmAnimals)) {
+        this.farmAnimals.clear();
+        for (const rawA of saved.farmAnimals) {
+          const cleanA = sanitizeFarmAnimal(rawA);
+          if (cleanA) this.farmAnimals.set(cleanA.id, cleanA);
+        }
+      }
+      if (Array.isArray(saved.artisanMachines)) {
+        this.artisanMachines.clear();
+        for (const rawM of saved.artisanMachines) {
+          const cleanM = sanitizeArtisanMachine(rawM);
+          if (cleanM) this.artisanMachines.set(cleanM.id, cleanM);
+        }
+      }
+      if (Array.isArray(saved.farmPantry)) {
+        this.farmPantry.clear();
+        for (const rawP of saved.farmPantry) {
+          if (
+            rawP &&
+            typeof rawP.produceId === 'string' &&
+            rawP.produceId in FARM_PRODUCE_DEFS &&
+            Number(rawP.count) > 0
+          ) {
+            const q: CropQuality =
+              rawP.quality === 'silver' || rawP.quality === 'gold' || rawP.quality === 'iridium'
+                ? rawP.quality
+                : 'normal';
+            this.farmPantry.set(`${rawP.produceId}:${q}`, {
+              produceId: rawP.produceId as FarmProduceId,
+              quality: q,
+              count: Math.trunc(Number(rawP.count)),
+            });
+          }
+        }
+      }
+      this.ensureStarterHomesteadKeg();
       this.factionStandings = sanitizeStandings(saved.factionStandings);
       this.activeMissions = sanitizeActiveMissions(saved.activeMissions);
       this.completedMissionsCount =
@@ -1450,6 +1607,14 @@ export class AstroVoxEngine {
       );
       this.visitedSystemIds.add(PLANETS[saved.planetId].systemId);
       this.tradeCargo = sanitizeTradeCargo(saved.tradeCargo);
+      this.tutorialFlags = sanitizeTutorialFlags(saved.tutorialFlags);
+      this.tutorialClaimedIds = new Set<string>(
+        Array.isArray(saved.tutorialClaimedIds)
+          ? saved.tutorialClaimedIds.filter((s): s is string => typeof s === 'string')
+          : [],
+      );
+      this.pinnedTutorialQuestId =
+        typeof saved.pinnedTutorialQuestId === 'string' ? saved.pinnedTutorialQuestId : null;
 
       this.clearDrones();
       this.clearProjectiles();
@@ -1768,11 +1933,226 @@ export class AstroVoxEngine {
     return computeArmorBonuses(this.armorLoadout);
   }
 
+  private getEcosystemEvalInput(): EcosystemEvalInput {
+    const sysCfg = this.getCurrentStarSystemConfig();
+    const shipClassMapped: 'hv' | 'sv' | 'cv' | null = this.activeShip
+      ? this.activeShip.shipClass === 'large'
+        ? 'cv'
+        : this.activeShip.shipClass === 'small'
+          ? 'sv'
+          : 'hv'
+      : null;
+    const equippedArmorPieces = (['helmet', 'chest', 'legs', 'boots'] as const).reduce(
+      (acc, slot) => acc + (this.armorLoadout[slot] ? 1 : 0),
+      0,
+    );
+    const tradeCargoUnits = Object.values(this.tradeCargo).reduce(
+      (acc, entry) => acc + (entry?.qty || 0),
+      0,
+    );
+    let pantryCount = 0;
+    for (const s of this.farmPantry.values()) pantryCount += s.count;
+
+    return {
+      farmLevel: this.farmCalendar.farmLevel,
+      plantedCropsCount: this.plantedCrops.size,
+      animalsCount: this.farmAnimals.size,
+      pantryCount,
+      sprinklersCount: this.world.sprinklers.size,
+      kegsCount: this.artisanMachines.size,
+      miningTier: this.miningTier,
+      totalGenerationKw: this.powerGridSnapshot.totalGenerationKw,
+      netKw: this.powerGridSnapshot.netKw,
+      waterSupplyActive: this.powerGridSnapshot.waterSupplyActive,
+      unlockedTechsCount: this.unlockedTechs.size,
+      weaponsCount: this.weaponsArsenal.length,
+      equippedArmorPieces,
+      clearedDungeonsCount: this.clearedDungeonIds.size,
+      playerLevel: this.playerLevel,
+      standings: this.factionStandings,
+      completedMissionsCount: this.completedMissionsCount,
+      tradeCargoUnits,
+      hasBuiltShip: Boolean(this.activeShip),
+      shipClass: shipClassMapped,
+      visitedSystemsCount: this.visitedSystemIds.size,
+      currentSystemEconomy: sysCfg.economyId,
+      currentSystemDistanceLy: computeStarDistanceLy(sysCfg, STAR_SYSTEMS.kepler_sys),
+    };
+  }
+
+  private getCrossBubbleBonuses(): CrossBubbleBonuses {
+    return computeCrossBubbleBonuses(this.getEcosystemEvalInput());
+  }
+
+  private getTutorialEvalInput(): TutorialEvalInput {
+    const equippedArmorPieces = (['helmet', 'chest', 'legs', 'boots'] as const).reduce(
+      (acc, slot) => acc + (this.armorLoadout[slot] ? 1 : 0),
+      0,
+    );
+    let armorInBagCount = 0;
+    for (const s of this.slots) {
+      if (s && s.count > 0 && itemIdToArmor(s.itemId)) {
+        armorInBagCount += s.count;
+      }
+    }
+    const tradeCargoUnits = Object.values(this.tradeCargo).reduce(
+      (acc, entry) => acc + (entry?.qty || 0),
+      0,
+    );
+    const bestHumanStanding = Math.max(
+      this.factionStandings.federacao,
+      this.factionStandings.consorcio,
+      this.factionStandings.colonos,
+      this.factionStandings.sindicato,
+    );
+    const hasFarmTool =
+      countItemInSlots(this.slots, specialToItemId('farm_hoe')) > 0 ||
+      countItemInSlots(this.slots, specialToItemId('watering_can')) > 0;
+
+    let pantryItemsCount = 0;
+    for (const st of this.farmPantry.values()) pantryItemsCount += st.count;
+
+    const pg = this.powerGridSnapshot;
+    const powerGeneratorsCount =
+      pg.solarPanelsCount +
+      pg.windTurbinesCount +
+      pg.waterPumpsCount +
+      pg.coalGensCount +
+      pg.fissionReactorsCount +
+      pg.fusionReactorsCount;
+
+    const basaltCount = countItemInSlots(this.slots, blockToItemId(BlockId.ALIEN_ROCK));
+    const regolithCount = countItemInSlots(this.slots, blockToItemId(BlockId.REGOLITH));
+    const craftingBenchItemCount = countItemInSlots(this.slots, blockToItemId(BlockId.CRAFTING_BENCH));
+    const shipCoreCount =
+      countItemInSlots(this.slots, blockToItemId(BlockId.HOVER_CORE)) +
+      countItemInSlots(this.slots, blockToItemId(BlockId.SHIP_COCKPIT)) +
+      countItemInSlots(this.slots, blockToItemId(BlockId.SHIP_CORE_LARGE));
+    const shipThrusterCount = countItemInSlots(this.slots, blockToItemId(BlockId.SHIP_THRUSTER));
+    const orbitalFuelReady =
+      this.orbitalFuelCells + (this.activeShip && this.activeShip.orbitalFuel > 0.5 ? 1 : 0);
+    const jumpFuelReady =
+      this.jumpFuelCells + (this.activeShip && this.activeShip.jumpFuel >= 1 ? 1 : 0);
+
+    return {
+      flags: this.tutorialFlags,
+      claimedIds: Array.from(this.tutorialClaimedIds),
+      pinnedQuestId: this.pinnedTutorialQuestId,
+      basaltCount,
+      regolithCount,
+      craftingBenchItemCount,
+      pantryItemsCount,
+      powerGeneratorsCount,
+      lootedPoisCount: this.lootedPoiIds.size,
+      armorOwnedCount: equippedArmorPieces + armorInBagCount,
+      angelitasCount: this.angelitas,
+      shipCoreCount,
+      shipThrusterCount,
+      orbitalFuelReady,
+      jumpFuelReady,
+      farmLevel: this.farmCalendar.farmLevel,
+      plantedCropsCount: this.plantedCrops.size,
+      totalHarvests: this.farmCalendar.totalHarvests,
+      animalsCount: this.farmAnimals.size,
+      totalShippedCredits: this.farmCalendar.totalShippedCredits,
+      hasFarmTool,
+      miningTier: this.miningTier,
+      hasCraftingBenchOnPlanet: this.world.craftingBenches.size > 0,
+      totalGenerationKw: pg.totalGenerationKw,
+      netKw: pg.netKw,
+      weaponsCount: this.weaponsArsenal.length,
+      equippedArmorPieces,
+      clearedDungeonsCount: this.clearedDungeonIds.size,
+      unlockedTechsCount: this.unlockedTechs.size,
+      activeMissionsCount: this.activeMissions.length,
+      completedMissionsCount: this.completedMissionsCount,
+      bestHumanStanding,
+      tradeCargoUnits,
+      hasBuiltShip: Boolean(this.activeShip),
+      inOrbit: this.playfield === 'orbit',
+      visitedSystemsCount: this.visitedSystemIds.size,
+    };
+  }
+
+  private getTutorialSnapshot(): TutorialSnapshot {
+    return buildTutorialSnapshot(this.getTutorialEvalInput());
+  }
+
+  public pinTutorialQuest(questId: string | null): void {
+    this.pinnedTutorialQuestId = questId;
+    this.saveFullAutoSave(true);
+    this.emitHud();
+  }
+
+  public claimTutorialQuest(questId: string): boolean {
+    const def = TUTORIAL_QUESTS_BY_ID[questId];
+    if (!def) return false;
+    if (this.tutorialClaimedIds.has(questId)) return false;
+    const snap = this.getTutorialSnapshot();
+    const live = snap.quests.find((q) => q.def.id === questId);
+    if (!live || !live.claimable) {
+      this.audio.playTierDeny();
+      this.showBanner(`Conclua o objetivo de "${def.title}" antes de resgatar!`);
+      return false;
+    }
+
+    this.tutorialClaimedIds.add(questId);
+    if (this.pinnedTutorialQuestId === questId) {
+      this.pinnedTutorialQuestId = null;
+    }
+
+    const r = def.reward;
+    const rewardParts: string[] = [];
+    if (r.credits > 0) {
+      this.credits += r.credits;
+      rewardParts.push(`+${r.credits} CR`);
+    }
+    if (r.xp > 0) {
+      this.playerXp += r.xp;
+      let levelsGained = 0;
+      while (this.playerXp >= xpRequiredForLevel(this.playerLevel)) {
+        this.playerXp -= xpRequiredForLevel(this.playerLevel);
+        this.playerLevel += 1;
+        levelsGained += 1;
+      }
+      if (levelsGained > 0) {
+        this.health = this.getMaxHealth();
+        this.oxygen = this.getMaxOxygen();
+      }
+      rewardParts.push(`+${r.xp} XP`);
+    }
+    if (r.factionId && r.factionStanding) {
+      this.adjustFactionStanding(r.factionId, r.factionStanding, true);
+      rewardParts.push(`+${r.factionStanding} Rep. ${ALL_FACTIONS[r.factionId].shortName}`);
+    }
+    if (r.specialItems) {
+      for (const item of r.specialItems) {
+        this.addItem(specialToItemId(item.id as Parameters<typeof specialToItemId>[0]), item.count);
+        rewardParts.push(item.label);
+      }
+    }
+    if (r.blocks) {
+      for (const blk of r.blocks) {
+        this.addBlock(blk.blockId as BlockIdValue, blk.count);
+        rewardParts.push(blk.label);
+      }
+    }
+
+    this.audio.playShipComplete();
+    this.particles.burst(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, '#38bdf8', 22);
+    this.saveProgressionPersistence();
+    this.saveFullAutoSave(true);
+    this.showBanner(`Tutorial Concluído: "${def.title}"! ${rewardParts.join(' · ')}`);
+    this.emitHud();
+    return true;
+  }
+
   private getMaxHealth(): number {
     return (
       getLevelBonuses(this.playerLevel).maxHealth +
       this.getActiveSkillBonuses().bonusHealth +
-      this.getArmorBonuses().bonusHealth
+      this.getArmorBonuses().bonusHealth +
+      this.getCrossBubbleBonuses().farmToMaxHealthBonus
     );
   }
 
@@ -1904,22 +2284,29 @@ export class AstroVoxEngine {
       this.showBanner(`${def.name} já está com 100% de integridade.`);
       return false;
     }
+    const repairMult = this.getCrossBubbleBonuses().powerRepairDiscountMult;
+    const reqTi = def.repairTitanium > 0 ? Math.max(1, Math.round(def.repairTitanium * repairMult)) : 0;
+    const reqCr = def.repairCrystal > 0 ? Math.max(1, Math.round(def.repairCrystal * repairMult)) : 0;
     if (this.gameMode !== 'creative') {
-      const hasTi = (this.inventory[BlockId.TITANIUM_ORE] || 0) >= def.repairTitanium;
-      const hasCr = (this.inventory[BlockId.ENERGY_CRYSTAL] || 0) >= def.repairCrystal;
+      const hasTi = (this.inventory[BlockId.TITANIUM_ORE] || 0) >= reqTi;
+      const hasCr = (this.inventory[BlockId.ENERGY_CRYSTAL] || 0) >= reqCr;
       if (!hasTi || !hasCr) {
         this.audio.playTierDeny();
         this.showBanner(
-          `Faltam recursos para reparar ${def.name}: precisa ${def.repairTitanium} Titânio${def.repairCrystal > 0 ? ` + ${def.repairCrystal} Cristal` : ''}.`,
+          `Faltam recursos para reparar ${def.name}: precisa ${reqTi} Titânio${reqCr > 0 ? ` + ${reqCr} Cristal` : ''}.`,
         );
         return false;
       }
-      if (def.repairTitanium > 0) this.removeBlock(BlockId.TITANIUM_ORE, def.repairTitanium);
-      if (def.repairCrystal > 0) this.removeBlock(BlockId.ENERGY_CRYSTAL, def.repairCrystal);
+      if (reqTi > 0) this.removeBlock(BlockId.TITANIUM_ORE, reqTi);
+      if (reqCr > 0) this.removeBlock(BlockId.ENERGY_CRYSTAL, reqCr);
     }
     piece.durability = piece.maxDurability;
     this.audio.playCellReload();
-    this.showBanner(`${def.name} reparada para 100%!`);
+    this.showBanner(
+      repairMult < 1
+        ? `${def.name} reparada para 100%! (Oficina Energizada: -25% custo)`
+        : `${def.name} reparada para 100%!`,
+    );
     this.saveFullAutoSave(true);
     this.emitHud();
     return true;
@@ -2558,11 +2945,12 @@ export class AstroVoxEngine {
   }
 
   private grantProceduralWeapon(source: WeaponDropSource, rarityBoost = 0): ProceduralWeapon | null {
+    const galaxyBoost = this.getCrossBubbleBonuses().galaxyLootRarityBoost;
     const weapon = generateProceduralWeapon({
       planetId: this.planetId,
       source,
       playerLevel: this.playerLevel,
-      rarityBoost,
+      rarityBoost: rarityBoost + galaxyBoost,
     });
     if (this.weaponsArsenal.length >= MAX_ARSENAL_SIZE) {
       // Auto-scrap incoming weapon if arsenal is full so player still gains resources
@@ -2657,18 +3045,21 @@ export class AstroVoxEngine {
       return false;
     }
     const cost = getWeaponRepairCost(w);
+    const repairMult = this.getCrossBubbleBonuses().powerRepairDiscountMult;
+    const reqTi = cost.titanium > 0 ? Math.max(1, Math.round(cost.titanium * repairMult)) : 0;
+    const reqCr = cost.crystal > 0 ? Math.max(1, Math.round(cost.crystal * repairMult)) : 0;
     if (this.gameMode !== 'creative') {
-      const hasTi = (this.inventory[cost.titaniumBlock] || 0) >= cost.titanium;
-      const hasCr = (this.inventory[cost.crystalBlock] || 0) >= cost.crystal;
+      const hasTi = (this.inventory[cost.titaniumBlock] || 0) >= reqTi;
+      const hasCr = (this.inventory[cost.crystalBlock] || 0) >= reqCr;
       if (!hasTi || !hasCr) {
         this.audio.playTierDeny();
         this.showBanner(
-          `Recursos insuficientes para consertar ${w.name}: precisa ${cost.titanium} Titânio e ${cost.crystal} Cristal de Energia.`,
+          `Recursos insuficientes para consertar ${w.name}: precisa ${reqTi} Titânio e ${reqCr} Cristal de Energia.`,
         );
         return false;
       }
-      this.removeBlock(cost.titaniumBlock, cost.titanium);
-      this.removeBlock(cost.crystalBlock, cost.crystal);
+      if (reqTi > 0) this.removeBlock(cost.titaniumBlock, reqTi);
+      if (reqCr > 0) this.removeBlock(cost.crystalBlock, reqCr);
     }
 
     w.durability = w.maxDurability;
@@ -2874,11 +3265,15 @@ export class AstroVoxEngine {
         this.removeItem(specialToItemId('ammo'), 1);
       }
 
-      // Apply procedural wear per shot!
+      // Apply procedural wear per shot! (Federação Solar standing reduces wear up to -20%)
       const prevPct = getWeaponDurabilityPct(eqWeapon);
       const skipWear = eqWeapon.perkId === 'crit_no_wear' && isCrit;
       if (!skipWear) {
-        eqWeapon.durability = Math.max(0, Math.round((eqWeapon.durability - eqWeapon.wearPerShot) * 100) / 100);
+        const wearMult = this.getCrossBubbleBonuses().federacaoWearMult;
+        eqWeapon.durability = Math.max(
+          0,
+          Math.round((eqWeapon.durability - eqWeapon.wearPerShot * wearMult) * 100) / 100,
+        );
       }
       const nextPct = getWeaponDurabilityPct(eqWeapon);
       if (eqWeapon.durability <= 0) {
@@ -2915,7 +3310,8 @@ export class AstroVoxEngine {
     spawnOrigin.y -= 0.14;
 
     const calibrationMult = this.weaponTier >= 2 ? 1.2 : 1.0;
-    const perPelletDamage = eqWeapon.damage * calibrationMult * (isCrit ? eqWeapon.critMult : 1.0);
+    const fedDmgMult = this.getCrossBubbleBonuses().federacaoDamageMult;
+    const perPelletDamage = eqWeapon.damage * calibrationMult * fedDmgMult * (isCrit ? eqWeapon.critMult : 1.0);
     const boltRadius =
       eqWeapon.archetype === 'launcher'
         ? 0.2
@@ -3009,6 +3405,7 @@ export class AstroVoxEngine {
       return false;
     }
     this.waterCollectCooldown = 1.05;
+    this.tutorialFlags.collectedWater = true;
     this.audio.playDrink();
     this.particles.burst(this.playerPos.x, this.playerPos.y + 0.65, this.playerPos.z, '#38bdf8', 8);
     this.recordMissionProgress('collect_water', 1);
@@ -3333,6 +3730,7 @@ export class AstroVoxEngine {
       targetCount: tpl.targetCount,
       acceptedAt: Date.now(),
     });
+    this.tutorialFlags.acceptedFactionMission = true;
     this.audio.playCraft();
     this.saveFullAutoSave(true);
     this.showBanner(`Missão aceita (${ALL_FACTIONS[tpl.factionId].shortName}): "${tpl.title}"!`);
@@ -3409,6 +3807,7 @@ export class AstroVoxEngine {
     } else {
       this.tradeCargo[commodityId] = { qty: count, avgCost: quote.buyPrice };
     }
+    this.tutorialFlags.tradedCommodity = true;
     this.recordMissionProgress('trade_buy', count);
     this.audio.playCraft();
     this.saveProgressionPersistence();
@@ -3779,7 +4178,18 @@ export class AstroVoxEngine {
       this.addItem(specialToItemId(recipe.outputConsumable), recipe.outputCount);
       const specMeta = SPECIAL_ITEM_DEFS[recipe.outputConsumable];
       this.audio.playCraft();
-      this.showBanner(`Fabricado: +${recipe.outputCount} ${specMeta.name} (plante em Regolito ou Hidroponia com E / Botão Dir.).`);
+      this.showBanner(`Fabricado: +${recipe.outputCount} ${specMeta.name} (plante em Terra Arada, Regolito ou Hidroponia!).`);
+    } else if (recipe.outputConsumable) {
+      this.addItem(specialToItemId(recipe.outputConsumable), recipe.outputCount);
+      const specMeta = SPECIAL_ITEM_DEFS[recipe.outputConsumable];
+      this.audio.playCraft();
+      this.showBanner(
+        recipe.outputConsumable === 'farm_hoe'
+          ? 'Enxada de Titânio criada! Botão Direito sobre Regolito para arar a terra (+40% crescimento).'
+          : recipe.outputConsumable === 'watering_can'
+            ? 'Regador Agrícola criado! Rega 3×3 sem gastar garrafas e recarrega de graça em qualquer lago.'
+            : `Fabricado: +${recipe.outputCount} ${specMeta?.name || recipe.name}!`,
+      );
     } else if (recipe.outputBlock) {
       this.addBlock(recipe.outputBlock, recipe.outputCount);
       this.assignHotbarBlock(recipe.outputBlock);
@@ -3789,7 +4199,17 @@ export class AstroVoxEngine {
           ? 'Bancada de Fabricação criada! Posicione no chão e pressione E / Botão Direito nela.'
           : recipe.outputBlock === BlockId.STORAGE_CRATE
             ? 'Baú de Armazenamento criado! Posicione na base para guardar itens e Angelitas.'
-            : `Fabricado: +${recipe.outputCount} ${recipe.name}`,
+            : recipe.outputBlock === BlockId.SHIPPING_BIN
+              ? 'Caixa de Expedição criada! Posicione na fazenda e pressione E para vender sua produção.'
+              : recipe.outputBlock === BlockId.ARTISAN_KEG
+                ? 'Barril Artesanal criado! Posicione na fazenda para fermentar Vinhos, Queijos e Óleo de Trufa.'
+                : recipe.outputBlock === BlockId.SPRINKLER
+                  ? 'Aspersor 3×3 criado! Posicione no centro das lavouras para irrigação automática.'
+                  : recipe.outputBlock === BlockId.IRIDIUM_SPRINKLER
+                    ? 'Aspersor de Irídio 5×5 criado! Irriga 24 blocos ao redor e acelera o crescimento.'
+                    : recipe.outputBlock === BlockId.SCARECROW
+                      ? 'Espantalho Orbital criado! Protege lavouras em 8 blocos e aumenta a qualidade das colheitas.'
+                      : `Fabricado: +${recipe.outputCount} ${recipe.name}`,
       );
     }
 
@@ -4072,14 +4492,22 @@ export class AstroVoxEngine {
       this.showBanner('Tanque de Combustível Orbital já está cheio!');
       return false;
     }
+    const fuelSaveChance = this.getCrossBubbleBonuses().consorcioFuelSaveChance;
+    let savedCell = false;
     if (this.gameMode !== 'creative') {
-      this.removeItem(specialToItemId('orbital_fuel'), 1);
+      if (fuelSaveChance > 0 && Math.random() < fuelSaveChance) {
+        savedCell = true;
+      } else {
+        this.removeItem(specialToItemId('orbital_fuel'), 1);
+      }
     }
     this.activeShip.orbitalFuel = Math.min(this.activeShip.maxOrbitalFuel, this.activeShip.orbitalFuel + 50);
     this.audio.playCellReload();
     this.saveModularShipPersistence();
     this.showBanner(
-      `Combustível Orbital abastecido (${Math.round(this.activeShip.orbitalFuel)}/${this.activeShip.maxOrbitalFuel})!`,
+      savedCell
+        ? `Logística CMO economizou 1 Combustível Orbital! Tanque: ${Math.round(this.activeShip.orbitalFuel)}/${this.activeShip.maxOrbitalFuel}.`
+        : `Combustível Orbital abastecido (${Math.round(this.activeShip.orbitalFuel)}/${this.activeShip.maxOrbitalFuel})!`,
     );
     this.emitHud();
     return true;
@@ -4104,14 +4532,22 @@ export class AstroVoxEngine {
       this.showBanner('Tanque de Combustível de Salto já está cheio!');
       return false;
     }
+    const fuelSaveChance = this.getCrossBubbleBonuses().consorcioFuelSaveChance;
+    let savedCell = false;
     if (this.gameMode !== 'creative') {
-      this.removeItem(specialToItemId('jump_fuel'), 1);
+      if (fuelSaveChance > 0 && Math.random() < fuelSaveChance) {
+        savedCell = true;
+      } else {
+        this.removeItem(specialToItemId('jump_fuel'), 1);
+      }
     }
     this.activeShip.jumpFuel = Math.min(this.activeShip.maxJumpFuel, this.activeShip.jumpFuel + 2);
     this.audio.playCellReload();
     this.saveModularShipPersistence();
     this.showBanner(
-      `Combustível de Salto carregado (${this.activeShip.jumpFuel}/${this.activeShip.maxJumpFuel})!`,
+      savedCell
+        ? `Logística CMO economizou 1 Célula de Salto! Tanque: ${this.activeShip.jumpFuel}/${this.activeShip.maxJumpFuel}.`
+        : `Combustível de Salto carregado (${this.activeShip.jumpFuel}/${this.activeShip.maxJumpFuel})!`,
     );
     this.emitHud();
     return true;
@@ -4382,6 +4818,9 @@ export class AstroVoxEngine {
     for (const crop of this.cropEntities.values()) {
       crop.group.visible = !isOrbit;
     }
+    for (const animal of this.farmAnimalEntities.values()) {
+      animal.group.visible = !isOrbit;
+    }
     if (this.orbitalSpace) this.orbitalSpace.group.visible = isOrbit;
     if (this.orbitalStation) this.orbitalStation.group.visible = isOrbit;
     for (const site of this.orbitalSiteVisuals) {
@@ -4433,6 +4872,7 @@ export class AstroVoxEngine {
     this.clearProjectiles();
 
     this.playfield = 'orbit';
+    this.tutorialFlags.enteredOrbit = true;
     if (!this.orbitalSpace) {
       this.orbitalSpace = createOrbitalSpaceScene(PLANETS[this.planetId]);
       this.scene.add(this.orbitalSpace.group);
@@ -4605,7 +5045,9 @@ export class AstroVoxEngine {
         );
         return;
       }
-      this.activeShip.jumpFuel -= jumpCost;
+      const saveChance = this.getCrossBubbleBonuses().consorcioFuelSaveChance;
+      const savedUnits = saveChance > 0 && Math.random() < saveChance ? 1 : 0;
+      this.activeShip.jumpFuel = Math.max(0, this.activeShip.jumpFuel - Math.max(0, jumpCost - savedUnits));
       this.saveModularShipPersistence();
     }
 
@@ -5274,6 +5716,16 @@ export class AstroVoxEngine {
       this.callbacks.onOpenPowerGrid();
       return true;
     }
+    if (this.currentTarget.blockId === BlockId.SHIPPING_BIN && this.callbacks.onOpenFarm) {
+      this.exitPointerLock();
+      this.callbacks.onOpenFarm('shipping');
+      return true;
+    }
+    if (this.currentTarget.blockId === BlockId.ARTISAN_KEG && this.callbacks.onOpenFarm) {
+      this.exitPointerLock();
+      this.callbacks.onOpenFarm('artisan');
+      return true;
+    }
     return false;
   }
 
@@ -5330,7 +5782,11 @@ export class AstroVoxEngine {
 
   /** Water Electrolyzer: uses stored Grid kWh + Water to synthesize Purified Water, Energy Cells, or Hydrogen Orbital Fuel */
   public runElectrolyzer(output: 'water' | 'energy_cell' | 'orbital_fuel'): boolean {
-    const costKwh = output === 'water' ? 12 : output === 'energy_cell' ? 18 : 24;
+    const baseCostKwh = output === 'water' ? 12 : output === 'energy_cell' ? 18 : 24;
+    const costKwh = Math.max(
+      4,
+      Math.round(baseCostKwh * this.getCrossBubbleBonuses().sindicatoElectroCostMult),
+    );
     if (this.gameMode !== 'creative' && this.gridBatteryKwh < costKwh) {
       this.audio.playTierDeny();
       this.showBanner(`Bateria da Rede insuficiente! Necessário ${costKwh} kWh (atual: ${Math.floor(this.gridBatteryKwh)} kWh).`);
@@ -6389,20 +6845,124 @@ export class AstroVoxEngine {
     }
   }
 
+  private resetFarmStateForNewGame() {
+    this.plantedCrops.clear();
+    this.farmAnimals.clear();
+    this.farmPantry.clear();
+    this.artisanMachines.clear();
+    this.farmCalendar = createDefaultFarmCalendar();
+    this.ensureStarterHomesteadKeg();
+    this.rebuildPlanetCropMeshes();
+    this.saveCropsPersistence();
+  }
+
+  private ensureStarterHomesteadKeg() {
+    if (!this.artisanMachines.has('homestead-keg-1')) {
+      this.artisanMachines.set('homestead-keg-1', {
+        id: 'homestead-keg-1',
+        planetId: 'kepler',
+        x: 0,
+        y: 0,
+        z: 0,
+        inputProduceId: null,
+        outputProduceId: null,
+        outputQuality: 'normal',
+        progress: 0,
+        durationSec: 45,
+      });
+    }
+  }
+
+  private syncPlanetArtisanKegsFromWorld() {
+    if (!this.world) return;
+    this.ensureStarterHomesteadKeg();
+    for (const rawKey of this.world.artisanKegs) {
+      const [xs, ys, zs] = rawKey.split(',');
+      const x = Number(xs);
+      const y = Number(ys);
+      const z = Number(zs);
+      const id = `keg:${this.planetId}:${x},${y},${z}`;
+      if (!this.artisanMachines.has(id)) {
+        this.artisanMachines.set(id, {
+          id,
+          planetId: this.planetId,
+          x,
+          y,
+          z,
+          inputProduceId: null,
+          outputProduceId: null,
+          outputQuality: 'normal',
+          progress: 0,
+          durationSec: 45,
+        });
+      }
+    }
+  }
+
   private loadCropsPersistence() {
     try {
       const raw = localStorage.getItem(CROPS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        this.plantedCrops.clear();
-        for (const item of parsed) {
-          const clean = sanitizePlantedCrop(item);
-          if (clean) this.plantedCrops.set(clean.key, clean);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.plantedCrops.clear();
+          for (const item of parsed) {
+            const clean = sanitizePlantedCrop(item);
+            if (clean) this.plantedCrops.set(clean.key, clean);
+          }
         }
       }
+      const rawFarm = localStorage.getItem(FARM_STATE_STORAGE_KEY);
+      if (rawFarm) {
+        const parsedFarm = JSON.parse(rawFarm) as {
+          calendar?: unknown;
+          animals?: unknown[];
+          artisanMachines?: unknown[];
+          pantry?: unknown[];
+        };
+        if (parsedFarm && typeof parsedFarm === 'object') {
+          this.farmCalendar = sanitizeFarmCalendar(parsedFarm.calendar);
+          if (Array.isArray(parsedFarm.animals)) {
+            this.farmAnimals.clear();
+            for (const a of parsedFarm.animals) {
+              const cleanA = sanitizeFarmAnimal(a);
+              if (cleanA) this.farmAnimals.set(cleanA.id, cleanA);
+            }
+          }
+          if (Array.isArray(parsedFarm.artisanMachines)) {
+            this.artisanMachines.clear();
+            for (const m of parsedFarm.artisanMachines) {
+              const cleanM = sanitizeArtisanMachine(m);
+              if (cleanM) this.artisanMachines.set(cleanM.id, cleanM);
+            }
+          }
+          if (Array.isArray(parsedFarm.pantry)) {
+            this.farmPantry.clear();
+            for (const p of parsedFarm.pantry) {
+              if (!p || typeof p !== 'object') continue;
+              const obj = p as Record<string, unknown>;
+              if (
+                typeof obj.produceId === 'string' &&
+                obj.produceId in FARM_PRODUCE_DEFS &&
+                Number(obj.count) > 0
+              ) {
+                const q: CropQuality =
+                  obj.quality === 'silver' || obj.quality === 'gold' || obj.quality === 'iridium'
+                    ? obj.quality
+                    : 'normal';
+                this.farmPantry.set(`${obj.produceId}:${q}`, {
+                  produceId: obj.produceId as FarmProduceId,
+                  quality: q,
+                  count: Math.trunc(Number(obj.count)),
+                });
+              }
+            }
+          }
+        }
+      }
+      this.ensureStarterHomesteadKeg();
     } catch {
-      // Ignore storage errors
+      this.ensureStarterHomesteadKeg();
     }
   }
 
@@ -6411,6 +6971,15 @@ export class AstroVoxEngine {
       localStorage.setItem(
         CROPS_STORAGE_KEY,
         JSON.stringify(Array.from(this.plantedCrops.values())),
+      );
+      localStorage.setItem(
+        FARM_STATE_STORAGE_KEY,
+        JSON.stringify({
+          calendar: this.farmCalendar,
+          animals: Array.from(this.farmAnimals.values()),
+          artisanMachines: Array.from(this.artisanMachines.values()),
+          pantry: Array.from(this.farmPantry.values()),
+        }),
       );
       this.cropDirty = false;
     } catch {
@@ -6441,6 +7010,90 @@ export class AstroVoxEngine {
       this.scene.add(ent.group);
       this.cropEntities.set(crop.key, ent);
     }
+
+    this.rebuildPlanetFarmAnimalMeshes();
+    this.syncPlanetArtisanKegsFromWorld();
+  }
+
+  private rebuildPlanetFarmAnimalMeshes() {
+    for (const ent of this.farmAnimalEntities.values()) {
+      this.scene.remove(ent.group);
+      ent.dispose();
+    }
+    this.farmAnimalEntities.clear();
+
+    for (const animal of this.farmAnimals.values()) {
+      if (animal.planetId !== this.planetId) continue;
+      const ent = createFarmAnimalModel(animal);
+      ent.group.visible = this.playfield === 'planet';
+      this.scene.add(ent.group);
+      this.farmAnimalEntities.set(animal.id, ent);
+    }
+  }
+
+  private addFarmProduceToPantry(produceId: FarmProduceId, quality: CropQuality, count: number) {
+    if (count <= 0) return;
+    const key = `${produceId}:${quality}`;
+    const existing = this.farmPantry.get(key);
+    if (existing) {
+      existing.count += count;
+    } else {
+      this.farmPantry.set(key, { produceId, quality, count });
+    }
+  }
+
+  private removeFarmProduceFromPantry(produceId: FarmProduceId, quality: CropQuality, count: number): boolean {
+    const key = `${produceId}:${quality}`;
+    const existing = this.farmPantry.get(key);
+    if (!existing || existing.count < count) return false;
+    existing.count -= count;
+    if (existing.count <= 0) {
+      this.farmPantry.delete(key);
+    }
+    return true;
+  }
+
+  private addFarmXp(amount: number) {
+    if (amount <= 0) return;
+    this.farmCalendar.farmXp += amount;
+    while (this.farmCalendar.farmLevel < 10) {
+      const needed = getFarmXpForNextLevel(this.farmCalendar.farmLevel);
+      if (this.farmCalendar.farmXp < needed) break;
+      this.farmCalendar.farmXp -= needed;
+      this.farmCalendar.farmLevel += 1;
+      this.audio.playShipComplete();
+      this.showBanner(
+        `Nível de Fazendeiro ${this.farmCalendar.farmLevel}! Maior qualidade nas colheitas e bônus de venda na Caixa de Expedição!`,
+      );
+    }
+  }
+
+  private isCropCoveredBySprinkler(crop: PlantedCropData): { covered: boolean; iridium: boolean } {
+    for (const rawKey of this.world.iridiumSprinklers) {
+      const [xs, ys, zs] = rawKey.split(',');
+      const dx = Math.abs(crop.x - Number(xs));
+      const dy = Math.abs(crop.y - Number(ys));
+      const dz = Math.abs(crop.z - Number(zs));
+      if (dx <= 2 && dz <= 2 && dy <= 2) return { covered: true, iridium: true };
+    }
+    for (const rawKey of this.world.sprinklers) {
+      const [xs, ys, zs] = rawKey.split(',');
+      const dx = Math.abs(crop.x - Number(xs));
+      const dy = Math.abs(crop.y - Number(ys));
+      const dz = Math.abs(crop.z - Number(zs));
+      if (dx <= 1 && dz <= 1 && dy <= 2) return { covered: true, iridium: false };
+    }
+    return { covered: false, iridium: false };
+  }
+
+  private isCropProtectedByScarecrow(crop: PlantedCropData): boolean {
+    if (!this.world) return false;
+    return this.world.isNearBlockSet(this.world.scarecrows, crop.x + 0.5, crop.y, crop.z + 0.5, 8.5);
+  }
+
+  private isCropInSeason(crop: PlantedCropData): boolean {
+    if (crop.onHydroponics) return true; // Hydroponics = Stardew Greenhouse!
+    return CROP_DEFS[crop.cropId].seasons.includes(this.farmCalendar.season);
   }
 
   private isCropAutoIrrigated(crop: PlantedCropData): boolean {
@@ -6450,6 +7103,14 @@ export class AstroVoxEngine {
       crop.onHydroponics = true;
       return true;
     }
+    if (soilBlock === BlockId.FARMLAND) {
+      crop.onFarmland = true;
+    }
+    if (this.farmCalendar.weather === 'rain') {
+      return true;
+    }
+    const spr = this.isCropCoveredBySprinkler(crop);
+    if (spr.covered) return true;
     if (this.world.isNearWater(crop.x + 0.5, crop.y - 0.5, crop.z + 0.5, 4.8)) {
       return true;
     }
@@ -6460,12 +7121,32 @@ export class AstroVoxEngine {
   }
 
   private updateCrops(dt: number, isNight: boolean) {
+    // Advance Stardew Farm Calendar (1 farm day every 240s of active gameplay, or manually via "Dormir")
+    this.farmCalendar.dayProgressAcc += dt;
+    if (this.farmCalendar.dayProgressAcc >= 240) {
+      this.farmCalendar.dayProgressAcc = 0;
+      this.advanceFarmDay(true);
+    }
+
+    // Artisan Kegs ferment continuously even while exploring other planets or orbit!
+    this.updateArtisanMachines(dt);
+
     if (this.playfield !== 'planet') {
       this.targetedCrop = null;
+      this.targetedAnimal = null;
       return;
     }
 
     const nowSec = performance.now() * 0.001;
+    const levelSpeedBonus = 1 + (this.farmCalendar.farmLevel - 1) * 0.04;
+    const powerFarmSpeedMult = this.getCrossBubbleBonuses().powerToFarmSpeedMult;
+    const weatherMult =
+      this.farmCalendar.weather === 'starbreeze'
+        ? 1.25
+        : this.farmCalendar.weather === 'sunny' && !isNight
+          ? 1.15
+          : 1.0;
+
     for (const crop of this.plantedCrops.values()) {
       if (crop.planetId !== this.planetId) continue;
 
@@ -6476,16 +7157,31 @@ export class AstroVoxEngine {
       }
 
       const def = CROP_DEFS[crop.cropId];
-      if (crop.progress < 1) {
+      const inSeason = this.isCropInSeason(crop);
+      const winterDormant =
+        this.farmCalendar.season === 'winter' && !inSeason && !crop.onHydroponics;
+
+      if (crop.progress < 1 && !winterDormant) {
         const hasLight =
           !isNight ||
           crop.onHydroponics ||
           this.world.isNearBlockSet(this.world.lamps, crop.x + 0.5, crop.y + 0.5, crop.z + 0.5, 7.5);
+        const spr = this.isCropCoveredBySprinkler(crop);
+        const gridBoost = crop.onHydroponics || spr.covered || crop.onFarmland ? powerFarmSpeedMult : 1.0;
         const speedMult =
-          (effectiveWatered ? 2.15 : 0.85) *
-          (crop.onHydroponics ? 1.45 : 1.0) *
-          (hasLight ? 1.15 : 0.55);
-        crop.progress = Math.min(1, crop.progress + (dt * speedMult) / def.growthSeconds);
+          (effectiveWatered ? 2.15 : 0.78) *
+          (crop.onHydroponics ? 1.55 : crop.onFarmland ? 1.4 : 1.0) *
+          (inSeason ? 1.35 : 0.65) *
+          (crop.fertilizer === 'speed' ? 1.45 : 1.0) *
+          (spr.iridium ? 1.2 : 1.0) *
+          gridBoost *
+          weatherMult *
+          levelSpeedBonus *
+          (hasLight ? 1.15 : 0.6);
+
+        const baseDuration =
+          crop.hasHarvestedOnce && def.regrowSeconds ? def.regrowSeconds : def.growthSeconds;
+        crop.progress = Math.min(1, crop.progress + (dt * speedMult) / baseDuration);
         this.cropDirty = true;
       }
 
@@ -6503,6 +7199,7 @@ export class AstroVoxEngine {
       }
     }
 
+    this.updateFarmAnimals(dt, nowSec);
     this.updateTargetedCrop();
 
     if (this.cropDirty) {
@@ -6511,6 +7208,120 @@ export class AstroVoxEngine {
         this.cropSaveAcc = 0;
         this.saveCropsPersistence();
       }
+    }
+  }
+
+  private updateArtisanMachines(dt: number) {
+    const levelMult =
+      (1 + (this.farmCalendar.farmLevel - 1) * 0.05) *
+      this.getCrossBubbleBonuses().powerToFarmSpeedMult;
+    for (const m of this.artisanMachines.values()) {
+      if (m.inputProduceId && m.outputProduceId && m.progress < 1) {
+        m.progress = Math.min(1, m.progress + (dt * levelMult) / Math.max(10, m.durationSec));
+        this.cropDirty = true;
+      }
+    }
+  }
+
+  private updateFarmAnimals(dt: number, nowSec: number) {
+    let bestAnimal: FarmAnimalData | null = null;
+    let bestDist = 5.4;
+    this.camera.getWorldDirection(_vec3A);
+
+    for (const animal of this.farmAnimals.values()) {
+      if (animal.planetId !== this.planetId) continue;
+      const spec = FARM_ANIMAL_SPECS[animal.species];
+
+      // Produce progress (eggs, milk, wool, truffles)
+      if (!animal.produceReady) {
+        const hearts = getAnimalHearts(animal.friendship);
+        const speedMult = (animal.fedToday ? 2.2 : 0.75) * (1 + hearts * 0.14);
+        animal.produceProgress = Math.min(
+          1,
+          animal.produceProgress + (dt * speedMult) / spec.produceSeconds,
+        );
+        if (animal.produceProgress >= 1) {
+          animal.produceReady = true;
+        }
+        this.cropDirty = true;
+      }
+
+      const ent = this.farmAnimalEntities.get(animal.id);
+      if (!ent) continue;
+
+      // Gentle Stardew pasture wandering on surface
+      ent.wanderTimer -= dt;
+      if (ent.wanderTimer <= 0) {
+        ent.wanderTimer = 3.2 + Math.random() * 5.0;
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 2.0 + Math.random() * 5.5;
+        ent.targetX = animal.x + Math.cos(angle) * radius;
+        ent.targetZ = animal.z + Math.sin(angle) * radius;
+      }
+
+      const dx = ent.targetX - animal.x;
+      const dz = ent.targetZ - animal.z;
+      const distSq = dx * dx + dz * dz;
+      let isWalking = false;
+
+      if (distSq > 0.16) {
+        const dist = Math.sqrt(distSq);
+        const speed = animal.species === 'chicken' ? 1.35 : 0.95;
+        const step = Math.min(dist, speed * dt);
+        const nx = animal.x + (dx / dist) * step;
+        const nz = animal.z + (dz / dist) * step;
+        const groundY = this.world.getTerrainHeight(Math.floor(nx), Math.floor(nz)) + 1;
+        const blockBelow = this.world.getBlock(Math.floor(nx), groundY - 1, Math.floor(nz));
+        if (blockBelow !== BlockId.WATER && Math.abs(groundY - animal.y) <= 2.1) {
+          animal.x = nx;
+          animal.z = nz;
+          animal.y = THREE.MathUtils.lerp(animal.y, groundY, Math.min(1, dt * 8));
+          const targetYaw = Math.atan2(dx, dz);
+          let diff = targetYaw - ent.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          ent.yaw += diff * Math.min(1, dt * 6);
+          isWalking = true;
+        } else {
+          ent.targetX = animal.x;
+          ent.targetZ = animal.z;
+          ent.wanderTimer = 1.2;
+        }
+      }
+
+      updateFarmAnimalModel(ent, animal, nowSec, dt, isWalking);
+
+      // Ray-proximity aiming check so player can press E to pet/feed/collect in 3D!
+      if (!this.inShip && !this.inShipInterior) {
+        _vec3B.copy(ent.worldPos).sub(this.camera.position);
+        const proj = _vec3B.dot(_vec3A);
+        if (proj >= 0.4 && proj <= bestDist) {
+          const perpSq = _vec3B.lengthSq() - proj * proj;
+          if (perpSq <= 0.72) {
+            bestDist = proj;
+            bestAnimal = animal;
+          }
+        }
+      }
+    }
+
+    if (!bestAnimal) {
+      this.targetedAnimal = null;
+    } else {
+      const spec = FARM_ANIMAL_SPECS[bestAnimal.species];
+      this.targetedAnimal = {
+        id: bestAnimal.id,
+        name: bestAnimal.name,
+        species: bestAnimal.species,
+        speciesLabel: spec.name,
+        hearts: getAnimalHearts(bestAnimal.friendship),
+        pettedToday: bestAnimal.pettedToday,
+        fedToday: bestAnimal.fedToday,
+        produceReady: bestAnimal.produceReady,
+        produceName: spec.produceName,
+        producePct: Math.round(bestAnimal.produceProgress * 100),
+        accentColor: spec.accentColor,
+      };
     }
   }
 
@@ -6572,6 +7383,11 @@ export class AstroVoxEngine {
       mature: found.progress >= 1,
       watered: found.watered || found.onHydroponics,
       onHydroponics: found.onHydroponics,
+      onFarmland: Boolean(found.onFarmland),
+      fertilizer: found.fertilizer,
+      regrows: Boolean(def.regrowSeconds),
+      inSeason: this.isCropInSeason(found),
+      scarecrowProtected: this.isCropProtectedByScarecrow(found),
       accentColor: def.fruitColor,
     };
   }
@@ -6601,7 +7417,25 @@ export class AstroVoxEngine {
   private harvestCrop(crop: PlantedCropData): boolean {
     const def = CROP_DEFS[crop.cropId];
     const summary: string[] = [];
+    const scarecrowProtected = this.isCropProtectedByScarecrow(crop);
+    const inSeason = this.isCropInSeason(crop);
 
+    // 1) Stardew Quality Produce stored in Farm Pantry (ready for Shipping Bin or Artisan Keg!)
+    const quality = rollHarvestQuality({
+      farmLevel: this.farmCalendar.farmLevel,
+      fertilizer: crop.fertilizer,
+      scarecrowProtected,
+      inSeason,
+      weather: this.farmCalendar.weather,
+    });
+    const yieldCount =
+      def.harvestYieldMin +
+      Math.floor(Math.random() * Math.max(1, def.harvestYieldMax - def.harvestYieldMin + 1));
+    this.addFarmProduceToPantry(def.produceId, quality, yieldCount);
+    const qMeta = QUALITY_META[quality];
+    summary.push(`+${yieldCount} ${def.shortName}${qMeta.stars ? ` ${qMeta.stars}` : ''}`);
+
+    // 2) Survival resources (blocks & consumables)
     if (def.harvestBlocks) {
       for (const b of def.harvestBlocks) {
         this.addBlock(b.block, b.count);
@@ -6614,26 +7448,46 @@ export class AstroVoxEngine {
         summary.push(`+${sp.count} ${SPECIAL_ITEM_DEFS[sp.item].shortName}`);
       }
     }
+
     const seedBonus =
       def.seedReturnMin +
       Math.floor(Math.random() * Math.max(1, def.seedReturnMax - def.seedReturnMin + 1));
-    this.addItem(specialToItemId(def.seedId), seedBonus);
-    summary.push(`+${seedBonus} Semente`);
-
-    this.plantedCrops.delete(crop.key);
-    const ent = this.cropEntities.get(crop.key);
-    if (ent) {
-      this.scene.remove(ent.group);
-      ent.dispose();
-      this.cropEntities.delete(crop.key);
+    if (seedBonus > 0) {
+      this.addItem(specialToItemId(def.seedId), seedBonus);
+      summary.push(`+${seedBonus} Sem.`);
     }
 
+    // 3) Regrowth vs single-harvest removal
+    const regrows = Boolean(def.regrowSeconds);
+    if (regrows) {
+      crop.progress = 0.22;
+      crop.hasHarvestedOnce = true;
+      const ent = this.cropEntities.get(crop.key);
+      if (ent) {
+        updateCropVisualModel(ent, getCropStage(crop.progress), crop.watered || crop.onHydroponics);
+      }
+    } else {
+      this.plantedCrops.delete(crop.key);
+      const ent = this.cropEntities.get(crop.key);
+      if (ent) {
+        this.scene.remove(ent.group);
+        ent.dispose();
+        this.cropEntities.delete(crop.key);
+      }
+    }
+
+    this.farmCalendar.totalHarvests += 1;
+    this.addFarmXp(Math.round(16 + def.baseSellPrice * 0.08));
     this.particles.burst(crop.x + 0.5, crop.y + 0.45, crop.z + 0.5, def.fruitColor, 18);
     this.audio.playLootOpen();
     this.targetedCrop = null;
     this.recordMissionProgress('harvest_crops', 1);
     this.saveCropsPersistence();
-    this.showBanner(`Colheita de ${def.shortName}: ${summary.join(' · ')}!`);
+    this.showBanner(
+      regrows
+        ? `Colheita: ${summary.join(' · ')} (rebrota automaticamente! Guarde/venda em U)`
+        : `Colheita: ${summary.join(' · ')} (salvo na Despensa da Fazenda U!)`,
+    );
     this.emitHud();
     return true;
   }
@@ -6643,10 +7497,20 @@ export class AstroVoxEngine {
       this.showBanner(`${CROP_DEFS[crop.cropId].shortName} já está irrigada (${Math.round(crop.progress * 100)}%).`);
       return false;
     }
+    // Prefer Watering Can if player has one with water charges!
+    const hasCan =
+      this.gameMode === 'creative' ||
+      countItemInSlots(this.slots, specialToItemId('watering_can')) > 0;
+    if (hasCan && (this.gameMode === 'creative' || this.farmCalendar.wateringCanWater > 0)) {
+      return this.waterAreaWithCan(crop.x, crop.y, crop.z);
+    }
+
     if (this.gameMode !== 'creative') {
       if (this.waterCount <= 0) {
         this.audio.playTierDeny();
-        this.showBanner('Sem Garrafa de Água para regar! Colete água em lagos (E) ou plante próximo à água/Hidroponia.');
+        this.showBanner(
+          'Sem água! Fabrique um Regador Agrícola (C), colete em lagos (E) ou use Aspersores!',
+        );
         return false;
       }
       this.removeItem(specialToItemId('water'), 1, preferredSlot);
@@ -6659,20 +7523,177 @@ export class AstroVoxEngine {
     this.particles.burst(crop.x + 0.5, crop.y + 0.35, crop.z + 0.5, '#38bdf8', 12);
     this.audio.playDrink();
     this.saveCropsPersistence();
-    this.showBanner(`${CROP_DEFS[crop.cropId].shortName} regada! Crescimento acelerado em 2.5×.`);
+    this.showBanner(`${CROP_DEFS[crop.cropId].shortName} regada! Crescimento acelerado em 2.2×.`);
+    this.emitHud();
+    return true;
+  }
+
+  private tillSoilWithHoe(): boolean {
+    if (this.playfield !== 'planet' || !this.currentTarget) {
+      this.showBanner('Mire no chão de Regolito para arar a terra com a Enxada!');
+      return false;
+    }
+    const { x, y, z, blockId } = this.currentTarget;
+    if (blockId === BlockId.FARMLAND) {
+      this.showBanner('Este bloco já é Terra Arada! Plante sementes diretamente nele.');
+      return false;
+    }
+    if (blockId !== BlockId.REGOLITH) {
+      this.audio.playTierDeny();
+      this.showBanner('A Enxada ara apenas blocos de Regolito (solo natural)!');
+      return false;
+    }
+    if (this.world.getBlock(x, y + 1, z) !== BlockId.AIR) {
+      this.audio.playTierDeny();
+      this.showBanner('Remova o bloco acima antes de arar o solo!');
+      return false;
+    }
+    if (this.world.setBlock(x, y, z, BlockId.FARMLAND, true)) {
+      this.tutorialFlags.tilledOrPlanted = true;
+      this.audio.playBlockPlace();
+      this.particles.burst(x + 0.5, y + 1.05, z + 0.5, '#8b5e3c', 12);
+      if (this.isOnlineRoom && this.connected) {
+        this.coop.sendBlockSet(this.planetId, x, y, z, BlockId.FARMLAND);
+      }
+      this.showBanner('Terra Arada preparada (+40% velocidade de crescimento)! Plante suas sementes.');
+      this.emitHud();
+      return true;
+    }
+    return false;
+  }
+
+  private waterAreaWithCan(cx: number, cy: number, cz: number): boolean {
+    if (this.gameMode !== 'creative' && this.farmCalendar.wateringCanWater <= 0) {
+      this.audio.playTierDeny();
+      this.showBanner('Regador vazio (0/24)! Clique direito olhando para água/lago para recarregar grátis.');
+      return false;
+    }
+    let wateredNow = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const k = makeCropKey(this.planetId, cx + dx, cy + dy, cz + dz);
+          const c = this.plantedCrops.get(k);
+          if (c && !c.watered) {
+            c.watered = true;
+            const ent = this.cropEntities.get(k);
+            if (ent) updateCropVisualModel(ent, getCropStage(c.progress), true);
+            this.particles.burst(c.x + 0.5, c.y + 0.35, c.z + 0.5, '#38bdf8', 8);
+            wateredNow++;
+          }
+        }
+      }
+    }
+    if (wateredNow === 0) {
+      this.showBanner(
+        `Nenhuma plantação seca na área 3×3! Regador: ${this.farmCalendar.wateringCanWater}/${this.farmCalendar.wateringCanMax}.`,
+      );
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      this.farmCalendar.wateringCanWater = Math.max(0, this.farmCalendar.wateringCanWater - 1);
+    }
+    this.audio.playDrink();
+    this.saveCropsPersistence();
+    this.showBanner(
+      `Regador 3×3 irrigou ${wateredNow} planta${wateredNow > 1 ? 's' : ''}! Restante: ${this.farmCalendar.wateringCanWater}/${this.farmCalendar.wateringCanMax}.`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  private useWateringCanAction(): boolean {
+    const aimingWater =
+      this.canCollectWater ||
+      this.inWater ||
+      this.currentTarget?.blockId === BlockId.WATER;
+    if (aimingWater) {
+      this.farmCalendar.wateringCanWater = this.farmCalendar.wateringCanMax;
+      this.audio.playWaterSplash(false);
+      this.saveCropsPersistence();
+      this.showBanner(
+        `Regador Agrícola recarregado (${this.farmCalendar.wateringCanMax}/${this.farmCalendar.wateringCanMax})!`,
+      );
+      this.emitHud();
+      return true;
+    }
+    if (this.targetedCrop) {
+      const c = this.plantedCrops.get(this.targetedCrop.key);
+      if (c) return this.waterAreaWithCan(c.x, c.y, c.z);
+    }
+    if (this.currentTarget) {
+      return this.waterAreaWithCan(
+        this.currentTarget.x,
+        this.currentTarget.y + 1,
+        this.currentTarget.z,
+      );
+    }
+    this.showBanner('Mire em plantações para regar 3×3 ou em um lago para encher o Regador!');
+    return false;
+  }
+
+  private applyFertilizerToTarget(
+    fertId: 'fertilizer_speed' | 'fertilizer_quality',
+    preferredSlot?: number,
+  ): boolean {
+    let crop: PlantedCropData | null = null;
+    if (this.targetedCrop) {
+      crop = this.plantedCrops.get(this.targetedCrop.key) ?? null;
+    } else if (this.currentTarget) {
+      crop =
+        this.plantedCrops.get(
+          makeCropKey(
+            this.planetId,
+            this.currentTarget.x,
+            this.currentTarget.y + 1,
+            this.currentTarget.z,
+          ),
+        ) ?? null;
+    }
+    if (!crop) {
+      this.showBanner('Mire em uma plantação para aplicar o fertilizante!');
+      return false;
+    }
+    const kind = fertId === 'fertilizer_speed' ? 'speed' : 'quality';
+    if (crop.fertilizer === kind) {
+      this.showBanner('Esta plantação já possui este fertilizante aplicado!');
+      return false;
+    }
+    if (this.gameMode !== 'creative') {
+      this.removeItem(specialToItemId(fertId), 1, preferredSlot);
+    }
+    crop.fertilizer = kind;
+    this.particles.burst(
+      crop.x + 0.5,
+      crop.y + 0.35,
+      crop.z + 0.5,
+      kind === 'speed' ? '#84cc16' : '#c084fc',
+      14,
+    );
+    this.audio.playCraft();
+    this.saveCropsPersistence();
+    this.showBanner(
+      kind === 'speed'
+        ? `Solo-Rápido aplicado em ${CROP_DEFS[crop.cropId].shortName} (+45% velocidade)!`
+        : `Húmus Estelar aplicado em ${CROP_DEFS[crop.cropId].shortName} (+alta chance Ouro/Irídio)!`,
+    );
     this.emitHud();
     return true;
   }
 
   private plantSeedOnTarget(seedId: SeedItemId, preferredSlot?: number): boolean {
     if (this.playfield !== 'planet' || !this.currentTarget) {
-      this.showBanner('Mire no topo de um bloco de Regolito (solo) ou Hidroponia para plantar!');
+      this.showBanner('Mire no topo de Terra Arada, Regolito ou Hidroponia para plantar!');
       return false;
     }
     const soilId = this.currentTarget.blockId;
-    if (soilId !== BlockId.REGOLITH && soilId !== BlockId.HYDROPONICS) {
+    if (
+      soilId !== BlockId.FARMLAND &&
+      soilId !== BlockId.REGOLITH &&
+      soilId !== BlockId.HYDROPONICS
+    ) {
       this.audio.playTierDeny();
-      this.showBanner('Plante apenas sobre Regolito (solo natural) ou Módulo de Hidroponia!');
+      this.showBanner('Plante sobre Terra Arada (Enxada), Regolito ou Estufa Hidropônica!');
       return false;
     }
 
@@ -6698,6 +7719,7 @@ export class AstroVoxEngine {
     }
 
     const onHydroponics = soilId === BlockId.HYDROPONICS;
+    const onFarmland = soilId === BlockId.FARMLAND;
     const crop: PlantedCropData = {
       key,
       planetId: this.planetId,
@@ -6708,6 +7730,9 @@ export class AstroVoxEngine {
       progress: 0,
       watered: onHydroponics,
       onHydroponics,
+      onFarmland,
+      fertilizer: 'none',
+      hasHarvestedOnce: false,
       plantedAt: Date.now(),
     };
     if (this.isCropAutoIrrigated(crop)) {
@@ -6722,10 +7747,13 @@ export class AstroVoxEngine {
     this.particles.burst(cx + 0.5, cy + 0.25, cz + 0.5, def.fruitColor, 10);
     this.audio.playBlockPlace();
     this.saveCropsPersistence();
+    const inSeason = this.isCropInSeason(crop);
     this.showBanner(
-      crop.watered
-        ? `${def.shortName} plantado (irrigação automática ativa)!`
-        : `${def.shortName} plantado! Regue com Água (E) ou plante perto de água/Hidroponia para crescer mais rápido.`,
+      !inSeason && this.farmCalendar.season === 'winter'
+        ? `${def.shortName} plantado (Inverno: dormente ao ar livre! Use Hidroponia para estufa).`
+        : crop.watered
+          ? `${def.shortName} plantado${onFarmland ? ' em Terra Arada (+40%)' : ''} · irrigação ativa!`
+          : `${def.shortName} plantado! Regue com Regador/Água (E) ou instale Aspersores.`,
     );
     this.emitHud();
     return true;
@@ -6746,10 +7774,491 @@ export class AstroVoxEngine {
       return this.waterCrop(crop, prefSlot);
     }
     const def = CROP_DEFS[crop.cropId];
+    const fertLabel =
+      crop.fertilizer === 'speed'
+        ? ' · Solo-Rápido'
+        : crop.fertilizer === 'quality'
+          ? ' · Húmus Estelar'
+          : '';
     this.showBanner(
-      `${def.shortName}: ${Math.round(crop.progress * 100)}% crescido (${crop.onHydroponics ? 'Hidroponia' : 'Irrigado'}).`,
+      `${def.shortName}: ${Math.round(crop.progress * 100)}% (${crop.onHydroponics ? 'Estufa' : crop.onFarmland ? 'Terra Arada' : 'Solo'}${fertLabel}).`,
     );
     return true;
+  }
+
+  // ==================== STARDEW RANCHING, ARTISAN & SHIPPING API ====================
+
+  public buyFarmSeed(cropId: CropId, qty = 1): boolean {
+    const def = CROP_DEFS[cropId];
+    if (!def) return false;
+    const count = Math.max(1, Math.min(20, Math.trunc(qty)));
+    const buyMult = this.getCrossBubbleBonuses().colonosFarmBuyMult;
+    const unitCost = Math.max(1, Math.round(def.seedBuyPrice * buyMult));
+    const totalCost = this.gameMode === 'creative' ? 0 : unitCost * count;
+    if (this.credits < totalCost) {
+      this.audio.playTierDeny();
+      this.showBanner(`Créditos insuficientes! Precisa de ${totalCost} CR para ${count}× Semente de ${def.shortName}.`);
+      return false;
+    }
+    const seedItem = specialToItemId(def.seedId);
+    const testSlots = cloneSlots(this.slots);
+    if (addItemToSlots(testSlots, seedItem, count) > 0) {
+      this.audio.playTierDeny();
+      this.showBanner('Inventário cheio! Libere espaço para receber as sementes.');
+      return false;
+    }
+    this.credits -= totalCost;
+    this.addItem(seedItem, count);
+    this.audio.playCraft();
+    this.showBanner(
+      `Comprado: +${count}× Semente de ${def.shortName}${totalCost > 0 ? ` (-${totalCost} CR${buyMult < 1 ? ' · Desc. OCL' : ''})` : ' (Criativo)'}!`,
+    );
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  public adoptFarmAnimal(species: FarmAnimalSpecies, customName?: string): boolean {
+    if (this.playfield !== 'planet') {
+      this.audio.playTierDeny();
+      this.showBanner('Desça à superfície de um planeta para adotar animais na sua fazenda!');
+      return false;
+    }
+    const spec = FARM_ANIMAL_SPECS[species];
+    if (!spec) return false;
+    const onPlanetCount = Array.from(this.farmAnimals.values()).filter(
+      (a) => a.planetId === this.planetId,
+    ).length;
+    if (onPlanetCount >= 16) {
+      this.audio.playTierDeny();
+      this.showBanner('Limite de 16 animais neste planeta atingido!');
+      return false;
+    }
+    const buyMult = this.getCrossBubbleBonuses().colonosFarmBuyMult;
+    const cost = this.gameMode === 'creative' ? 0 : Math.max(1, Math.round(spec.buyPrice * buyMult));
+    if (this.credits < cost) {
+      this.audio.playTierDeny();
+      this.showBanner(`Créditos insuficientes! ${spec.name} custa ${cost} CR.`);
+      return false;
+    }
+    this.credits -= cost;
+
+    const ang = Math.random() * Math.PI * 2;
+    const sx = this.playerPos.x + Math.cos(ang) * 2.8;
+    const sz = this.playerPos.z + Math.sin(ang) * 2.8;
+    const sy = this.world.getTerrainHeight(Math.floor(sx), Math.floor(sz)) + 1;
+
+    const defaultNames: Record<FarmAnimalSpecies, string[]> = {
+      chicken: ['Estrelinha', 'Cocó', 'Luna', 'Pipoca', 'Clara'],
+      cow: ['Mimosa', 'Láctea', 'Nebula', 'Malhada', 'Aurora'],
+      sheep: ['Nuvem', 'Algodão', 'Fofura', 'Vega', 'Celeste'],
+      pig: ['Trufo', 'Baconzito', 'Rosinha', 'Órion', 'Pipo'],
+    };
+    const pool = defaultNames[species];
+    const autoName = pool[(this.farmAnimals.size + this.nextFarmAnimalSeq) % pool.length];
+    const finalName = customName && customName.trim() ? customName.trim().slice(0, 18) : autoName;
+
+    const animal: FarmAnimalData = {
+      id: `animal_${Date.now()}_${this.nextFarmAnimalSeq++}`,
+      species,
+      name: finalName,
+      planetId: this.planetId,
+      x: sx,
+      y: sy,
+      z: sz,
+      friendship: 12,
+      pettedToday: false,
+      fedToday: true,
+      produceProgress: 0.2,
+      produceReady: false,
+      adoptedAt: Date.now(),
+    };
+    this.farmAnimals.set(animal.id, animal);
+    const ent = createFarmAnimalModel(animal);
+    this.scene.add(ent.group);
+    this.farmAnimalEntities.set(animal.id, ent);
+
+    this.particles.burst(sx, sy + 0.8, sz, '#f472b6', 18);
+    this.audio.playShipComplete();
+    this.saveCropsPersistence();
+    this.showBanner(`${finalName} (${spec.name}) chegou à sua fazenda! Acaricie (E) para aumentar corações.`);
+    this.emitHud();
+    return true;
+  }
+
+  public petFarmAnimal(animalId: string): boolean {
+    const animal = this.farmAnimals.get(animalId);
+    if (!animal) return false;
+    const ent = this.farmAnimalEntities.get(animalId);
+    if (ent) ent.heartPopTimer = 0.65;
+
+    if (animal.pettedToday) {
+      this.particles.burst(animal.x, animal.y + 1.1, animal.z, '#f472b6', 8);
+      this.showBanner(`${animal.name} está feliz! (${getAnimalHearts(animal.friendship)}/5 ♥)`);
+      return true;
+    }
+    animal.pettedToday = true;
+    animal.friendship = Math.min(100, animal.friendship + 14);
+    this.addFarmXp(8);
+    this.particles.burst(animal.x, animal.y + 1.15, animal.z, '#fb7185', 16);
+    this.audio.playCraft();
+    this.saveCropsPersistence();
+    this.showBanner(
+      `Você acariciou ${animal.name}! Amizade: ${getAnimalHearts(animal.friendship)}/5 ♥ (+qualidade do produto)`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public feedFarmAnimal(animalId: string, preferredSlot?: number): boolean {
+    const animal = this.farmAnimals.get(animalId);
+    if (!animal) return false;
+    if (animal.fedToday) {
+      this.showBanner(`${animal.name} já está alimentado hoje!`);
+      return false;
+    }
+    const feedItem = specialToItemId('animal_feed');
+    if (this.gameMode !== 'creative') {
+      if (countItemInSlots(this.slots, feedItem) > 0) {
+        this.removeItem(feedItem, 1, preferredSlot);
+      } else if (this.farmCalendar.weather === 'sunny' && this.farmCalendar.season !== 'winter') {
+        // Free outdoor grazing on sunny non-winter days, just like Stardew!
+      } else {
+        this.audio.playTierDeny();
+        this.showBanner('Sem Feno / Ração Animal! Fabrique na aba Fazendinha (C) com Fungo + Regolito.');
+        return false;
+      }
+    }
+    animal.fedToday = true;
+    animal.friendship = Math.min(100, animal.friendship + 8);
+    animal.produceProgress = Math.min(1, animal.produceProgress + 0.18);
+    if (animal.produceProgress >= 1) animal.produceReady = true;
+    this.particles.burst(animal.x, animal.y + 0.9, animal.z, '#facc15', 12);
+    this.audio.playEat();
+    this.saveCropsPersistence();
+    this.showBanner(`${animal.name} alimentado! Produção acelerada em 2.2×.`);
+    this.emitHud();
+    return true;
+  }
+
+  public collectFarmAnimalProduce(animalId: string): boolean {
+    const animal = this.farmAnimals.get(animalId);
+    if (!animal) return false;
+    const spec = FARM_ANIMAL_SPECS[animal.species];
+    if (!animal.produceReady) {
+      this.showBanner(
+        `${animal.name}: ${spec.produceName} em ${Math.round(animal.produceProgress * 100)}%.`,
+      );
+      return false;
+    }
+    const quality = rollAnimalProduceQuality(animal.friendship, this.farmCalendar.farmLevel);
+    this.addFarmProduceToPantry(spec.produceId, quality, 1);
+    animal.produceReady = false;
+    animal.produceProgress = 0;
+    animal.friendship = Math.min(100, animal.friendship + 6);
+    this.addFarmXp(20);
+    const ent = this.farmAnimalEntities.get(animalId);
+    if (ent) ent.heartPopTimer = 0.55;
+    this.particles.burst(animal.x, animal.y + 1.1, animal.z, '#facc15', 18);
+    this.audio.playLootOpen();
+    this.saveCropsPersistence();
+    const qMeta = QUALITY_META[quality];
+    this.showBanner(
+      `Coletado de ${animal.name}: +1 ${spec.produceName}${qMeta.stars ? ` ${qMeta.stars}` : ''} (Despensa U)!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public tryInteractTargetedAnimal(): boolean {
+    if (!this.targetedAnimal) return false;
+    const animal = this.farmAnimals.get(this.targetedAnimal.id);
+    if (!animal) return false;
+    if (animal.produceReady) {
+      return this.collectFarmAnimalProduce(animal.id);
+    }
+    if (!animal.pettedToday) {
+      return this.petFarmAnimal(animal.id);
+    }
+    if (!animal.fedToday) {
+      return this.feedFarmAnimal(animal.id);
+    }
+    return this.petFarmAnimal(animal.id);
+  }
+
+  public startArtisanProcess(
+    machineId: string,
+    produceId: FarmProduceId,
+    quality: CropQuality,
+  ): boolean {
+    const machine = this.artisanMachines.get(machineId);
+    if (!machine) return false;
+    if (machine.inputProduceId) {
+      this.showBanner('Este Barril Artesanal já está em uso!');
+      return false;
+    }
+    const def = FARM_PRODUCE_DEFS[produceId];
+    if (!def || !def.artisanInto) {
+      this.showBanner('Este item não pode ser processado no Barril Artesanal.');
+      return false;
+    }
+    if (!this.removeFarmProduceFromPantry(produceId, quality, 1)) {
+      this.audio.playTierDeny();
+      this.showBanner('Item insuficiente na Despensa da Fazenda!');
+      return false;
+    }
+    machine.inputProduceId = produceId;
+    machine.outputProduceId = def.artisanInto.outputId;
+    // Higher quality input boosts artisan output quality!
+    machine.outputQuality = quality;
+    machine.progress = 0;
+    machine.durationSec = def.artisanInto.durationSec;
+    this.tutorialFlags.usedArtisanKeg = true;
+    this.audio.playCraft();
+    this.saveCropsPersistence();
+    this.showBanner(
+      `Barril iniciado: ${def.shortName} -> ${def.artisanInto.label} (${def.artisanInto.durationSec}s)!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public collectArtisanOutput(machineId: string): boolean {
+    const machine = this.artisanMachines.get(machineId);
+    if (!machine || !machine.outputProduceId) return false;
+    if (machine.progress < 1) {
+      this.showBanner(`Fermentação em ${Math.round(machine.progress * 100)}%. Aguarde completar!`);
+      return false;
+    }
+    const outDef = FARM_PRODUCE_DEFS[machine.outputProduceId];
+    this.addFarmProduceToPantry(machine.outputProduceId, machine.outputQuality, 1);
+    machine.inputProduceId = null;
+    machine.outputProduceId = null;
+    machine.progress = 0;
+    this.addFarmXp(28);
+    this.audio.playLootOpen();
+    this.saveCropsPersistence();
+    const qMeta = QUALITY_META[machine.outputQuality];
+    this.showBanner(
+      `Produto Artesanal pronto: +1 ${outDef.name}${qMeta.stars ? ` ${qMeta.stars}` : ''}!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public sellFarmProduce(produceId: FarmProduceId, quality: CropQuality, count = 1): boolean {
+    const qty = Math.max(1, Math.trunc(count));
+    if (!this.removeFarmProduceFromPantry(produceId, quality, qty)) return false;
+    const bonuses = this.getCrossBubbleBonuses();
+    const sellMult = bonuses.colonosFarmSellMult * bonuses.starEconomyFarmSellMult;
+    const unitPrice = Math.max(
+      1,
+      Math.round(computeProduceSellPrice(produceId, quality, this.farmCalendar.farmLevel) * sellMult),
+    );
+    const total = unitPrice * qty;
+    this.credits += total;
+    this.farmCalendar.totalShippedCredits += total;
+    this.farmCalendar.lastDayEarnings += total;
+    this.tutorialFlags.shippedFarmProduce = true;
+    const repGain = Math.floor(total / 250) || (total >= 120 ? 1 : 0);
+    if (repGain > 0) this.adjustFactionStanding('colonos', repGain, true);
+    this.addFarmXp(Math.max(4, Math.round(total * 0.03)));
+    this.audio.playCraft();
+    this.saveCropsPersistence();
+    this.saveFullAutoSave(true);
+    const def = FARM_PRODUCE_DEFS[produceId];
+    this.showBanner(
+      `Despachado: ${qty}× ${def.shortName} por +${total} CR${repGain > 0 ? ` (+${repGain} Rep. OCL)` : ''}!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public shipAllFarmProduce(): boolean {
+    if (this.farmPantry.size === 0) {
+      this.showBanner('Sua Despensa da Fazenda está vazia! Colha plantações ou produtos animais.');
+      return false;
+    }
+    const bonuses = this.getCrossBubbleBonuses();
+    const sellMult = bonuses.colonosFarmSellMult * bonuses.starEconomyFarmSellMult;
+    let totalCredits = 0;
+    let totalItems = 0;
+    for (const stack of this.farmPantry.values()) {
+      const unitPrice = Math.max(
+        1,
+        Math.round(
+          computeProduceSellPrice(stack.produceId, stack.quality, this.farmCalendar.farmLevel) *
+            sellMult,
+        ),
+      );
+      totalCredits += unitPrice * stack.count;
+      totalItems += stack.count;
+    }
+    this.farmPantry.clear();
+    this.credits += totalCredits;
+    this.farmCalendar.totalShippedCredits += totalCredits;
+    this.farmCalendar.lastDayEarnings += totalCredits;
+    this.tutorialFlags.shippedFarmProduce = true;
+    const repGain = Math.floor(totalCredits / 250) || (totalCredits >= 120 ? 1 : 0);
+    if (repGain > 0) this.adjustFactionStanding('colonos', repGain, true);
+    this.addFarmXp(Math.max(10, Math.round(totalCredits * 0.025)));
+    this.audio.playShipComplete();
+    this.saveCropsPersistence();
+    this.saveFullAutoSave(true);
+    this.showBanner(
+      `Caixa de Expedição enviada! ${totalItems} itens por +${totalCredits} CR${repGain > 0 ? ` · +${repGain} Rep. Colonos Livres (OCL)` : ''}!`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public harvestAllMatureCropsOnPlanet(): number {
+    let harvested = 0;
+    const snapshot = Array.from(this.plantedCrops.values()).filter(
+      (c) => c.planetId === this.planetId && c.progress >= 1,
+    );
+    for (const c of snapshot) {
+      if (this.harvestCrop(c)) harvested++;
+    }
+    if (harvested === 0) {
+      this.showBanner('Nenhuma lavoura madura (100%) pronta para colheita neste planeta.');
+    }
+    return harvested;
+  }
+
+  public waterAllCropsWithCan(): number {
+    const dryCrops = Array.from(this.plantedCrops.values()).filter(
+      (c) => c.planetId === this.planetId && !c.watered && !c.onHydroponics,
+    );
+    if (dryCrops.length === 0) {
+      this.showBanner('Todas as suas lavouras já estão irrigadas!');
+      return 0;
+    }
+    let count = 0;
+    for (const c of dryCrops) {
+      if (this.gameMode !== 'creative' && this.farmCalendar.wateringCanWater <= 0) break;
+      c.watered = true;
+      if (this.gameMode !== 'creative') {
+        this.farmCalendar.wateringCanWater = Math.max(0, this.farmCalendar.wateringCanWater - 1);
+      }
+      const ent = this.cropEntities.get(c.key);
+      if (ent) updateCropVisualModel(ent, getCropStage(c.progress), true);
+      count++;
+    }
+    if (count > 0) {
+      this.audio.playDrink();
+      this.saveCropsPersistence();
+      this.showBanner(
+        `Irrigadas ${count} lavoura${count > 1 ? 's' : ''}! Regador: ${this.farmCalendar.wateringCanWater}/${this.farmCalendar.wateringCanMax}.`,
+      );
+      this.emitHud();
+    } else {
+      this.audio.playTierDeny();
+      this.showBanner('Regador vazio (0/24)! Recarregue olhando para um lago ou use Aspersores.');
+    }
+    return count;
+  }
+
+  public advanceFarmDay(auto = false): boolean {
+    this.farmCalendar.dayProgressAcc = 0;
+    this.farmCalendar.day += 1;
+    let seasonChanged = false;
+    if (this.farmCalendar.day > DAYS_PER_SEASON) {
+      this.farmCalendar.day = 1;
+      const idx = SEASON_ORDER.indexOf(this.farmCalendar.season);
+      const nextIdx = (idx + 1) % SEASON_ORDER.length;
+      this.farmCalendar.season = SEASON_ORDER[nextIdx];
+      if (nextIdx === 0) {
+        this.farmCalendar.year += 1;
+      }
+      seasonChanged = true;
+    }
+    this.farmCalendar.weather = rollNextWeather(this.farmCalendar.season);
+
+    // Morning routine: advance watered crops & artisan kegs, reset daily care flags
+    for (const crop of this.plantedCrops.values()) {
+      const inSeason = this.isCropInSeason(crop);
+      const winterDormant =
+        this.farmCalendar.season === 'winter' && !inSeason && !crop.onHydroponics;
+      if (!winterDormant && crop.progress < 1) {
+        const boost = crop.watered || crop.onHydroponics ? 0.34 : 0.14;
+        crop.progress = Math.min(1, crop.progress + boost);
+      }
+      if (!crop.onHydroponics) {
+        crop.watered = this.farmCalendar.weather === 'rain' || this.isCropAutoIrrigated(crop);
+      }
+      const ent = this.cropEntities.get(crop.key);
+      if (ent) updateCropVisualModel(ent, getCropStage(crop.progress), crop.watered);
+    }
+
+    for (const animal of this.farmAnimals.values()) {
+      if (animal.fedToday && !animal.produceReady) {
+        animal.produceProgress = Math.min(1, animal.produceProgress + 0.55);
+        if (animal.produceProgress >= 1) animal.produceReady = true;
+      }
+      animal.pettedToday = false;
+      animal.fedToday = false;
+    }
+
+    for (const m of this.artisanMachines.values()) {
+      if (m.inputProduceId && m.progress < 1) {
+        m.progress = Math.min(1, m.progress + 0.45);
+      }
+    }
+
+    // Refill player energy & health when manually sleeping to next day!
+    if (!auto) {
+      this.energy = 100;
+      this.health = Math.min(this.getMaxHealth(), this.health + 25);
+    }
+
+    const sMeta = FARM_SEASONS[this.farmCalendar.season];
+    const wMeta = WEATHER_META[this.farmCalendar.weather];
+    this.saveCropsPersistence();
+    this.saveFullAutoSave(true);
+    if (!auto) this.audio.playShipComplete();
+    this.showBanner(
+      seasonChanged
+        ? `Nova Estação: ${sMeta.name} · Ano ${this.farmCalendar.year} Dia 1 · Clima: ${wMeta.name}!`
+        : `Dia ${this.farmCalendar.day}/${DAYS_PER_SEASON} de ${sMeta.name} · Clima: ${wMeta.name} (${wMeta.effect})`,
+    );
+    this.emitHud();
+    return true;
+  }
+
+  private buildFarmHudSnapshot(): FarmHudSnapshot {
+    this.syncPlanetArtisanKegsFromWorld();
+    const cropsOnPlanet = Array.from(this.plantedCrops.values())
+      .filter((c) => c.planetId === this.planetId)
+      .map((c) => ({ ...c }));
+    const animalsOnPlanet = Array.from(this.farmAnimals.values())
+      .filter((a) => a.planetId === this.planetId)
+      .map((a) => ({ ...a }));
+    const artisanMachines = Array.from(this.artisanMachines.values()).map((m) => ({ ...m }));
+    const pantry = Array.from(this.farmPantry.values())
+      .map((p) => ({ ...p }))
+      .sort((a, b) => b.count - a.count);
+
+    const matureCrops = cropsOnPlanet.filter((c) => c.progress >= 1).length;
+    const readyAnimals = animalsOnPlanet.filter((a) => a.produceReady).length;
+    const readyArtisan = artisanMachines.filter((m) => Boolean(m.outputProduceId) && m.progress >= 1).length;
+
+    return {
+      calendar: { ...this.farmCalendar },
+      xpToNextLevel: getFarmXpForNextLevel(this.farmCalendar.farmLevel),
+      cropsOnPlanet,
+      animalsOnPlanet,
+      artisanMachines,
+      pantry,
+      kegBlockCount: this.world ? this.world.artisanKegs.size : 0,
+      shippingBinCount: this.world ? this.world.shippingBins.size : 0,
+      sprinklerCount: this.world
+        ? this.world.sprinklers.size + this.world.iridiumSprinklers.size
+        : 0,
+      scarecrowCount: this.world ? this.world.scarecrows.size : 0,
+      readyCount: matureCrops + readyAnimals + readyArtisan,
+      targetedAnimal: this.targetedAnimal ? { ...this.targetedAnimal } : null,
+    };
   }
 
   private loadExplorationPersistence() {
@@ -6931,7 +8440,9 @@ export class AstroVoxEngine {
         if (this.inShipInterior) {
           this.triggerShipInteriorInteract();
         } else if (this.tryInteractTargetBlock()) {
-          // Opened Crafting Bench, Base Storage Crate, or Power Grid Panel
+          // Opened Crafting Bench, Storage Crate, Power Grid, Shipping Bin, or Artisan Keg
+        } else if (this.tryInteractTargetedAnimal()) {
+          // Petted, fed, or collected produce from 3D farm animal
         } else if (this.tryInteractTargetedCrop()) {
           // Harvested or watered targeted crop
         } else if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
@@ -7255,6 +8766,9 @@ export class AstroVoxEngine {
     if (!wasInWater && this.inWater) {
       if (this.playerVel.y < -3.5) {
         this.particles.burst(this.playerPos.x, this.playerPos.y + 0.4, this.playerPos.z, '#38bdf8', 10);
+        this.audio.playWaterSplash(false);
+      } else {
+        this.audio.playWaterSplash(true);
       }
       this.playerVel.y *= 0.22;
     }
@@ -7271,16 +8785,31 @@ export class AstroVoxEngine {
 
     if (this.inWater) {
       const swimSpeed = (sprint ? 4.9 : 3.7) * totalMoveMult;
-      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * swimSpeed, 5.5, dt);
-      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * swimSpeed, 5.5, dt);
+      const waterFlow =
+        this.playfield === 'planet'
+          ? this.world.getWaterFlowVector(this.playerPos.x, this.playerPos.y + 0.35, this.playerPos.z)
+          : { x: 0, y: 0, z: 0 };
+      const flowPush = 2.15;
+      this.playerVel.x = THREE.MathUtils.damp(
+        this.playerVel.x,
+        _vec3A.x * swimSpeed + waterFlow.x * flowPush,
+        5.5,
+        dt,
+      );
+      this.playerVel.z = THREE.MathUtils.damp(
+        this.playerVel.z,
+        _vec3A.z * swimSpeed + waterFlow.z * flowPush,
+        5.5,
+        dt,
+      );
 
-      let targetVy = -0.85; // Gentle natural sink when idle underwater
+      let targetVy = -0.85 + waterFlow.y; // Gentle natural sink + waterfall current
       if (spaceHeld) {
         targetVy = 4.6;
       } else if (diveHeld) {
         targetVy = -3.6;
       } else if (!torsoInWater && feetInWater) {
-        targetVy = -0.25;
+        targetVy = -0.25 + waterFlow.y * 0.4;
       }
       this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, targetVy, 6.2, dt);
       this.jetpackActive = false;
@@ -8045,7 +9574,9 @@ export class AstroVoxEngine {
 
       const tierCfg = MINING_TIERS[effectiveMiningTier] || MINING_TIERS[0];
       const levelMineMult =
-        getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
+        getLevelBonuses(this.playerLevel).miningSpeedMult *
+        this.getActiveSkillBonuses().miningSpeedMult *
+        this.getCrossBubbleBonuses().farmToMiningSpeedMult;
       const effectiveHardness =
         this.gameMode === 'creative'
           ? 0.06
@@ -8513,6 +10044,30 @@ export class AstroVoxEngine {
             return;
           }
         }
+        // Pour a flowing Minecraft-style Water Source block when holding Shift + aiming at a surface (or when already hydrated)
+        const shiftPour = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        if (this.playfield === 'planet' && this.currentTarget && (shiftPour || this.thirst >= 95)) {
+          const px = this.currentTarget.x + this.currentTarget.nx;
+          const py = this.currentTarget.y + this.currentTarget.ny;
+          const pz = this.currentTarget.z + this.currentTarget.nz;
+          if (this.world.getBlock(px, py, pz) === BlockId.AIR) {
+            if (this.world.setBlock(px, py, pz, BlockId.WATER, true)) {
+              if (this.gameMode !== 'creative') {
+                this.removeItem(specialToItemId('water'), 1, this.selectedSlot);
+              }
+              this.audio.playWaterSplash(true);
+              this.particles.burst(px + 0.5, py + 0.6, pz + 0.5, '#38bdf8', 10);
+              if (this.isOnlineRoom && this.connected) {
+                this.coop.sendBlockSet(this.planetId, px, py, pz, BlockId.WATER);
+              }
+              this.showBanner(
+                'Fonte de Água despejada! Flui até 7 blocos (2 fontes adjacentes criam fonte infinita).',
+              );
+              this.emitHud();
+              return;
+            }
+          }
+        }
         this.drinkWater(this.selectedSlot);
       } else if (specialId === 'food') {
         this.eatFood(this.selectedSlot);
@@ -8520,6 +10075,28 @@ export class AstroVoxEngine {
         this.useO2Tank(this.selectedSlot);
       } else if (isSeedSpecialId(specialId)) {
         this.plantSeedOnTarget(specialId, this.selectedSlot);
+      } else if (specialId === 'farm_hoe') {
+        this.tillSoilWithHoe();
+      } else if (specialId === 'watering_can') {
+        this.useWateringCanAction();
+      } else if (isFertilizerSpecialId(specialId)) {
+        this.applyFertilizerToTarget(specialId, this.selectedSlot);
+      } else if (specialId === 'animal_feed') {
+        if (this.targetedAnimal) {
+          this.feedFarmAnimal(this.targetedAnimal.id, this.selectedSlot);
+        } else {
+          const nearestHungry = Array.from(this.farmAnimals.values()).find(
+            (a) =>
+              a.planetId === this.planetId &&
+              !a.fedToday &&
+              Math.hypot(a.x - this.playerPos.x, a.z - this.playerPos.z) <= 6.5,
+          );
+          if (nearestHungry) {
+            this.feedFarmAnimal(nearestHungry.id, this.selectedSlot);
+          } else {
+            this.showBanner('Mire ou aproxime-se de um animal da fazenda para alimentá-lo (ou use U).');
+          }
+        }
       } else if (specialId === 'energy_cell') {
         this.reloadMiningCell(this.selectedSlot);
       } else if (specialId === 'angelita') {
@@ -8576,6 +10153,19 @@ export class AstroVoxEngine {
       ) {
         this.recordMissionProgress('build_power', 1);
       }
+      if (blockId === BlockId.ARTISAN_KEG) {
+        this.syncPlanetArtisanKegsFromWorld();
+        this.saveCropsPersistence();
+        this.showBanner('Barril Artesanal instalado! Pressione E nele (ou U) para produzir Vinhos, Queijos e Óleos.');
+      } else if (blockId === BlockId.SHIPPING_BIN) {
+        this.showBanner('Caixa de Expedição instalada! Pressione E nela para vender suas colheitas.');
+      } else if (blockId === BlockId.SPRINKLER) {
+        this.showBanner('Aspersor 3×3 instalado! Todas as lavouras adjacentes serão regadas automaticamente.');
+      } else if (blockId === BlockId.IRIDIUM_SPRINKLER) {
+        this.showBanner('Aspersor de Irídio 5×5 instalado! Irriga 24 blocos e acelera o crescimento em +20%.');
+      } else if (blockId === BlockId.SCARECROW) {
+        this.showBanner('Espantalho Orbital instalado! Protege lavouras em 8 blocos e aumenta a chance de Ouro/Irídio.');
+      }
       if (this.isOnlineRoom) {
         this.coop.sendBlockSet(this.planetId, px, py, pz, blockId);
       }
@@ -8612,6 +10202,7 @@ export class AstroVoxEngine {
           this.showBanner('Conecte este módulo a um Núcleo HV, Cabine SV ou Ponte CV.');
         }
       } else if (blockId === BlockId.CRAFTING_BENCH) {
+        this.tutorialFlags.placedCraftingBench = true;
         this.showBanner('Bancada de Fabricação posicionada! Mire nela e aperte E ou Botão Direito para fabricar tudo.');
       } else if (blockId === BlockId.STORAGE_CRATE) {
         this.getOrCreateStorage(this.planetId, px, py, pz);
@@ -9081,17 +10672,20 @@ export class AstroVoxEngine {
         this.thirst = Math.min(100, this.thirst + 6.5 * hydroWaterBoost * dt);
         this.hunger = Math.min(100, this.hunger + 5.5 * hydroWaterBoost * dt);
       } else {
+        const farmResist = this.getCrossBubbleBonuses().farmEnvResistMult;
         const thirstDrain =
           (movingHard ? 0.62 : 0.36) *
           heatMult *
           climateMetabMult *
           modDiff.thirstDrainMult *
-          sbVit.hungerThirstDrainMult;
+          sbVit.hungerThirstDrainMult *
+          farmResist;
         const hungerDrain =
           (movingHard ? 0.42 : 0.25) *
           climateMetabMult *
           modDiff.hungerDrainMult *
-          sbVit.hungerThirstDrainMult;
+          sbVit.hungerThirstDrainMult *
+          farmResist;
         if (thirstDrain > 0) this.thirst = Math.max(0, this.thirst - thirstDrain * dt);
         if (hungerDrain > 0) this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
       }
@@ -9809,7 +11403,9 @@ export class AstroVoxEngine {
       fusionKw = fusionReactorsCount * 350;
     }
 
-    const totalGenerationKw = solarKw + windKw + hydroKw + coalKw + fissionKw + fusionKw;
+    const stvPowerMult = this.getCrossBubbleBonuses().sindicatoPowerMult;
+    const rawTotalGenKw = solarKw + windKw + hydroKw + coalKw + fissionKw + fusionKw;
+    const totalGenerationKw = Math.round(rawTotalGenKw * stvPowerMult);
     const netKw = totalGenerationKw - demandKw;
     const maxBatteryKwh =
       100 +
@@ -9864,7 +11460,9 @@ export class AstroVoxEngine {
     const hitDef = this.currentTarget ? BLOCK_DEFS[this.currentTarget.blockId] : null;
     const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[0];
     const levelMineMult =
-      getLevelBonuses(this.playerLevel).miningSpeedMult * this.getActiveSkillBonuses().miningSpeedMult;
+      getLevelBonuses(this.playerLevel).miningSpeedMult *
+      this.getActiveSkillBonuses().miningSpeedMult *
+      this.getCrossBubbleBonuses().farmToMiningSpeedMult;
     const effectiveHardness =
       hitDef && hitDef.hardness > 0
         ? hitDef.hardness / (tierCfg.speedMult * levelMineMult * this.modularDifficulty.miningSpeedMult)
@@ -9977,14 +11575,24 @@ export class AstroVoxEngine {
       ? Boolean(this.orbitalStation && this.playerPos.distanceTo(this.orbitalStation.dockPos) <= 28)
       : this.isInsideAnyVillageSafeZone(16);
 
-    const targetInteractable: 'crafting_bench' | 'storage_crate' | 'power_block' | null =
+    const targetInteractable:
+      | 'crafting_bench'
+      | 'storage_crate'
+      | 'power_block'
+      | 'shipping_bin'
+      | 'artisan_keg'
+      | null =
       !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.CRAFTING_BENCH
         ? 'crafting_bench'
         : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.STORAGE_CRATE
           ? 'storage_crate'
-          : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget && this.isPowerBlock(this.currentTarget.blockId)
-            ? 'power_block'
-            : null;
+          : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.SHIPPING_BIN
+            ? 'shipping_bin'
+            : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.ARTISAN_KEG
+              ? 'artisan_keg'
+              : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget && this.isPowerBlock(this.currentTarget.blockId)
+                ? 'power_block'
+                : null;
 
     const openStorageRaw = this.openStorageKey ? this.storages.get(this.openStorageKey) || null : null;
     const openStorage: StorageContainerData | null = openStorageRaw
@@ -10230,6 +11838,7 @@ export class AstroVoxEngine {
         (c) => c.planetId === this.planetId && c.progress >= 1,
       ).length,
       targetedCrop: this.targetedCrop,
+      farm: this.buildFarmHudSnapshot(),
       activeTool: this.activeTool,
       holdingMultitool: this.isHoldingMultitool(),
       miningTier: this.miningTier,
@@ -10338,6 +11947,8 @@ export class AstroVoxEngine {
       statusBanner: this.statusBanner,
       lastAutoSaveAt: this.lastAutoSaveAt,
       vitalAlerts,
+      ecosystem: buildEcosystemSnapshot(this.getEcosystemEvalInput()),
+      tutorials: this.getTutorialSnapshot(),
     });
   }
 
@@ -10450,6 +12061,7 @@ export class AstroVoxEngine {
       }
 
       if (this.playfield === 'planet') {
+        this.world.stepWaterSimulation(dt);
         this.syncRegionalPois();
         this.syncDynamicWorldStructures();
         this.world.updateAround(

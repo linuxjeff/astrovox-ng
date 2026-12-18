@@ -102,6 +102,8 @@ export interface ChunkData {
   cx: number;
   cz: number;
   voxels: Uint8Array;
+  /** Minecraft-style water fluid metadata: 0=none, 1..7=flowing, 8=source, 9=falling column */
+  waterMeta: Uint8Array;
   opaqueMesh: THREE.Mesh | null;
   transparentMesh: THREE.Mesh | null;
   waterMesh: THREE.Mesh | null;
@@ -259,6 +261,9 @@ export class VoxelWorld {
   private transparentMaterial: THREE.MeshStandardMaterial;
   private waterMaterial: THREE.MeshStandardMaterial;
   private castShadows = true;
+  /** Incremental Minecraft-style water simulation queue & tick timer */
+  private waterQueue = new Set<string>();
+  private waterTickAcc = 0;
 
   /** Cached positions of active functional blocks for fast survival & ship checks */
   public o2Generators = new Set<string>();
@@ -279,6 +284,11 @@ export class VoxelWorld {
   public fissionReactors = new Set<string>();
   public fusionReactors = new Set<string>();
   public shipDoors = new Set<string>();
+  public sprinklers = new Set<string>();
+  public iridiumSprinklers = new Set<string>();
+  public scarecrows = new Set<string>();
+  public shippingBins = new Set<string>();
+  public artisanKegs = new Set<string>();
 
   constructor(
     planetId: PlanetId,
@@ -649,13 +659,16 @@ export class VoxelWorld {
 
   private generateChunk(cx: number, cz: number): ChunkData {
     const voxels = new Uint8Array(CHUNK_SIZE * WORLD_HEIGHT * CHUNK_SIZE);
+    const waterMeta = new Uint8Array(CHUNK_SIZE * WORLD_HEIGHT * CHUNK_SIZE);
     const baseWx = cx * CHUNK_SIZE;
     const baseWz = cz * CHUNK_SIZE;
     const seed = this.planet.seed;
 
     const setLocal = (lx: number, y: number, lz: number, id: number) => {
       if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE || y < 0 || y >= WORLD_HEIGHT) return;
-      voxels[this.blockIndex(lx, y, lz)] = id;
+      const idx = this.blockIndex(lx, y, lz);
+      voxels[idx] = id;
+      waterMeta[idx] = id === BlockId.WATER ? 8 : 0;
     };
 
     // Precompute heightmap + 1-block border to detect realistic cliff slopes
@@ -880,6 +893,7 @@ export class VoxelWorld {
     this.carveDungeonsInChunk(cx, cz, setLocal);
 
     // Apply O(1) chunk-indexed saved/synced block overrides
+    const waterOverrideCoords: Array<[number, number, number]> = [];
     const chunkOverrides = this.overridesByChunk.get(this.chunkKey(cx, cz));
     if (chunkOverrides) {
       for (const [key, blockId] of chunkOverrides) {
@@ -891,6 +905,9 @@ export class VoxelWorld {
         const lz = ((oz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
         setLocal(lx, oy, lz, blockId);
         this.registerFunctionalBlock(ox, oy, oz, blockId);
+        if (blockId === BlockId.WATER || blockId === BlockId.AIR) {
+          waterOverrideCoords.push([ox, oy, oz]);
+        }
       }
     }
 
@@ -898,12 +915,18 @@ export class VoxelWorld {
       cx,
       cz,
       voxels,
+      waterMeta,
       opaqueMesh: null,
       transparentMesh: null,
       waterMesh: null,
       dirty: true,
     };
     this.chunks.set(this.chunkKey(cx, cz), chunk);
+
+    for (const [ox, oy, oz] of waterOverrideCoords) {
+      this.enqueueWaterAround(ox, oy, oz);
+    }
+
     return chunk;
   }
 
@@ -927,6 +950,11 @@ export class VoxelWorld {
     this.fissionReactors.delete(key);
     this.fusionReactors.delete(key);
     this.shipDoors.delete(key);
+    this.sprinklers.delete(key);
+    this.iridiumSprinklers.delete(key);
+    this.scarecrows.delete(key);
+    this.shippingBins.delete(key);
+    this.artisanKegs.delete(key);
 
     if (blockId === BlockId.O2_GENERATOR) this.o2Generators.add(key);
     else if (blockId === BlockId.SOLAR_PANEL) this.solarPanels.add(key);
@@ -946,6 +974,11 @@ export class VoxelWorld {
     else if (blockId === BlockId.FISSION_REACTOR) this.fissionReactors.add(key);
     else if (blockId === BlockId.FUSION_REACTOR) this.fusionReactors.add(key);
     else if (blockId === BlockId.SHIP_DOOR) this.shipDoors.add(key);
+    else if (blockId === BlockId.SPRINKLER) this.sprinklers.add(key);
+    else if (blockId === BlockId.IRIDIUM_SPRINKLER) this.iridiumSprinklers.add(key);
+    else if (blockId === BlockId.SCARECROW) this.scarecrows.add(key);
+    else if (blockId === BlockId.SHIPPING_BIN) this.shippingBins.add(key);
+    else if (blockId === BlockId.ARTISAN_KEG) this.artisanKegs.add(key);
   }
 
   /** Flood-fill connected ship-compatible blocks starting from an HV Core, SV Cockpit, or CV Bridge Core */
@@ -1326,6 +1359,297 @@ export class VoxelWorld {
     return this.getBlock(wx, wy, wz) === BlockId.WATER;
   }
 
+  public getWaterMeta(wx: number, wy: number, wz: number): number {
+    const ix = Math.floor(wx);
+    const iy = Math.floor(wy);
+    const iz = Math.floor(wz);
+    if (iy < 0 || iy >= WORLD_HEIGHT) return 0;
+    const cx = Math.floor(ix / CHUNK_SIZE);
+    const cz = Math.floor(iz / CHUNK_SIZE);
+    const chunk = this.chunks.get(this.chunkKey(cx, cz));
+    if (!chunk) return 0;
+    const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const idx = this.blockIndex(lx, iy, lz);
+    if (chunk.voxels[idx] !== BlockId.WATER) return 0;
+    return chunk.waterMeta[idx] || 8;
+  }
+
+  /** Compute Minecraft-style directional flow push vector for swimming & waterfalls */
+  public getWaterFlowVector(wx: number, wy: number, wz: number): { x: number; y: number; z: number } {
+    const ix = Math.floor(wx);
+    const iy = Math.floor(wy);
+    const iz = Math.floor(wz);
+    if (this.getBlock(ix, iy, iz) !== BlockId.WATER) {
+      return { x: 0, y: 0, z: 0 };
+    }
+    const myMeta = this.getWaterMeta(ix, iy, iz);
+    if (myMeta === 9) {
+      // Falling waterfall column pulls downward gently while still allowing Space swim-up
+      return { x: 0, y: -1.15, z: 0 };
+    }
+    const myLevel = myMeta >= 8 ? 8 : myMeta;
+    let fx = 0;
+    let fz = 0;
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dz] of dirs) {
+      const nb = this.getBlock(ix + dx, iy, iz + dz);
+      if (nb === BlockId.WATER) {
+        const nMeta = this.getWaterMeta(ix + dx, iy, iz + dz);
+        const nLevel = nMeta >= 8 ? 8 : nMeta;
+        const diff = myLevel - nLevel;
+        if (diff !== 0) {
+          fx += dx * diff;
+          fz += dz * diff;
+        }
+      } else if (nb === BlockId.AIR) {
+        // Flowing toward an edge or drop-off
+        if (this.getBlock(ix + dx, iy - 1, iz + dz) === BlockId.WATER) {
+          fx += dx * 2;
+          fz += dz * 2;
+        }
+      }
+    }
+    const len = Math.hypot(fx, fz);
+    if (len > 0.001) {
+      return { x: fx / len, y: 0, z: fz / len };
+    }
+    return { x: 0, y: 0, z: 0 };
+  }
+
+  private enqueueWaterCell(ix: number, iy: number, iz: number) {
+    if (iy < 1 || iy >= WORLD_HEIGHT - 1) return;
+    if (this.waterQueue.size > 4096) return;
+    this.waterQueue.add(`${ix},${iy},${iz}`);
+  }
+
+  private enqueueWaterAround(ix: number, iy: number, iz: number) {
+    this.enqueueWaterCell(ix, iy, iz);
+    this.enqueueWaterCell(ix + 1, iy, iz);
+    this.enqueueWaterCell(ix - 1, iy, iz);
+    this.enqueueWaterCell(ix, iy + 1, iz);
+    this.enqueueWaterCell(ix, iy - 1, iz);
+    this.enqueueWaterCell(ix, iy, iz + 1);
+    this.enqueueWaterCell(ix, iy, iz - 1);
+  }
+
+  /** Fast internal write for simulated water flow (does not pollute persistent overrides unless permanent source) */
+  private setSimulatedWater(ix: number, iy: number, iz: number, meta: number, persistSource = false): boolean {
+    if (iy < 1 || iy >= WORLD_HEIGHT - 1) return false;
+    const cx = Math.floor(ix / CHUNK_SIZE);
+    const cz = Math.floor(iz / CHUNK_SIZE);
+    const cKey = this.chunkKey(cx, cz);
+    const chunk = this.chunks.get(cKey);
+    if (!chunk) return false;
+
+    const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const idx = this.blockIndex(lx, iy, lz);
+    const nextBlock = meta > 0 ? BlockId.WATER : BlockId.AIR;
+
+    if (chunk.voxels[idx] === nextBlock && chunk.waterMeta[idx] === meta) return false;
+
+    chunk.voxels[idx] = nextBlock;
+    chunk.waterMeta[idx] = meta;
+    chunk.dirty = true;
+
+    if (persistSource && meta === 8) {
+      const key = `${ix},${iy},${iz}`;
+      this.overrides.set(key, BlockId.WATER);
+      let bucket = this.overridesByChunk.get(cKey);
+      if (!bucket) {
+        bucket = new Map<string, number>();
+        this.overridesByChunk.set(cKey, bucket);
+      }
+      bucket.set(key, BlockId.WATER);
+    }
+
+    if (lx === 0) this.markDirty(cx - 1, cz);
+    else if (lx === CHUNK_SIZE - 1) this.markDirty(cx + 1, cz);
+    if (lz === 0) this.markDirty(cx, cz - 1);
+    else if (lz === CHUNK_SIZE - 1) this.markDirty(cx, cz + 1);
+
+    return true;
+  }
+
+  /** Bounded BFS (up to 4 blocks) to find shortest distance to a ledge drop-off, just like Minecraft water */
+  private findDropoffDistance(startX: number, y: number, startZ: number, fromX: number, fromZ: number): number {
+    if (y <= 1) return 99;
+    const b0 = this.getBlock(startX, y, startZ);
+    if (b0 !== BlockId.AIR && b0 !== BlockId.WATER) return 99;
+    const below0 = this.getBlock(startX, y - 1, startZ);
+    if (below0 === BlockId.AIR || (below0 === BlockId.WATER && this.getWaterMeta(startX, y - 1, startZ) === 9)) {
+      return 1;
+    }
+
+    const visited = new Set<string>([`${fromX},${fromZ}`, `${startX},${startZ}`]);
+    const queue: Array<[number, number, number]> = [[startX, startZ, 1]];
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+
+    let head = 0;
+    while (head < queue.length) {
+      const [cx, cz, dist] = queue[head++];
+      if (dist >= 4) continue;
+      for (const [dx, dz] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        const k = `${nx},${nz}`;
+        if (visited.has(k)) continue;
+        visited.add(k);
+        const nb = this.getBlock(nx, y, nz);
+        if (nb !== BlockId.AIR && nb !== BlockId.WATER) continue;
+        const nBelow = this.getBlock(nx, y - 1, nz);
+        if (nBelow === BlockId.AIR || (nBelow === BlockId.WATER && this.getWaterMeta(nx, y - 1, nz) === 9)) {
+          return dist + 1;
+        }
+        queue.push([nx, nz, dist + 1]);
+      }
+    }
+    return 99;
+  }
+
+  /** Step Minecraft-style cellular voxel water simulation at ~7 ticks/sec with a frame-safe voxel budget */
+  public stepWaterSimulation(dt: number) {
+    if (this.waterQueue.size === 0) return;
+    this.waterTickAcc += dt;
+    const TICK_INTERVAL = 0.14;
+    if (this.waterTickAcc < TICK_INTERVAL) return;
+    this.waterTickAcc = Math.min(this.waterTickAcc - TICK_INTERVAL, TICK_INTERVAL);
+
+    const MAX_CELLS_PER_TICK = 160;
+    const batch: string[] = [];
+    for (const key of this.waterQueue) {
+      batch.push(key);
+      this.waterQueue.delete(key);
+      if (batch.length >= MAX_CELLS_PER_TICK) break;
+    }
+
+    const cardinals: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+
+    for (const key of batch) {
+      const parts = key.split(',');
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      if (y < 1 || y >= WORLD_HEIGHT - 1) continue;
+
+      const curBlock = this.getBlock(x, y, z);
+      if (curBlock !== BlockId.WATER) continue;
+
+      let meta = this.getWaterMeta(x, y, z);
+      const prevMeta = meta;
+      const aboveIsWater = this.getBlock(x, y + 1, z) === BlockId.WATER;
+      const belowBlock = this.getBlock(x, y - 1, z);
+      const belowMeta = belowBlock === BlockId.WATER ? this.getWaterMeta(x, y - 1, z) : 0;
+      const belowSolid = BLOCK_DEFS[belowBlock]?.solid ?? false;
+
+      // 1. Recompute own level (unless already a permanent Source block = 8)
+      if (meta !== 8) {
+        let adjSources = 0;
+        let maxNeighborLevel = 0;
+        for (const [dx, dz] of cardinals) {
+          if (this.getBlock(x + dx, y, z + dz) === BlockId.WATER) {
+            const nm = this.getWaterMeta(x + dx, y, z + dz);
+            if (nm === 8) adjSources++;
+            const eff = nm >= 8 ? 8 : nm;
+            if (eff > maxNeighborLevel) maxNeighborLevel = eff;
+          }
+        }
+
+        // Classic Minecraft 2x2 / 2-adjacent infinite water source rule!
+        if (adjSources >= 2 && (belowSolid || belowMeta === 8)) {
+          meta = 8;
+          if (this.setSimulatedWater(x, y, z, 8, true)) {
+            this.enqueueWaterAround(x, y, z);
+          }
+        } else {
+          const targetMeta = aboveIsWater ? 9 : maxNeighborLevel > 1 ? maxNeighborLevel - 1 : 0;
+          if (targetMeta !== meta) {
+            if (targetMeta <= 0) {
+              // Source removed -> evaporate / drain downstream cleanly
+              if (this.setSimulatedWater(x, y, z, 0, false)) {
+                this.enqueueWaterAround(x, y, z);
+              }
+              continue;
+            }
+            meta = targetMeta;
+            if (this.setSimulatedWater(x, y, z, meta, false)) {
+              this.enqueueWaterAround(x, y, z);
+            }
+            // If receding/draining, wait for neighbors to drain before pushing outward again
+            if (meta < prevMeta) continue;
+          }
+        }
+      }
+
+      // 2. Gravity first: fall straight down into AIR (or refresh falling water below)
+      if (belowBlock === BlockId.AIR) {
+        if (this.setSimulatedWater(x, y - 1, z, 9, false)) {
+          this.enqueueWaterAround(x, y - 1, z);
+        }
+        // In Minecraft, water directly over AIR falls straight down without spreading sideways mid-air
+        continue;
+      } else if (belowBlock === BlockId.WATER && belowMeta !== 8 && belowMeta !== 9) {
+        // Convert flowing water below into a full falling waterfall column
+        if (this.setSimulatedWater(x, y - 1, z, 9, false)) {
+          this.enqueueWaterAround(x, y - 1, z);
+        }
+      }
+
+      // 3. Horizontal spread when resting on solid ground or still/non-falling water
+      const canSpreadHoriz = belowSolid || (belowBlock === BlockId.WATER && belowMeta !== 9);
+      const effectiveLevel = meta >= 8 ? 8 : meta;
+      if (!canSpreadHoriz || effectiveLevel <= 1) continue;
+
+      const nextLevel = effectiveLevel - 1;
+
+      // Minecraft slope-seeking: if a ledge/drop-off exists within 4 blocks, funnel toward shortest drop-off!
+      let minDrop = 99;
+      const dropDists: number[] = [99, 99, 99, 99];
+      for (let i = 0; i < 4; i++) {
+        const [dx, dz] = cardinals[i];
+        const d = this.findDropoffDistance(x + dx, y, z + dz, x, z);
+        dropDists[i] = d;
+        if (d < minDrop) minDrop = d;
+      }
+
+      for (let i = 0; i < 4; i++) {
+        if (minDrop <= 4 && dropDists[i] > minDrop) continue;
+        const [dx, dz] = cardinals[i];
+        const nx = x + dx;
+        const nz = z + dz;
+        const targetBlock = this.getBlock(nx, y, nz);
+        if (targetBlock === BlockId.AIR) {
+          if (this.setSimulatedWater(nx, y, nz, nextLevel, false)) {
+            this.enqueueWaterAround(nx, y, nz);
+          }
+        } else if (targetBlock === BlockId.WATER) {
+          const tMeta = this.getWaterMeta(nx, y, nz);
+          if (tMeta !== 8 && tMeta !== 9 && tMeta < nextLevel) {
+            if (this.setSimulatedWater(nx, y, nz, nextLevel, false)) {
+              this.enqueueWaterAround(nx, y, nz);
+            }
+          }
+        }
+      }
+    }
+  }
+
   public isNearWater(wx: number, wy: number, wz: number, radius = 2.6): boolean {
     const ix = Math.floor(wx);
     const iy = Math.floor(wy);
@@ -1375,9 +1699,12 @@ export class VoxelWorld {
     const lx = ((ix % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const lz = ((iz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     const idx = this.blockIndex(lx, iy, lz);
-    if (chunk.voxels[idx] === blockId) return false;
+    const prevBlock = chunk.voxels[idx];
+    const nextMeta = blockId === BlockId.WATER ? 8 : 0;
+    if (prevBlock === blockId && chunk.waterMeta[idx] === nextMeta) return false;
 
     chunk.voxels[idx] = blockId;
+    chunk.waterMeta[idx] = nextMeta;
     chunk.dirty = true;
 
     // Mark adjacent chunks dirty if modified on a chunk edge
@@ -1385,6 +1712,21 @@ export class VoxelWorld {
     else if (lx === CHUNK_SIZE - 1) this.markDirty(cx + 1, cz);
     if (lz === 0) this.markDirty(cx, cz - 1);
     else if (lz === CHUNK_SIZE - 1) this.markDirty(cx, cz + 1);
+
+    // Wake up Minecraft-style water simulation if water was placed, removed, or an adjacent block changed
+    if (
+      blockId === BlockId.WATER ||
+      prevBlock === BlockId.WATER ||
+      blockId === BlockId.AIR ||
+      this.getBlock(ix + 1, iy, iz) === BlockId.WATER ||
+      this.getBlock(ix - 1, iy, iz) === BlockId.WATER ||
+      this.getBlock(ix, iy + 1, iz) === BlockId.WATER ||
+      this.getBlock(ix, iy - 1, iz) === BlockId.WATER ||
+      this.getBlock(ix, iy, iz + 1) === BlockId.WATER ||
+      this.getBlock(ix, iy, iz - 1) === BlockId.WATER
+    ) {
+      this.enqueueWaterAround(ix, iy, iz);
+    }
 
     return true;
   }
@@ -1556,10 +1898,53 @@ export class VoxelWorld {
           const wz = baseWz + lz;
 
           if (id === BlockId.WATER) {
+            const myMeta = chunk.waterMeta[this.blockIndex(lx, y, lz)] || 8;
             const aboveIsWater = this.getBlock(wx, y + 1, wz) === BlockId.WATER;
-            const topY = aboveIsWater ? 1.0 : 0.86;
+            const levelToHeight = (m: number): number => {
+              if (m === 9) return 0.96;
+              if (m === 8) return 0.88;
+              return 0.14 + Math.max(1, Math.min(7, m)) * 0.095;
+            };
+            const sampleCornerHeight = (cxOff: number, czOff: number): number => {
+              if (aboveIsWater) return 1.0;
+              let sum = 0;
+              let weight = 0;
+              for (let ox = 0; ox <= 1; ox++) {
+                for (let oz = 0; oz <= 1; oz++) {
+                  const sx = wx + cxOff - 1 + ox;
+                  const sz = wz + czOff - 1 + oz;
+                  if (this.getBlock(sx, y + 1, sz) === BlockId.WATER) {
+                    return 1.0;
+                  }
+                  const sb = this.getBlock(sx, y, sz);
+                  if (sb === BlockId.WATER) {
+                    const sm = this.getWaterMeta(sx, y, sz);
+                    if (sm === 8 || sm === 9) {
+                      sum += levelToHeight(sm) * 2.2;
+                      weight += 2.2;
+                    } else {
+                      sum += levelToHeight(sm);
+                      weight += 1;
+                    }
+                  } else if (sb === BlockId.AIR) {
+                    sum += 0.08 * 0.45;
+                    weight += 0.45;
+                  }
+                }
+              }
+              return weight > 0 ? Math.max(0.14, Math.min(1.0, sum / weight)) : levelToHeight(myMeta);
+            };
+
+            const h00 = sampleCornerHeight(0, 0);
+            const h10 = sampleCornerHeight(1, 0);
+            const h11 = sampleCornerHeight(1, 1);
+            const h01 = sampleCornerHeight(0, 1);
+            const myBaseTop = aboveIsWater ? 1.0 : levelToHeight(myMeta);
+
             const depthDrop = seaLevel > 0 ? Math.max(0, seaLevel - y) : 0;
             const depthShade = Math.max(0.56, 1.0 - depthDrop * 0.085);
+            // Subtle white-water foam brightness on waterfalls and rapid streams
+            const flowFoam = myMeta === 9 ? 1.14 : myMeta < 8 ? 1.06 : 1.0;
 
             for (let f = 0; f < 6; f++) {
               const face = FACES[f];
@@ -1568,25 +1953,38 @@ export class VoxelWorld {
               const nz = wz + face.dir[2];
 
               const neighborId = this.getBlock(nx, ny, nz);
-              if (neighborId === BlockId.WATER) continue;
-              const nDef = BLOCK_DEFS[neighborId];
-              if (nDef && nDef.solid && !nDef.transparent) continue;
+              if (neighborId === BlockId.WATER) {
+                // Skip top/bottom internal water faces; only render side water faces if this block is noticeably taller
+                if (f === 0 || f === 1) continue;
+                const nAboveWater = this.getBlock(nx, ny + 1, nz) === BlockId.WATER;
+                const nTop = nAboveWater ? 1.0 : levelToHeight(this.getWaterMeta(nx, ny, nz));
+                if (myBaseTop <= nTop + 0.03) continue;
+              } else {
+                const nDef = BLOCK_DEFS[neighborId];
+                if (nDef && nDef.solid && !nDef.transparent) continue;
+              }
 
               const baseVert = wtPos.length / 3;
-              const faceShade = face.shade * depthShade * (f === 0 ? 1.08 : 0.92);
+              const faceShade = face.shade * depthShade * flowFoam * (f === 0 ? 1.08 : 0.94);
 
               for (let c = 0; c < 4; c++) {
                 const corner = face.corners[c];
-                const cy = corner[1] === 1 ? topY : 0;
+                let cy = 0;
+                if (corner[1] === 1) {
+                  if (corner[0] === 0 && corner[2] === 0) cy = h00;
+                  else if (corner[0] === 1 && corner[2] === 0) cy = h10;
+                  else if (corner[0] === 1 && corner[2] === 1) cy = h11;
+                  else cy = h01;
+                }
                 const vx = wx + corner[0];
                 const vy = y + cy;
                 const vz = wz + corner[2];
                 wtPos.push(vx, vy, vz);
                 wtNorm.push(face.dir[0], face.dir[1], face.dir[2]);
                 wtCol.push(
-                  Math.min(1.25, waterTint[0] * faceShade),
-                  Math.min(1.25, waterTint[1] * faceShade),
-                  Math.min(1.25, waterTint[2] * faceShade),
+                  Math.min(1.28, waterTint[0] * faceShade),
+                  Math.min(1.28, waterTint[1] * faceShade),
+                  Math.min(1.28, waterTint[2] * faceShade),
                 );
                 if (f === 0 || f === 1) {
                   wtUv.push(vx * 0.25, vz * 0.25);
@@ -1912,6 +2310,8 @@ export class VoxelWorld {
   }
 
   public dispose() {
+    this.waterQueue.clear();
+    this.waterTickAcc = 0;
     for (const chunk of this.chunks.values()) {
       this.disposeChunkMeshes(chunk);
     }

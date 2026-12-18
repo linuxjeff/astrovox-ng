@@ -29,12 +29,13 @@ import {
   ChevronUp,
   Gem,
   FlaskConical,
-  Music,
   Shield,
   Sprout,
   TrendingDown,
 } from 'lucide-react';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
+import { AudioSettings } from '../game/audio';
+import { AudioMixerPanel } from './VolumeMenuModal';
 import {
   BLOCK_DEFS,
   BlockIdValue,
@@ -82,6 +83,7 @@ interface CraftModalProps {
   onOpenBlueprintStudio: () => void;
   onOpenInventory: () => void;
   onEquipBlock: (blockId: BlockIdValue) => void;
+  initialTab?: 'farm' | 'armor' | 'gear' | 'energy' | 'ship';
   onClose: () => void;
 }
 
@@ -111,11 +113,20 @@ export const CraftModal: React.FC<CraftModalProps> = ({
   onOpenBlueprintStudio,
   onOpenInventory,
   onEquipBlock,
+  initialTab,
   onClose,
 }) => {
   const isCreative = gameMode === 'creative';
-  const [tab, setTab] = useState<'gear' | 'armor' | 'recipes' | 'energy' | 'ship' | 'blueprints' | 'bag'>(
-    isCreative ? 'bag' : miningTier === 0 || nearCraftingBench ? 'gear' : 'recipes',
+  const [tab, setTab] = useState<
+    'gear' | 'armor' | 'recipes' | 'farm' | 'energy' | 'ship' | 'blueprints' | 'bag'
+  >(
+    initialTab
+      ? initialTab
+      : isCreative
+        ? 'bag'
+        : miningTier === 0 || nearCraftingBench
+          ? 'gear'
+          : 'recipes',
   );
 
   const ownedBlocks = Object.values(BLOCK_DEFS).filter(
@@ -128,11 +139,13 @@ export const CraftModal: React.FC<CraftModalProps> = ({
       ? RECIPES.filter((r) => r.category === 'gear')
       : tab === 'armor'
         ? RECIPES.filter((r) => r.category === 'armor')
-        : tab === 'energy'
-          ? RECIPES.filter((r) => r.category === 'energy')
-          : tab === 'ship'
-            ? RECIPES.filter((r) => r.category === 'ship')
-            : RECIPES.filter((r) => r.category === 'survival' || r.category === 'base');
+        : tab === 'farm'
+          ? RECIPES.filter((r) => r.category === 'farm')
+          : tab === 'energy'
+            ? RECIPES.filter((r) => r.category === 'energy')
+            : tab === 'ship'
+              ? RECIPES.filter((r) => r.category === 'ship')
+              : RECIPES.filter((r) => r.category === 'survival' || r.category === 'base');
 
   const renderRecipeIcon = (recipe: (typeof RECIPES)[number]) => {
     if (recipe.outputArmor) {
@@ -210,20 +223,50 @@ export const CraftModal: React.FC<CraftModalProps> = ({
         </div>
       );
     }
+    if (recipe.outputConsumable === 'farm_hoe') {
+      return (
+        <div className="w-10 h-10 rounded bg-amber-950 border border-amber-400/60 flex items-center justify-center shrink-0">
+          <Hammer className="w-5 h-5 text-amber-300" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable === 'watering_can') {
+      return (
+        <div className="w-10 h-10 rounded bg-sky-950 border border-sky-400/60 flex items-center justify-center shrink-0">
+          <Droplets className="w-5 h-5 text-sky-300" />
+        </div>
+      );
+    }
     if (
-      recipe.outputConsumable === 'seed_fungo' ||
-      recipe.outputConsumable === 'seed_fruta' ||
-      recipe.outputConsumable === 'seed_alga' ||
-      recipe.outputConsumable === 'seed_angelita'
+      recipe.outputConsumable === 'fertilizer_speed' ||
+      recipe.outputConsumable === 'fertilizer_quality' ||
+      recipe.outputConsumable === 'animal_feed'
     ) {
+      const cls =
+        recipe.outputConsumable === 'fertilizer_speed'
+          ? 'bg-lime-950 border-lime-400/60 text-lime-300'
+          : recipe.outputConsumable === 'fertilizer_quality'
+            ? 'bg-violet-950 border-violet-400/60 text-violet-300'
+            : 'bg-yellow-950 border-yellow-400/60 text-yellow-300';
+      return (
+        <div className={`w-10 h-10 rounded border flex items-center justify-center shrink-0 ${cls}`}>
+          <Sparkles className="w-5 h-5" />
+        </div>
+      );
+    }
+    if (recipe.outputConsumable && recipe.outputConsumable.startsWith('seed_')) {
       const colorCls =
-        recipe.outputConsumable === 'seed_fruta'
+        recipe.outputConsumable === 'seed_fruta' || recipe.outputConsumable === 'seed_starfruit'
           ? 'bg-amber-950 border-amber-400/50 text-amber-300'
-          : recipe.outputConsumable === 'seed_alga'
+          : recipe.outputConsumable === 'seed_alga' || recipe.outputConsumable === 'seed_blueberry'
             ? 'bg-cyan-950 border-cyan-400/50 text-cyan-300'
-            : recipe.outputConsumable === 'seed_angelita'
+            : recipe.outputConsumable === 'seed_angelita' || recipe.outputConsumable === 'seed_melon'
               ? 'bg-fuchsia-950 border-fuchsia-400/50 text-fuchsia-300'
-              : 'bg-emerald-950 border-emerald-400/50 text-emerald-300';
+              : recipe.outputConsumable === 'seed_strawberry'
+                ? 'bg-rose-950 border-rose-400/50 text-rose-300'
+                : recipe.outputConsumable === 'seed_pumpkin'
+                  ? 'bg-orange-950 border-orange-400/50 text-orange-300'
+                  : 'bg-emerald-950 border-emerald-400/50 text-emerald-300';
       return (
         <div className={`w-10 h-10 rounded border flex items-center justify-center shrink-0 ${colorCls}`}>
           <Sprout className="w-5 h-5" />
@@ -341,6 +384,18 @@ export const CraftModal: React.FC<CraftModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setTab('farm')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                tab === 'farm'
+                  ? 'bg-lime-400 text-slate-950'
+                  : 'bg-slate-900 text-lime-200 hover:text-white border border-lime-500/35'
+              }`}
+            >
+              <Sprout className="w-3.5 h-3.5" />
+              Fazendinha
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('energy')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 tab === 'energy'
@@ -395,7 +450,12 @@ export const CraftModal: React.FC<CraftModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-3">
-          {(tab === 'gear' || tab === 'armor' || tab === 'recipes' || tab === 'energy' || tab === 'ship') &&
+          {(tab === 'gear' ||
+            tab === 'armor' ||
+            tab === 'recipes' ||
+            tab === 'farm' ||
+            tab === 'energy' ||
+            tab === 'ship') &&
             visibleRecipes.map((recipe) => {
               const hasIngredients =
                 isCreative ||
@@ -848,14 +908,19 @@ interface PauseModalProps {
   modularDifficulty: ModularDifficultyConfig;
   dayCycleMinutes: number;
   quality: QualityPreset;
-  musicEnabled: boolean;
-  musicVolume: number;
+  audio: AudioSettings;
   showTouchControls: boolean;
   lastAutoSaveAt: number | null;
   lastDeathLevelLoss: { fromLevel: number; toLevel: number } | null;
   onChangeQuality: (q: QualityPreset) => void;
+  onToggleMute: () => void;
+  onChangeMasterVolume: (vol: number) => void;
   onToggleMusic: () => void;
   onChangeMusicVolume: (vol: number) => void;
+  onToggleSfx: () => void;
+  onChangeSfxVolume: (vol: number) => void;
+  onTestSfx: () => void;
+  onResetAudio: () => void;
   onChangeModularDifficulty: (patch: Partial<ModularDifficultyConfig>) => void;
   onToggleTouchControls: () => void;
   onManualSave: () => void;
@@ -879,14 +944,19 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   modularDifficulty,
   dayCycleMinutes,
   quality,
-  musicEnabled,
-  musicVolume,
+  audio,
   showTouchControls,
   lastAutoSaveAt,
   lastDeathLevelLoss,
   onChangeQuality,
+  onToggleMute,
+  onChangeMasterVolume,
   onToggleMusic,
   onChangeMusicVolume,
+  onToggleSfx,
+  onChangeSfxVolume,
+  onTestSfx,
+  onResetAudio,
   onChangeModularDifficulty,
   onToggleTouchControls,
   onManualSave,
@@ -1000,38 +1070,18 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               </div>
             )}
 
-            <div className="p-2.5 rounded-lg bg-[#0f172a] border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 font-medium text-slate-200">
-                  <Music className="w-4 h-4 text-amber-400" />
-                  Trilha Sinfônica Espacial
-                </span>
-                <button
-                  type="button"
-                  onClick={onToggleMusic}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
-                    musicEnabled
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {musicEnabled ? 'Ativada' : 'Silenciada'}
-                </button>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(musicVolume * 100)}
-                  onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
-                  className="flex-1 accent-amber-400 cursor-pointer"
-                />
-                <span className="font-mono-num text-[11px] text-amber-300 w-9 text-right">
-                  {Math.round(musicVolume * 100)}%
-                </span>
-              </div>
-            </div>
+            <AudioMixerPanel
+              audio={audio}
+              onToggleMute={onToggleMute}
+              onChangeMasterVolume={onChangeMasterVolume}
+              onToggleMusic={onToggleMusic}
+              onChangeMusicVolume={onChangeMusicVolume}
+              onToggleSfx={onToggleSfx}
+              onChangeSfxVolume={onChangeSfxVolume}
+              onTestSfx={onTestSfx}
+              onResetDefaults={onResetAudio}
+              variant="pause"
+            />
 
             <button
               type="button"

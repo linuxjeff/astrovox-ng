@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BLOCK_DEFS, BlockIdValue } from './types';
 
 export const ATLAS_COLS = 4;
-export const ATLAS_ROWS = 8;
+export const ATLAS_ROWS = 10;
 export const TILE_PX = 16;
 
 function seededRand(seed: number): () => number {
@@ -604,6 +604,120 @@ function drawTile(ctx: CanvasRenderingContext2D, tileIndex: number) {
       ctx.fillRect(ox + 11, oy, 3, 1);
       ctx.fillRect(ox + 2, oy + 15, 3, 1);
       ctx.fillRect(ox + 11, oy + 15, 3, 1);
+      break;
+    }
+    case 32: {
+      // Tilled Farmland top: rich loamy soil with neat Stardew-style horizontal planting furrows
+      noisyFill(96, 58, 34, 10, 0.08);
+      for (let row = 1; row < TILE_PX; row += 4) {
+        ctx.fillStyle = '#3f2312';
+        ctx.fillRect(ox, oy + row, TILE_PX, 2);
+        ctx.fillStyle = '#7c4a2a';
+        ctx.fillRect(ox, oy + row + 2, TILE_PX, 1);
+      }
+      break;
+    }
+    case 33: {
+      // Basic 3x3 Sprinkler: titanium irrigation block with glowing cyan cross nozzles
+      fill('#334155');
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(ox + 6, oy + 2, 4, 12);
+      ctx.fillRect(ox + 2, oy + 6, 12, 4);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      break;
+    }
+    case 34: {
+      // Iridium 5x5 Sprinkler: purple iridium casing with diamond cyan hydro-jets
+      fill('#3b0764');
+      ctx.fillStyle = '#7e22ce';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#1e1b4b';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      ctx.fillStyle = '#c084fc';
+      ctx.fillRect(ox + 2, oy + 2, 3, 3);
+      ctx.fillRect(ox + 11, oy + 2, 3, 3);
+      ctx.fillRect(ox + 2, oy + 11, 3, 3);
+      ctx.fillRect(ox + 11, oy + 11, 3, 3);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(ox + 6, oy + 3, 4, 10);
+      ctx.fillRect(ox + 3, oy + 6, 10, 4);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
+      break;
+    }
+    case 35: {
+      // Orbital Scarecrow: wooden post, burlap face, glowing eyes & golden straw hat
+      fill('#78350f');
+      // Straw hat rim
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(ox + 1, oy + 1, 14, 3);
+      ctx.fillStyle = '#ca8a04';
+      ctx.fillRect(ox + 3, oy, 10, 2);
+      // Burlap face
+      ctx.fillStyle = '#d6b48c';
+      ctx.fillRect(ox + 3, oy + 4, 10, 7);
+      // Glowing eyes & stitched smile
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 5, oy + 6, 2, 2);
+      ctx.fillRect(ox + 9, oy + 6, 2, 2);
+      ctx.fillStyle = '#38bdf8';
+      px(5, 6, '#38bdf8');
+      px(9, 6, '#38bdf8');
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(ox + 5, oy + 9, 6, 1);
+      // Scarf & coat
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(ox + 2, oy + 11, 12, 2);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(ox + 3, oy + 13, 10, 3);
+      break;
+    }
+    case 36: {
+      // Stardew Shipping Bin: warm cedar crate slats with heavy dark trim & golden clasp
+      fill('#92400e');
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(ox, oy, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 14, TILE_PX, 2);
+      ctx.fillRect(ox, oy, 2, TILE_PX);
+      ctx.fillRect(ox + 14, oy, 2, TILE_PX);
+      // Horizontal plank seams
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(ox + 2, oy + 2, 12, 3);
+      ctx.fillRect(ox + 2, oy + 6, 12, 3);
+      ctx.fillRect(ox + 2, oy + 10, 12, 4);
+      // Lid seam & gold latch
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(ox + 2, oy + 5, 12, 1);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(ox + 6, oy + 4, 4, 3);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(ox + 7, oy + 5, 2, 1);
+      break;
+    }
+    case 37: {
+      // Artisan Keg / Preserves Barrel: oak vertical staves, iron hoops & brass tap
+      fill('#7c2d12');
+      for (let x = 1; x < TILE_PX - 1; x += 3) {
+        ctx.fillStyle = '#9a3412';
+        ctx.fillRect(ox + x, oy + 1, 2, 14);
+      }
+      // Iron barrel bands
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox, oy + 3, TILE_PX, 2);
+      ctx.fillRect(ox, oy + 11, TILE_PX, 2);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(ox + 2, oy + 3, 2, 1);
+      ctx.fillRect(ox + 12, oy + 11, 2, 1);
+      // Brass spigot
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox + 6, oy + 7, 4, 3);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(ox + 7, oy + 8, 2, 1);
       break;
     }
     default: {

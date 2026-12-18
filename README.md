@@ -1,10 +1,14 @@
+Este jogo foi feito com ajuda de Inteligência Artificial (IA).
+
 # ASTROVOX NG
 
 <!-- AUTO-BADGES:START -->
-![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
+![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge) ![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
 <!-- AUTO-BADGES:END -->
 
-**ASTROVOX NG** é um jogo 3D espacial em voxel de sobrevivência, exploração galáctica, construção de bases e naves modulares andáveis, combate com armas procedurais, diplomacia de facções humanas, economia interestelar estilo *No Man's Sky* e multiplayer cooperativo online em tempo real.
+> **Transparência de Desenvolvimento:** Este jogo é **feito com auxílio de Inteligência Artificial (IA)** — mecânicas, código, balanceamento e documentação são construídos e evoluídos com apoio de IA.
+
+**ASTROVOX NG** é um jogo 3D espacial em voxel **desenvolvido com auxílio de Inteligência Artificial (IA)** de sobrevivência, exploração galáctica, construção de bases e naves modulares andáveis, combate com armas procedurais, diplomacia de facções humanas, economia interestelar estilo *No Man's Sky* e multiplayer cooperativo online em tempo real.
 
 ---
 
@@ -22,7 +26,8 @@
   - [8. Economia Galáctica Estilo No Man's Sky](#8-economia-galáctica-estilo-no-mans-sky)
   - [9. Progressão, Angelitas, Habilidades, Tecnologias & Blueprints](#9-progressão-angelitas-habilidades-tecnologias--blueprints)
   - [10. Multiplayer Cooperativo Online](#10-multiplayer-cooperativo-online)
-  - [11. Trilha Sonora Sinfônica Adaptativa (Estilo Space Opera)](#11-trilha-sonora-sinfônica-adaptativa-estilo-space-opera)
+  - [11. Trilha Sonora Sinfônica Adaptativa & Menu de Volume](#11-trilha-sonora-sinfônica-adaptativa--menu-de-volume)
+  - [12. Ecossistema das 5 Bolhas Interdependentes & Balanceamento (Tecla Y)](#12-ecossistema-das-5-bolhas-interdependentes--balanceamento-tecla-y)
 - [Controles e Atalhos](#controles-e-atalhos)
 - [Arquitetura do Código](#arquitetura-do-código)
 - [Como Executar Localmente e Compilar Desktop](#como-executar-localmente-e-compilar-desktop)
@@ -34,7 +39,7 @@
 ## Panorama do Projeto (Sincronizado Automaticamente)
 
 <!-- AUTO-STATS:START -->
-> **Última sincronização automática:** 2026-12-17 · **Versão atual:** `v1.2.1` · **Referência Git:** `main` @ `f2f715d`
+> **Última sincronização automática:** 2026-12-18 · **Versão atual:** `v1.2.1` · **Referência Git:** Sincronização local (sem histórico `.git` inicializado)
 
 | Sistema / Conteúdo | Quantidade Atual no Código |
 | :--- | :--- |
@@ -44,11 +49,13 @@
 | **Economia Galáctica (NMS)** | **8** economias em 2 ciclos fechados · **21** mercadorias comerciais |
 | **Armas Procedurais** | **7** arquétipos · **6** fabricantes · **5** elementos · máx. **3** consertos |
 | **Armaduras & Blindagem** | **4** conjuntos completos (**16** peças em 4 slots com bônus 4/4 e reparo) |
-| **Blocos & Estruturas Voxel** | **32** tipos de blocos (incluindo água, energia e peças de nave) |
-| **Plantações Agrícolas** | **4** culturas cultiváveis com sementes e estufa hidropônica |
-| **Receitas de Fabricação** | **54** receitas (essenciais + Bancada de Fabricação) |
+| **Blocos & Estruturas Voxel** | **38** tipos de blocos (incluindo água, energia e peças de nave) |
+| **Fazendinha (Stardew)** | **10** culturas (rebrota e estrelas) · **4** estações · **4** animais 3D · Barris Artesanais & Caixa de Expedição |
+| **Receitas de Fabricação** | **70** receitas (essenciais + Bancada de Fabricação) |
 | **Árvore de Progressão** | **12** habilidades (3 ramos) · **13** nós de tecnologia |
-| **Arquitetura do Código** | **15** módulos de motor (`src/game/`) · **16** componentes UI (`src/components/`) |
+| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **10** conexões vivas de sinergia e balanceamento (`Y`) |
+| **Tutoriais em Missões** | **15** missões guiadas (**3** por bolha) com passo a passo, rastreador no HUD e recompensas (`F1`) |
+| **Arquitetura do Código** | **17** módulos de motor (`src/game/`) · **20** componentes UI (`src/components/`) |
 <!-- AUTO-STATS:END -->
 
 ---
@@ -80,22 +87,48 @@
 
 ### 2. Sistema de Água & Plantações Agrícolas
 
-#### Sistema Hídrico
+#### Sistema Hídrico & Física da Água (Estilo Minecraft)
 - Planetas compatíveis possuem **blocos de Água líquida** formando mares, lagos, rios e poças subterrâneas.
-- **Natação e Submersão:** Física aquática dedicada com flutuabilidade, redução de velocidade na água e monitoramento de submersão.
-- **Coleta Direta:** Aproxime-se de qualquer corpo d'água para coletar e purificar água em garrafas potáveis (`E`) ou instalar **Bombas Hidrelétricas** a até 3 blocos da água.
-- **Integração Energética e Agrícola:** A água movimenta turbinas hidrelétricas, gera vapor para termoelétricas a carvão (`+30%`), resfria reatores de fissão nuclear (evitando perda de 40% da potência), abastece a **Fusão Tokamak** (Deutério) e acelera o crescimento das plantações.
+- **Simulação de Fluido Voxel Estilo Minecraft:**
+  - **Fluxo Horizontal e Busca de Quedas:** Cada bloco fonte espalha água por até **7 blocos** horizontais (níveis `8` → `1`) com superfície inclinada em degraus; quando há um desnível ou buraco a até 4 blocos, a água automaticamente canaliza o fluxo na direção da queda.
+  - **Cachoeiras e Gravidade:** Ao atingir uma borda ou caverna aberta, a água cai verticalmente em coluna contínua de cachoeira e volta a se espalhar ao atingir o piso.
+  - **Fonte Infinita (`2×2`):** Dois blocos fonte adjacentes sobre terreno sólido ou outra fonte convertem a água corrente entre eles em uma nova **fonte permanente** (poço infinito clássico).
+  - **Drenagem Progressiva:** Ao tampar ou remover a nascente, toda a cachoeira e a correnteza drenam e evaporam gradualmente até secar.
+  - **Correnteza e Natação:** Correntezas e cachoeiras empurram o astronauta suavemente na direção do fluxo, permitindo nadar para cima em cachoeiras segurando `Espaço`, além de som de mergulho/splash.
+  - **Despejar & Coletar Fontes:** Aproxime-se de qualquer corpo d'água para coletar garrafas (`E`) ou use **`Shift + Botão Direito`** (ou `Botão Direito` estando hidratado) com uma **Garrafa de Água** na barra rápida para despejar uma nova fonte d'água em qualquer lugar.
+- **Integração Energética e Agrícola:** A água movimenta turbinas hidrelétricas (até 3 blocos de distância), gera vapor para termoelétricas a carvão (`+30%`), resfria reatores de fissão nuclear (evitando perda de 40% da potência), abastece a **Fusão Tokamak** (Deutério) e acelera o crescimento das plantações.
 
-#### Sistema de Plantações
-- Plante sementes com `Botão Direito` ou `E` sobre **Regolito** ou **Estufas Hidropônicas** (crescimento acelerado e irrigação otimizada).
-- Regar cultivos acelera a maturação em 4 estágios visuais (`0%` → `33%` → `66%` → `100%` maduro) e a colheita devolve de `1` a `2` sementes novas.
+#### Fazendinha Espacial Completa (Estilo Stardew Valley · Tecla `U`)
+- **Calendário de 4 Estações & Clima Dinâmico:** Ciclos completos de **Primavera**, **Verão**, **Outono** e **Inverno** (`7` dias por estação, com contador de anos e botão **Dormir / +1 Dia** no painel `U`), combinados com 3 climas: **Ensolarado** (`+15%` crescimento diurno), **Chuva Orbital** (rega automaticamente todas as lavouras ao ar livre) e **Brisa Estelar** (`+25%` velocidade e maior qualidade).
+- **Solo Arado, Ferramentas, Fertilizantes & Automação (aba *Fazendinha* em `C`):**
+  - **Enxada de Titânio:** Ara blocos de Regolito em **Terra Arada** (`+40%` velocidade de crescimento).
+  - **Regador Agrícola (`24` cargas):** Rega uma área `3×3` de uma vez sem consumir Garrafas de Água e recarrega gratuitamente em qualquer lago/rio.
+  - **Fertilizantes:** **Solo-Rápido** (`+45%` velocidade) e **Húmus Estelar** (aumenta drasticamente a chance de qualidade **Ouro ★★** e **Irídio ★★★**).
+  - **Aspersor `3×3`** e **Aspersor de Irídio `5×5`:** Irrigação automática contínua ao redor do bloco (`+20%` velocidade extra no de Irídio).
+  - **Espantalho Orbital:** Protege lavouras em raio de `8` blocos e concede `+12%` bônus de qualidade nas colheitas.
+  - **Estufa Hidropônica:** Funciona como a Estufa de *Stardew Valley*, permitindo cultivar qualquer semente inclusive no **Inverno**.
+- **10 Culturas com Qualidade por Estrelas & Rebrota Contínua:**
+  - Todas as colheitas geram produtos com 4 níveis de qualidade (**Normal**, **Prata ★**, **Ouro ★★** e **Irídio ★★★**) guardados na **Despensa da Fazenda** (sem lotar a mochila), evoluindo o nível de **Fazendeiro (`Nv. 1`–`10`)**.
+  - Culturas marcadas com **Rebrota** (*Morango Cósmico*, *Mirtilo Nebular* e *Fruta Estrela*) continuam produzindo após a colheita sem precisar replantar!
 
-| Cultura | Semente | Maturação Base | Colheita |
-| :--- | :--- | :---: | :--- |
-| **Fungo Estelar Cultivado** | `Semente de Fungo` | 45s | `3× Fungo Estelar` (usado para fabricar Rações Espaciais) |
-| **Fruta Solar Hidratante** | `Semente de Fruta` | 60s | `2× Ração Espacial` + `1× Garrafa de Água` |
-| **Alga Criogênica de O₂** | `Semente de Alga` | 55s | `2× Gelo de O₂` + `1× Tanque de O₂ Portátil` |
-| **Flor Quântica de Angelita** | `Semente de Angelita` | 95s | `1× Cristal de Energia` + `2× Cristal de Angelita` |
+| Cultura | Estações | Rebrota | Colheita & Destaque |
+| :--- | :---: | :---: | :--- |
+| **Chirívia Orbital** | Primavera | Não | Crescimento super rápido (`34s`), ideal para lucro inicial e Suco Artesanal |
+| **Morango Cósmico** | Primavera | **Sim** | Rebrota continuamente; altíssimo valor fermentado em Vinho Estelar |
+| **Mirtilo Nebular** | Verão | **Sim** | Colhe `3`–`4` frutos por pé em cada ciclo; ótimo para Geleia Cósmica |
+| **Melão Solar Gigante** | Verão | Não | Fruto nobre (`2× Ração`, `2× Água`) e excelente matéria-prima para Vinho |
+| **Abóbora de Outono** | Outono | Não | Rainha do Outono (`3× Ração` + alto valor de venda e Suco Artesanal) |
+| **Fruta Estrela Ancestral** | Verão | **Sim** | Cultura lendária (`+1 Angelita`) que gera o Vinho Estelar mais valioso |
+| **Fungo Estelar Cultivado** | Prim/Ver/Out | Não | Fornece `3× Fungo Estelar` para rações espaciais e feno animal |
+| **Fruta Solar Hidratante** | Prim/Ver | Não | Colhe diretamente `2× Ração Espacial` + `1× Garrafa de Água` |
+| **Alga Criogênica de O₂** | Out/Inv | Não | **Resiste ao Inverno** ao ar livre! Gera `2× Gelo de O₂` + `1× Tanque de O₂` |
+| **Flor Quântica de Angelita** | Todas | Não | Prospera em qualquer estação e gera `1× Cristal de Energia` + `2× Angelita` |
+
+- **Rancho & Animais 3D Animados (`Galinha Estelar`, `Vaca Lunar`, `Ovelha Nebular` e `Porco Trufeiro`):**
+  - Adote animais no painel **Fazenda (`U`)** — eles passeiam em 3D pelo planeta! Olhe para eles e aperte `E` (ou use o painel) para **acariciar** (`0`–`5` corações de amizade `♥`), **alimentar** (Feno ou pastagem ao sol) e **coletar** **Ovos Estelares**, **Leite Lunar**, **Lã Nebular** e **Trufas Cósmicas** com qualidade proporcional aos corações.
+- **Barris Artesanais & Caixa de Expedição:**
+  - Processe colheitas e produtos animais nos **Barris Artesanais** em **Vinho Estelar**, **Geleia Cósmica**, **Suco Estelar**, **Maionese Orbital**, **Queijo Lunar**, **Tecido Estelar** e **Óleo de Trufa** (até `3,5×` o valor base).
+  - Despache itens individualmente ou toda a produção de uma vez na **Caixa de Expedição** (bloco `E` ou painel `U`) por Créditos Galácticos com bônus do nível de Fazendeiro.
 
 ---
 
@@ -240,7 +273,7 @@ Comercial ──▶ Materiais Avançados ──▶ Científica ──▶ Comerci
 
 ---
 
-### 11. Trilha Sonora Sinfônica Adaptativa (Estilo Space Opera)
+### 11. Trilha Sonora Sinfônica Adaptativa & Menu de Volume
 
 Trilha orquestral original sintetizada em tempo real via Web Audio API com metais (trompas francesas), cordas sinfônicas, harpa celestial, flauta, tímpanos, caixa militar, coral dramático e reverberação de sala de concerto, inspirada na atmosfera clássica de *Star Wars*:
 
@@ -248,7 +281,62 @@ Trilha orquestral original sintetizada em tempo real via Web Audio API com metai
 - **Horizonte dos Sóis Gêmeos (Exploração Planetária):** Trompa francesa melódica sobre cordas quentes, harpa e flauta.
 - **Nebulosa de Polaris (Órbita & Espaço Profundo):** Sinfonia cósmica ampla com cordas flutuantes e metais distantes em gravidade zero.
 - **Assalto Imperial (Música de Perigo & Combate):** Ativada instantaneamente com impacto orquestral sempre que o jogador está sendo atacado, sob mira de inimigos/piratas ou em perseguição de Procurado — marcha dramática em tom menor com metais pesados, cordas em staccato, caixa militar, tímpanos e coral.
-- **Controles Rápidos:** Botão de música dedicado no HUD (brilha em vermelho durante a trilha de perigo) e controle deslizante de volume independente no menu de Pausa (`Esc`).
+- **Menu Dedicado de Volume (Mixer Completo):** Acessível pelo botão de alto-falante no **HUD**, no menu de **Pausa (`Esc`)** e em **Configurações** no Menu Inicial, oferecendo barramentos reais de áudio independentes com persistência automática:
+  - **Volume Geral (Master)** (`0%`–`100%`) e botão rápido **Mudo / Som Ativo**.
+  - **Música Sinfônica** (`0%`–`100%`) com ativação/desativação independente (mais botão rápido no HUD que brilha em vermelho durante combate).
+  - **Efeitos Sonoros (SFX)** (`0%`–`100%`) com ativação independente, botão **Testar** (sinal sonoro de prévia) e **Restaurar padrão**.
+
+---
+
+### 12. Ecossistema das 5 Bolhas Interdependentes & Balanceamento (Tecla `Y`)
+
+Em vez de misturar todas as mecânicas em um único bloco desordenado — ou deixá-las isoladas sem propósito —, **ASTROVOX NG** organiza o jogo inteiro em **5 Bolhas Especializadas e Interdependentes**, todas monitoráveis em tempo real pelo painel **Bolhas & Sinergias (`Y`)** e centralizadas em um único motor (`src/game/synergies.ts`):
+
+```text
+           +----------------------------------------------------+
+           |   BOLHA 1 · Sobrevivência, Água & Fazendinha (U)   |
+           |   Patrona: Colonos Livres (OCL)                    |
+           +-------------+--------------------------^-----------+
+                         | +Mineração, +Vida Máx.,  | +30% Veloc. Estufas/Barris (+kW)
+                         | Água p/ Reatores,        | +25% Venda em Estrelas Comerciais
+                         | +Rep. OCL na Exportação  | +25% Venda / -20% Sementes (OCL)
+                         v                          |
++------------------------+-------------+   +--------+------------------------------+
+| BOLHA 2 · Indústria & Energia (P)    |   | BOLHA 4 · 4 Facções, 80 Missões &     |
+| Patrona: Sindicato Vespera (STV)     |<->| Economia NMS (J) · Patrona: CMO       |
++-------------+------------------------+   +----+----------------------------+-----+
+              | -25% Custo Reparo (>=20kW),     | +20% Dano / -20% Desgaste  | até 25% Economia
+              | Armaduras, Munição & Naves      | (FED)                      | Combustível (CMO)
+              v                                 v                            v
++-------------+------------------------+   +----+----------------------------+-----+
+| BOLHA 3 · Combate, Armas, Armaduras  |<--| BOLHA 5 · Naves Modulares, Órbita &   |
+| & Masmorras (K) · Patrona: FED       |   | 1.024 Estrelas (B/M) · Patrona: CMO   |
++--------------------------------------+   +---------------------------------------+
+   ^ +Angelitas/Urânio -> Techs (Bolha 2)     ^ Estrelas distantes -> +25% Raridade
+   | Abater Piratas -> +Rep. Facções (B4)     | de Armas (Bolha 3) & Rotas NMS (B4)
+```
+
+#### As 5 Bolhas e o Patronato 1-para-1 das Facções
+| Bolha | Atalho | Facção Patrona | O que inclui | O que alimenta | De quem depende |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **1 · Sobrevivência, Água & Fazendinha** | `U` | **Colonos Livres (OCL)** | Vitals, física da água, 4 estações, clima, 10 culturas, 4 animais 3D, Barris e Caixa de Expedição | `+3%` mineração e `+3` Vida Máx. por nível de Fazendeiro (até `+27%` / `+27 HP`), `-12%` sede/fome no Nv.5+, água p/ reatores, `+Rep. OCL` ao despachar | Rede elétrica positiva (**B2**: `+30%` velocidade em lavouras/barris), **OCL** (**B4**: `+25%` venda / `-20%` sementes e animais), estrelas Comerciais/Científicas (**B5**: `+25%` / `+18%` lucro) |
+| **2 · Mineração, Indústria & Energia** | `P` / `C` | **Sindicato Vespera (STV)** | Multiferramenta, 38 blocos, 70 receitas, Solar/Eólica/Hídrica/Carvão/Fissão/Fusão e Eletrólise | Energiza **B1** (`+30%`), dá `-25%` custo de reparo de Armas e Armaduras (**B3**) com `>=20 kW` líquidos, fabrica peças de nave (**B5**) | Água e velocidade do Fazendeiro (**B1**), Angelitas de Masmorras (**B3**) para Tecnologias (`L`), **STV** (**B4**: `+25%` kW total e `-20%` custo kWh na Eletrólise) |
+| **3 · Combate, Armas, Armaduras & Masmorras** | `K` | **Federação Solar (FED)** | Armas Procedurais (desgaste + 3 consertos), 4 conjuntos de Armadura, Masmorras, POIs, Piratas e Procurado | Angelitas & minérios raros p/ Tecnologias (**B2**), reputação ao derrotar Piratas (**B4**), segurança orbital/galáctica (**B5**) | Armaduras/Munição/Oficina Energizada `-25%` (**B2**), HP extra e rações (**B1**), **FED** (**B4**: `+20%` dano e `-20%` desgaste por tiro), distância galáctica (**B5**: até `+25%` sorte de raridade) |
+| **4 · Diplomacia, 80 Missões & Economia NMS** | `J` | **Consórcio Orion (CMO)** | 4 Facções Humanas neutras, Piratas, 80 tipos de missões e 2 ciclos econômicos (7 economias / 21 mercadorias) | Distribui bônus exclusivos 1-para-1 para **todas** as outras 4 bolhas (`OCL`→B1, `STV`→B2, `FED`→B3, `CMO`→B5) + Créditos | Naves CV com Motor de Salto (**B5**) para rodar os ciclos NMS, além das atividades de **B1–B3** para cumprir as 80 missões |
+| **5 · Naves Modulares, Órbita & 1.024 Estrelas** | `B` / `M` | **Consórcio Orion (CMO)** | Naves HV/SV/CV andáveis, Órbita, Estação Polaris, 1.024 estrelas em 7 setores e Tripulação Co-op | Multiplica lucros agrícolas em estrelas Comerciais (`+25%`) e Científicas (`+18%`) (**B1**), aumenta raridade de armas na fronteira (`+25%`) (**B3**), executa ciclos NMS (**B4**) | Blocos estruturais, reatores e combustíveis (**B2**), armas/armaduras contra Piratas espaciais (**B3**), **CMO** (**B4**: até `25%` chance de economizar Combustível Orbital/Salto) |
+
+#### Jornada do Pioneiro · Tutoriais em Missões por Bolha (Tecla `F1`)
+Para que novos jogadores aprendam todas as mecânicas jogando, o jogo traz uma linha de **15 Missões Tutoriais Guiadas (3 por Bolha)** integrada diretamente ao HUD e ao auto-save:
+- **Rastreador Interativo com Evolução ao Vivo no HUD:** Exibe sempre a próxima missão recomendada com **sub-objetivos e contadores em tempo real** (ex.: `Basalto 2/4`, `Regolito 4/4`, `Energia líquida 14/20 kW`, `Peças equipadas 1/2`), barra de progresso percentual, rastreador paralelo de contratos ativos de Facções (`J`), atalho para o passo a passo (`F1`) e botão **Resgatar!** de 1 clique ao concluir.
+- **Ordem Guiada (`1`–`15`) + Abas por Bolha:** Começa pela Multiferramenta e Coleta de Água/Fazendinha, avança por Bancada, Colheita/Rancho, Energia (`+20 kW`), Barris/Caixa de Expedição, Armas Procedurais, Armaduras, Masmorras/Tecnologias, 4 Facções, Comércio NMS, Nave Modular, Órbita Real e Salto nas `1.024` Estrelas.
+- **Recompensas de Progressão & Fixação:** Cada missão explica *como fazer* passo a passo, mostra *como aquela bolha fortalece as outras* e entrega Créditos, XP, itens iniciais (Células, Sementes, Munição, Combustíveis, Angelitas) e Reputação de Facção.
+
+#### Protocolo de Revisão de Bolhas (Para Toda Nova Mecânica Futura)
+Sempre que uma nova mecânica for adicionada ao **ASTROVOX NG**, a revisão do ecossistema segue 4 regras obrigatórias em `src/game/synergies.ts`:
+1. **Alocação clara:** Encaixar a mecânica na Bolha mais coerente (ou avaliar uma nova Bolha apenas se ela tiver ciclo próprio completo).
+2. **Mínimo de 1 Entrada + 1 Saída:** Toda mecânica nova precisa **consumir ou ser amplificada** por pelo menos uma Bolha existente e **gerar valor mensurável** para outra Bolha.
+3. **Sem Travas Mortais (Soft-Lock Zero):** Penalidades (como blecaute ou reputação negativa) podem desacelerar bônus, mas nunca impedir o jogador de recuperar o loop básico.
+4. **Visibilidade ao Vivo (`Y`):** Registrar os novos links no painel **Bolhas & Sinergias (`Y`)** e atualizar este diagrama no `README.md`.
 
 ---
 
@@ -257,17 +345,20 @@ Trilha orquestral original sintetizada em tempo real via Web Audio API com metai
 | Tecla / Entrada | Ação |
 | :--- | :--- |
 | `W` `A` `S` `D` | Movimentação, natação e pilotagem direcional |
-| `Espaço` / `Shift` | Pular, Jetpack / Correr (ou subir/descer na nave) |
+| `Espaço` / `Shift` | Pular, Jetpack, subir cachoeiras / Correr ou mergulhar (ou subir/descer na nave) |
 | `Botão Esq.` | Minerar blocos / Disparar arma procedural equipada |
-| `Botão Dir.` | Posicionar bloco / Plantar semente / Usar consumível / Equipar peça de Armadura na barra rápida |
-| `E` | Interagir (Bancadas, Baús, Vendedores, Cofres, Coletar Água, Colher Plantações, Embarcar) |
+| `Botão Dir.` | Posicionar bloco / Arar solo (Enxada) / Regar 3×3 ou encher Regador / Plantar ou Fertilizar / Despejar Água (`Shift + Botão Dir.`) / Equipar Armadura |
+| `E` | Interagir (Bancadas, Baús, Caixa de Expedição, Barril Artesanal, Acariciar/Coletar Animais, Colher/Regar Lavouras, Vendedores, Cofres, Água, Embarcar) |
 | `F` | Assumir pilotagem / Sair do assento da nave |
 | `O` | Decolar para Órbita / Reentrar na atmosfera do planeta |
 | `Tab` / `G` | Alternar rapidamente entre o slot da Multiferramenta e o slot de Arma na Barra Rápida |
 | `1`–`9` / Scroll | Selecionar slot da barra rápida (equipa automaticamente a Multiferramenta ou Arma daquele slot) |
 | `Q` / `V` / `Z` / `R` | Beber Água / Comer Ração / Usar Tanque de O₂ / Recarregar Célula da Multiferramenta |
 | `I` | Inventário (36 slots) & Painel de Armadura (4 slots, defesa e reparos) |
-| `C` | Fabricação & Receitas (incluindo aba dedicada de Armaduras) |
+| `C` | Fabricação & Receitas (incluindo abas de Armaduras e Fazendinha) |
+| `U` | Fazendinha Estelar (Estações, Clima, Catálogo de Sementes, Animais 3D, Barris Artesanais & Caixa de Expedição) |
+| `Y` | Ecossistema das 5 Bolhas & Matriz Viva de Sinergias (mostra bônus ativos, gargalos e atalhos entre bolhas) |
+| `F1` | Jornada do Pioneiro · 15 Missões Tutoriais Guiadas por Bolha (passo a passo, rastreio no HUD e recompensas) |
 | `P` | Rede Elétrica (Solar, Eólica, Hídrica, Carvão, Fissão, Fusão & Eletrólise) |
 | `M` | Mapa Planetário & Mapa Galáctico (1.024 estrelas + filtro de economia) |
 | `B` | Engenharia e Combustível de Naves |
@@ -292,22 +383,24 @@ Trilha orquestral original sintetizada em tempo real via Web Audio API com metai
 - `src/game/armor.ts` — Sistema de armaduras em 4 slots (Capacete, Peitoral, Perneiras, Botas), 4 conjuntos, bônus 4/4 e durabilidade
 - `src/game/audio.ts` — Síntese procedural de efeitos sonoros (Web Audio API)
 - `src/game/economy.ts` — Economia galáctica estilo No Man’s Sky (7 economias, 2 ciclos, 21 mercadorias)
-- `src/game/engine.ts` — Motor principal 3D Three.js, física, sobrevivência, combate, naves, energia e auto-save
-- `src/game/entities.ts` — Modelos 3D de unidades de facção, piratas, drones, mechs e avatares remotos
+- `src/game/engine.ts` — Motor principal 3D Three.js, física, sobrevivência, combate, fazendinha, naves, energia e auto-save
+- `src/game/entities.ts` — Modelos 3D de unidades de facção, piratas, animais da fazenda, plantações, drones, mechs e avatares remotos
 - `src/game/factions.ts` — 4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões
-- `src/game/farming.ts` — Sistema de plantações, sementes, crescimento, hidratação e colheita
+- `src/game/farming.ts` — Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)
 - `src/game/galaxy.ts` — Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas
 - `src/game/inventory.ts` — Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots
 - `src/game/music.ts` — Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)
 - `src/game/network.ts` — Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)
+- `src/game/synergies.ts` — Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (10 conexões) e balanceamento centralizado
 - `src/game/textures.ts` — Geração procedural de texturas voxel e ícones 3D em canvas
-- `src/game/types.ts` — Tipos centrais, 32 blocos, receitas, árvores de habilidades/tecnologias e presets
+- `src/game/tutorials.ts` — Jornada do Pioneiro: 15 missões tutoriais guiadas (3 por bolha), rastreio automático e recompensas iniciais
+- `src/game/types.ts` — Tipos centrais, 38 blocos, receitas, árvores de habilidades/tecnologias e presets
 - `src/game/weapons.ts` — Gerador procedural de armas estilo Borderlands, desgaste e sistema de 3 consertos
-- `src/game/world.ts` — Geração de terreno voxel, biomas, oceanos/lagos, cavernas, POIs e masmorras
+- `src/game/world.ts` — Geração de terreno voxel, biomas, física de água, cavernas, POIs e masmorras
 
 ### Componentes de Interface (`src/components/`)
 
-`ArsenalModal.tsx` · `BlueprintStudioModal.tsx` · `FactionsModal.tsx` · `GalaxyMapView.tsx` · `GameHud.tsx` · `InventoryModal.tsx` · `ItemIcon.tsx` · `LevelBenchModal.tsx` · `Modals.tsx` · `ModularDifficultyEditor.tsx` · `PlanetaryMapModal.tsx` · `PowerGridModal.tsx` · `ShipModal.tsx` · `StorageModal.tsx` · `TitleScreen.tsx` · `TradeModal.tsx`
+`ArsenalModal.tsx` · `BlueprintStudioModal.tsx` · `EcosystemModal.tsx` · `FactionsModal.tsx` · `FarmModal.tsx` · `GalaxyMapView.tsx` · `GameHud.tsx` · `InventoryModal.tsx` · `ItemIcon.tsx` · `LevelBenchModal.tsx` · `Modals.tsx` · `ModularDifficultyEditor.tsx` · `PlanetaryMapModal.tsx` · `PowerGridModal.tsx` · `ShipModal.tsx` · `StorageModal.tsx` · `TitleScreen.tsx` · `TradeModal.tsx` · `TutorialsModal.tsx` · `VolumeMenuModal.tsx`
 <!-- AUTO-MODULES:END -->
 
 ---
@@ -369,22 +462,22 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
    ```
 
 4. **No GitHub Actions (`.github/workflows/release-installers.yml`):**
-   A cada push em `main`/`master`, o workflow calcula a próxima versão semântica, atualiza `package.json`, `electron/package.json` e a seção de **Releases** deste `README.md`, faz commit com `[skip ci]`, cria a tag `vX.Y.Z`, gera os instaladores Debian 13, Ubuntu 26.04 e Windows x64 e publica a **GitHub Release** com checksums `SHA256`.
+   A cada push em `main`/`master`, o workflow calcula a próxima versão semântica, cria apenas a tag `vX.Y.Z` (sem empurrar commits automáticos de volta para `main`, evitando conflitos de sincronização no `README.md` e `package.json`), gera os instaladores Debian 13, Ubuntu 26.04 e Windows x64 e publica a **GitHub Release** com checksums `SHA256`.
 
 ---
 
 ## Releases
 
-> Esta seção é atualizada automaticamente a cada nova versão gerada por `scripts/auto-version.mjs`, GitHub Actions ou novas tags `v*` no Git.
+> Esta seção é atualizada automaticamente a cada nova versão gerada por `scripts/auto-version.mjs` ou `npm run docs:sync`.
 
 <!-- AUTO-RELEASES:START -->
-### v1.2.1 — 2026-12-17
-- Atualização automática de versão para v1.2.1
+### v1.2.1 — 2026-12-18
+- **Jornada do Pioneiro (`F1`):** 15 missões tutoriais guiadas (3 por Bolha) com evolução item por item ao vivo no HUD (ex.: `Basalto 2/4`, `Regolito 4/4`, `Energia líquida 12/20 kW`), rastreador de contratos ativos de facções (`J`) e recompensas resgatáveis em 1 clique.
+- **Ecossistema das 5 Bolhas Interdependentes (`Y`):** 10 conexões de sinergia e balanceamento cruzado entre Sobrevivência/Fazendinha, Indústria/Energia, Combate/Armas, Diplomacia/Economia NMS e Naves/1.024 Estrelas.
+- **Fazendinha Completa (Stardew Valley `U`):** 10 culturas com rebrota e estrelas, 4 estações, clima dinâmico, 4 animais 3D, Enxada/Regador, Aspersores 3×3 e 5×5, Espantalhos, Barris Artesanais e Caixa de Expedição.
+- **Água Física (Minecraft) & Menu de Volume:** Propagação de água com nascentes infinitas 2×2, baldes/garrafas e mixer independente de volume Master, Música e Efeitos.
+- **Sincronização GitHub sem Conflitos:** Pipeline ajustada para publicar tags e instaladores sem sobrescrever `README.md` em `main`.
 - **Instaladores Desktop:** `ASTROVOX-v1.2.1-debian13-amd64.deb` · `ASTROVOX-v1.2.1-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.2.1-windows-x64-setup.exe`
-
-### v1.2.0 — 2026-12-17
-- feat(audio): add adaptive space opera symphonic soundtrack system (`1701a70`)
-- **Instaladores Desktop:** `ASTROVOX-v1.2.0-debian13-amd64.deb` · `ASTROVOX-v1.2.0-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.2.0-windows-x64-setup.exe`
 
 ### v1.1.0 — 2026-12-17
 - feat: add automated release workflow, semantic versioning, and multiplayer ship systems (`169e0e5`)
