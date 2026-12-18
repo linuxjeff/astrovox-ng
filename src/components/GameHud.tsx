@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Map as MapIcon,
   Hammer,
@@ -51,6 +51,9 @@ import {
   Gift,
   Check,
   Gamepad2,
+  PanelRightOpen,
+  Pin,
+  X,
 } from 'lucide-react';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import { DAYS_PER_SEASON, FARM_SEASONS, isSeedSpecialId } from '../game/farming';
@@ -245,11 +248,101 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchPlace,
   onTouchJump,
 }) => {
+  const [sideMenuOpen, setSideMenuOpen] = useState(false);
+  const [questPinned, setQuestPinned] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('astrovox_quest_hud_pinned') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [questPhase, setQuestPhase] = useState<'visible' | 'fading' | 'hidden'>('visible');
+  const [questHovering, setQuestHovering] = useState(false);
+  const [questRevealToken, setQuestRevealToken] = useState(0);
+
+  const revealQuestHud = useCallback(() => {
+    setQuestPhase('visible');
+    setQuestRevealToken((t) => t + 1);
+  }, []);
+
+  const toggleQuestPinned = useCallback(() => {
+    setQuestPinned((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('astrovox_quest_hud_pinned', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      setQuestPhase('visible');
+      if (!next) {
+        setQuestRevealToken((t) => t + 1);
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (questPinned || questHovering) {
+      setQuestPhase('visible');
+      return;
+    }
+    setQuestPhase('visible');
+    const fadeTimer = window.setTimeout(() => {
+      setQuestPhase('fading');
+    }, 15_000);
+    const hideTimer = window.setTimeout(() => {
+      setQuestPhase('hidden');
+    }, 18_000);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [questPinned, questHovering, questRevealToken]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'F2') {
+        e.preventDefault();
+        revealQuestHud();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [revealQuestHud]);
+
+  const activeTutorialQuest = hud.tutorials.activeQuest;
+  const questProgressSignature = [
+    activeTutorialQuest
+      ? `${activeTutorialQuest.def.id}:${activeTutorialQuest.progressPct}:${activeTutorialQuest.claimable ? 1 : 0}:${activeTutorialQuest.subSteps.map((s) => s.current).join(',')}`
+      : 'none',
+    hud.activeMissions.map((m) => `${m.instanceId}:${m.progress}`).join('|'),
+  ].join('#');
+  const prevQuestSigRef = useRef<string>(questProgressSignature);
+  useEffect(() => {
+    if (prevQuestSigRef.current !== questProgressSignature) {
+      prevQuestSigRef.current = questProgressSignature;
+      revealQuestHud();
+    }
+  }, [questProgressSignature, revealQuestHud]);
+
   const isCreative = hud.gameMode === 'creative';
   const isOrbit = hud.playfield === 'orbit';
   const planet = PLANETS[hud.planetId];
   const currentSystem = STAR_SYSTEMS[planet.systemId];
   const isInBlackHole = Boolean(currentSystem?.isBlackHole);
+  const readyFactionCount = hud.activeMissions.filter((m) => m.progress >= m.targetCount).length;
+  const questAlertCount = hud.tutorials.claimableCount + readyFactionCount;
+  const sideMenuAlertCount =
+    hud.tutorials.claimableCount +
+    readyFactionCount +
+    hud.farm.readyCount +
+    hud.skillPointsAvailable;
+  const openFromSideMenu = (fn: () => void) => {
+    setSideMenuOpen(false);
+    fn();
+  };
   const hotbarSlots = hud.inventorySlots.slice(0, HOTBAR_SIZE);
   const selectedSlotData = hotbarSlots[hud.selectedSlot] ?? null;
   const selectedMeta = selectedSlotData
@@ -427,18 +520,18 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* TOP BAR */}
       <div className="relative z-10 flex items-start justify-between gap-2.5">
-        {/* Top-Left: Survival Vitals + Consumables + Active Tool/Weapon */}
-        <div className="pointer-events-auto bg-[#070b16]/88 border border-slate-700/75 rounded-xl px-3 py-2.5 w-60 sm:w-68">
-          <div className="flex items-center justify-between text-xs text-slate-300 mb-1.5 gap-1.5">
+        {/* Top-Left: Compact Planetary, Atmosphere & Progression Header */}
+        <div className="pointer-events-auto bg-[#070b16]/90 border border-slate-700/75 rounded-xl px-3.5 py-2.5 w-64 sm:w-[272px] shadow-lg">
+          <div className="flex items-center justify-between text-xs text-slate-300 gap-2">
             <span className="font-display font-semibold text-slate-100 truncate flex items-center gap-1.5">
               {isInBlackHole ? (
                 <span className="w-2.5 h-2.5 rounded-full bg-[#02040a] ring-1 ring-orange-400 shrink-0" />
               ) : (
                 isOrbit && <Orbit className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               )}
-              {isOrbit ? `Órbita · ${planet.name}` : planet.name}
+              <span className="truncate">{isOrbit ? `Órbita · ${planet.name}` : planet.name}</span>
             </span>
-            <span className="font-mono-num text-slate-300 flex items-center gap-1 shrink-0">
+            <span className="font-mono-num text-slate-200 flex items-center gap-1 shrink-0">
               {isOrbit ? (
                 <span className="text-[10px] font-bold text-sky-300">ZERO-G</span>
               ) : (
@@ -459,7 +552,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               onClick={onOpenMap}
               title="Abrir Mapa Galáctico (M) para usar o Túnel de Minhoca (1 Comb. Salto)"
-              className="w-full mb-1.5 px-2 py-1 rounded-md bg-purple-950/65 hover:bg-purple-900/65 border border-purple-500/55 text-left cursor-pointer"
+              className="w-full mt-1.5 px-2.5 py-1.5 rounded-lg bg-purple-950/65 hover:bg-purple-900/65 border border-purple-500/50 text-left cursor-pointer transition-colors"
             >
               <div className="flex items-center justify-between gap-1 text-[10px]">
                 <span className="font-bold text-orange-300 truncate">
@@ -467,40 +560,38 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
                 <span className="font-mono-num text-purple-200 shrink-0">Minhoca [M]</span>
               </div>
-              <div className="text-[9px] font-mono-num text-purple-200/90 mt-0.5">
+              <div className="text-[9.5px] font-mono-num text-purple-200/90 mt-0.5">
                 Solar 45% · Fusão +35% · Saque +25%
               </div>
             </button>
           )}
 
           {!isOrbit && (
-            <div className="space-y-1 mb-1.5">
-              <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-300">
-                <span className="flex items-center gap-1.5 truncate">
+            <div className="mt-1.5 space-y-0.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="flex items-center gap-1.5 min-w-0">
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: hud.currentBiomeColor }}
                   />
                   <span className="truncate font-medium text-slate-200">{hud.currentBiomeName}</span>
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  {hud.inWater && (
-                    <span className="px-1.5 py-0.5 rounded bg-cyan-950/90 border border-cyan-400/60 text-cyan-200 font-semibold">
-                      {hud.isUnderwater ? 'Submerso' : 'Nadando'}
-                    </span>
-                  )}
-                  {hud.isUnderground && (
-                    <span className="px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-400/50 text-indigo-200 font-semibold">
-                      Caverna
-                    </span>
-                  )}
-                </div>
+                {(hud.inWater || hud.isUnderground) && (
+                  <span className="text-[10px] font-semibold shrink-0 flex items-center gap-1.5">
+                    {hud.inWater && (
+                      <span className="text-cyan-300">
+                        {hud.isUnderwater ? 'Submerso' : 'Nadando'}
+                      </span>
+                    )}
+                    {hud.isUnderground && <span className="text-indigo-300">Caverna</span>}
+                  </span>
+                )}
               </div>
               {(hud.breathableAtmosphere || hud.climateLabel) && (
-                <div className="flex items-center justify-between gap-1 text-[9px]">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
                   <span className="text-slate-400 truncate">{hud.climateLabel}</span>
                   {hud.breathableAtmosphere && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-400/50 text-emerald-300 font-bold shrink-0">
+                    <span className="text-emerald-400 font-semibold shrink-0 whitespace-nowrap">
                       Ar Respirável
                     </span>
                   )}
@@ -510,11 +601,11 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
 
           {isCreative ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between px-2 py-1 rounded bg-purple-950/75 border border-purple-500/45 text-[11px] font-semibold text-purple-200">
+            <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-purple-200">
                 <span className="flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  MODO CRIATIVO
+                  Modo Criativo
                 </span>
                 <span className="font-mono-num text-[10px] text-sky-300">Blocos ∞</span>
               </div>
@@ -540,7 +631,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   Blueprints (N)
                 </button>
               </div>
-              <div className="text-[10px] text-slate-400 font-mono-num flex items-center justify-between gap-1">
+              <div className="text-[10px] text-slate-400 font-mono-num flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
                   <span>{hud.fps} FPS</span>
                   {hud.lastAutoSaveAt && (
@@ -550,32 +641,32 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </span>
                   )}
                 </span>
-                <span>X {hud.coords[0]} Z {hud.coords[2]}</span>
+                <span>
+                  X {hud.coords[0]} Z {hud.coords[2]}
+                </span>
               </div>
             </div>
           ) : (
-            <>
-              {/* Compact Level, Angelitas & Credits Bar */}
+            <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-1.5">
+              {/* Clickable Level, Angelitas & Credits Progression Strip */}
               <button
                 type="button"
                 onClick={onOpenLevelBench}
-                title="Abrir Bancada de Leveis (L)"
-                className="w-full mb-2 px-2 py-1 rounded-md bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 text-left cursor-pointer transition-colors"
+                title="Abrir Bancada de Leveis e Habilidades (L)"
+                className="w-full text-left cursor-pointer group"
               >
-                <div className="flex items-center justify-between text-[10px] font-semibold">
-                  <span className="text-sky-300 flex items-center gap-1">
-                    <Award className="w-3 h-3 text-sky-400" />
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-sky-300 group-hover:text-sky-200 flex items-center gap-1">
+                    <Award className="w-3.5 h-3.5 text-sky-400" />
                     Nv.{hud.playerLevel}
                   </span>
-                  <span className="font-mono-num text-purple-300">
-                    {hud.angelitas} Ang.
-                  </span>
-                  <span className="font-mono-num text-amber-300 flex items-center gap-0.5">
+                  <span className="font-mono-num text-purple-300">{hud.angelitas} Ang.</span>
+                  <span className="font-mono-num text-amber-300 flex items-center gap-1">
                     <Coins className="w-3 h-3 text-amber-400" />
                     {hud.credits} CR
                   </span>
                 </div>
-                <div className="mt-1 h-1 bg-slate-950 rounded-full overflow-hidden">
+                <div className="mt-1 h-1.5 bg-slate-900 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-sky-400 to-purple-400 transition-[width] duration-200"
                     style={{ width: `${xpPct}%` }}
@@ -583,441 +674,35 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </button>
 
-              <div className="space-y-1">
-                {/* Health */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-semibold text-rose-400 w-9 shrink-0">Vida</span>
-                  <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                    <div
-                      className="h-full bg-rose-500 transition-[width] duration-150"
-                      style={{ width: `${healthPct}%` }}
-                    />
-                  </div>
-                  <span className="font-mono-num text-[10px] text-slate-200 w-12 text-right">
-                    {hud.health}/{hud.maxHealth}
-                  </span>
-                </div>
-
-                {/* Armor Defense Row (clickable -> Inventory I) */}
-                {hud.armorBonuses.equippedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onOpenInventory}
-                    title="Abrir Armadura no Inventário (I)"
-                    className="w-full flex items-center gap-2 cursor-pointer group"
-                  >
-                    <span className="text-[11px] font-semibold text-indigo-300 w-9 shrink-0 flex items-center gap-0.5">
-                      <Shield className="w-2.5 h-2.5 text-indigo-400" />
-                      Def
-                    </span>
-                    <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                      <div
-                        className="h-full bg-indigo-400 transition-[width] duration-150"
-                        style={{ width: `${Math.min(100, Math.round((hud.armorBonuses.defensePct / 80) * 100))}%` }}
-                      />
-                    </div>
-                    <span className="font-mono-num text-[10px] text-indigo-200 w-12 text-right group-hover:text-white">
-                      {hud.armorBonuses.defensePct}% ({hud.armorBonuses.equippedCount}/4)
-                    </span>
-                  </button>
-                )}
-
-                {/* Oxygen (Natural Breathable Air or Tank capacity) */}
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-[11px] font-semibold w-9 shrink-0 flex items-center gap-0.5 ${
-                      hud.vitalAlerts.oxygen === 'critical'
-                        ? 'text-rose-400'
-                        : hud.vitalAlerts.oxygen === 'low'
-                          ? 'text-amber-300'
-                          : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
-                            ? 'text-emerald-400'
-                            : 'text-sky-400'
-                    }`}
-                  >
-                    O₂
-                  </span>
-                  <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                    <div
-                      className={`h-full transition-[width] duration-150 ${
-                        hud.vitalAlerts.oxygen === 'critical'
-                          ? 'bg-rose-500'
-                          : hud.vitalAlerts.oxygen === 'low'
-                            ? 'bg-amber-400'
-                            : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
-                              ? 'bg-emerald-400'
-                              : 'bg-sky-400'
-                      }`}
-                      style={{ width: `${o2Pct}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`font-mono-num text-[10px] w-12 text-right ${
-                      hud.vitalAlerts.oxygen === 'critical'
-                        ? 'text-rose-300 font-bold'
-                        : hud.vitalAlerts.oxygen === 'low'
-                          ? 'text-amber-300 font-semibold'
-                          : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
-                            ? 'text-emerald-300'
-                            : 'text-slate-200'
-                    }`}
-                  >
-                    {!isOrbit && hud.breathableAtmosphere && !hud.isUnderwater && o2Pct >= 99
-                      ? 'Ar OK'
-                      : `${hud.oxygen}/${hud.maxOxygen}`}
-                  </span>
-                </div>
-
-                {/* Thirst */}
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-[11px] font-semibold w-9 shrink-0 ${
-                      hud.vitalAlerts.thirst === 'critical'
-                        ? 'text-rose-400'
-                        : hud.vitalAlerts.thirst === 'low'
-                          ? 'text-amber-300'
-                          : 'text-cyan-300'
-                    }`}
-                  >
-                    Sede
-                  </span>
-                  <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                    <div
-                      className={`h-full transition-[width] duration-150 ${
-                        hud.vitalAlerts.thirst === 'critical'
-                          ? 'bg-rose-500'
-                          : hud.vitalAlerts.thirst === 'low'
-                            ? 'bg-amber-400'
-                            : 'bg-cyan-400'
-                      }`}
-                      style={{ width: `${hud.thirst}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`font-mono-num text-[11px] w-12 text-right ${
-                      hud.vitalAlerts.thirst === 'critical'
-                        ? 'text-rose-300 font-bold'
-                        : hud.vitalAlerts.thirst === 'low'
-                          ? 'text-amber-300 font-semibold'
-                          : 'text-slate-200'
-                    }`}
-                  >
-                    {hud.thirst}%
-                  </span>
-                </div>
-
-                {/* Hunger */}
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-[11px] font-semibold w-9 shrink-0 ${
-                      hud.vitalAlerts.hunger === 'critical'
-                        ? 'text-rose-400'
-                        : hud.vitalAlerts.hunger === 'low'
-                          ? 'text-amber-300'
-                          : 'text-emerald-400'
-                    }`}
-                  >
-                    Fome
-                  </span>
-                  <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                    <div
-                      className={`h-full transition-[width] duration-150 ${
-                        hud.vitalAlerts.hunger === 'critical'
-                          ? 'bg-rose-500'
-                          : hud.vitalAlerts.hunger === 'low'
-                            ? 'bg-amber-400'
-                            : 'bg-emerald-400'
-                      }`}
-                      style={{ width: `${hud.hunger}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`font-mono-num text-[11px] w-12 text-right ${
-                      hud.vitalAlerts.hunger === 'critical'
-                        ? 'text-rose-300 font-bold'
-                        : hud.vitalAlerts.hunger === 'low'
-                          ? 'text-amber-300 font-semibold'
-                          : 'text-slate-200'
-                    }`}
-                  >
-                    {hud.hunger}%
-                  </span>
-                </div>
-
-                {(hud.vitalAlerts.oxygen !== 'ok' ||
-                  hud.vitalAlerts.thirst !== 'ok' ||
-                  hud.vitalAlerts.hunger !== 'ok') && (
-                  <div className="pt-0.5 flex flex-wrap items-center gap-1">
-                    {hud.vitalAlerts.oxygen !== 'ok' && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wide uppercase flex items-center gap-0.5 ${
-                          hud.vitalAlerts.oxygen === 'critical'
-                            ? 'bg-rose-950 border border-rose-500/70 text-rose-200'
-                            : 'bg-amber-950 border border-amber-500/60 text-amber-200'
-                        }`}
-                      >
-                        <AlertTriangle className="w-2.5 h-2.5" />
-                        O₂ {hud.vitalAlerts.oxygen === 'critical' ? 'CRÍTICO' : 'BAIXO'}
-                      </span>
-                    )}
-                    {hud.vitalAlerts.thirst !== 'ok' && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wide uppercase flex items-center gap-0.5 ${
-                          hud.vitalAlerts.thirst === 'critical'
-                            ? 'bg-rose-950 border border-rose-500/70 text-rose-200'
-                            : 'bg-amber-950 border border-amber-500/60 text-amber-200'
-                        }`}
-                      >
-                        <AlertTriangle className="w-2.5 h-2.5" />
-                        SEDE {hud.vitalAlerts.thirst === 'critical' ? 'CRÍTICA' : 'BAIXA'}
-                      </span>
-                    )}
-                    {hud.vitalAlerts.hunger !== 'ok' && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wide uppercase flex items-center gap-0.5 ${
-                          hud.vitalAlerts.hunger === 'critical'
-                            ? 'bg-rose-950 border border-rose-500/70 text-rose-200'
-                            : 'bg-amber-950 border border-amber-500/60 text-amber-200'
-                        }`}
-                      >
-                        <AlertTriangle className="w-2.5 h-2.5" />
-                        FOME {hud.vitalAlerts.hunger === 'critical' ? 'CRÍTICA' : 'ALTA'}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Suit Jetpack Energy */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-semibold text-amber-400 w-9 shrink-0">Jet</span>
-                  <div className="flex-1 h-1.5 bg-slate-900 rounded-sm overflow-hidden">
-                    <div
-                      className="h-full bg-amber-400 transition-[width] duration-150"
-                      style={{ width: `${hud.energy}%` }}
-                    />
-                  </div>
-                  <span className="font-mono-num text-[11px] text-slate-200 w-10 text-right">
-                    {hud.energy}%
-                  </span>
-                </div>
-              </div>
-
-              {/* Quick Consumables: Water (Q), Food (V) & Portable O₂ Tank (Z) */}
-              <div className="mt-2 pt-2 border-t border-slate-800 grid grid-cols-3 gap-1">
-                <button
-                  type="button"
-                  onClick={onDrinkWater}
-                  title="Beber Água (Q)"
-                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                    hud.waterCount > 0
-                      ? 'bg-cyan-950/70 hover:bg-cyan-900/80 border-cyan-500/40 text-cyan-200'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-500'
-                  }`}
-                >
-                  <Droplets className="w-3 h-3 text-cyan-400 shrink-0" />
-                  <span className="font-mono-num">×{hud.waterCount}</span>
-                  <span className="text-[9px] text-slate-400 hidden sm:inline">Q</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onEatFood}
-                  title="Comer Ração (V)"
-                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                    hud.foodCount > 0
-                      ? 'bg-emerald-950/70 hover:bg-emerald-900/80 border-emerald-500/40 text-emerald-200'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-500'
-                  }`}
-                >
-                  <Utensils className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span className="font-mono-num">×{hud.foodCount}</span>
-                  <span className="text-[9px] text-slate-400 hidden sm:inline">V</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onUseO2Tank}
-                  title="Usar Tanque de O₂ Portátil (Z)"
-                  className={`h-7 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                    hud.o2TankCount > 0
-                      ? 'bg-sky-950/75 hover:bg-sky-900/85 border-sky-400/50 text-sky-200'
-                      : 'bg-slate-900/80 border-slate-800 text-slate-500'
-                  }`}
-                >
-                  <Wind className="w-3 h-3 text-sky-300 shrink-0" />
-                  <span className="font-mono-num">×{hud.o2TankCount}</span>
-                  <span className="text-[9px] text-slate-400 hidden sm:inline">Z</span>
-                </button>
-              </div>
-
-              {/* Active Equipment Switcher: Bare Hands / Multitool vs Procedural Firearm */}
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onSelectTool('miner')}
-                  className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
-                    hud.holdingMultitool
-                      ? 'bg-sky-950/85 border-sky-400/85 text-sky-100'
-                      : hud.activeTool === 'miner' && hud.miningTier === 0
-                        ? 'bg-amber-950/70 border-amber-400/75 text-amber-100'
-                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-semibold">
-                    <span className="flex items-center gap-1 truncate">
-                      <Pickaxe
-                        className={`w-3 h-3 shrink-0 ${
-                          hud.holdingMultitool
-                            ? 'text-sky-400'
-                            : hud.miningTier === 0
-                              ? 'text-amber-300'
-                              : 'text-slate-400'
-                        }`}
-                      />
-                      {hud.miningTier === 0
-                        ? 'Mãos (Manual)'
-                        : hud.holdingMultitool
-                          ? `Multif. Nv.${hud.miningTier}`
-                          : `Multif. (Na Barra)`}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between font-mono-num text-[10px]">
-                    {hud.miningTier === 0 ? (
-                      <span className="text-amber-300">Fabricar em C</span>
-                    ) : (
-                      <>
-                        <span className={hud.miningCharge <= 20 ? 'text-rose-400' : 'text-emerald-300'}>
-                          {hud.miningCharge}%
-                        </span>
-                        <span className="text-slate-400">
-                          {hud.holdingMultitool ? `Cél ×${hud.energyCellCount}` : 'Tab p/ usar'}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onSelectTool('weapon')}
-                  className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
-                    weaponBroken
-                      ? 'bg-rose-950/80 border-rose-500/80 text-rose-100'
-                      : hud.activeTool === 'weapon'
-                        ? 'bg-orange-950/80 border-orange-400/80 text-orange-100'
-                        : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-semibold gap-1">
-                    <span
-                      className="flex items-center gap-1 truncate"
-                      style={{ color: equippedWeapon ? (weaponBroken ? '#fda4af' : weaponRarityColor) : '#94a3b8' }}
-                    >
-                      <Crosshair className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {equippedWeapon ? equippedWeapon.name : 'Sem Arma'}
-                      </span>
-                    </span>
-                    <span className="text-[9px] text-slate-400 hidden sm:inline shrink-0">Tab</span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between font-mono-num text-[10px] gap-1">
-                    {equippedWeapon ? (
-                      <>
-                        <span className={hud.ammoCount <= 5 ? 'text-rose-400' : 'text-amber-300'}>
-                          {hud.ammoCount} mun.
-                        </span>
-                        <span
-                          className={
-                            weaponBroken
-                              ? 'text-rose-400 font-bold'
-                              : weaponDurPct <= 20
-                                ? 'text-amber-300'
-                                : 'text-emerald-300'
-                          }
-                        >
-                          {weaponBroken ? '0%!' : `${weaponDurPct}%`} · {weaponRepairsLeft}/3
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-slate-400 truncate">Explore planetas</span>
-                    )}
-                  </div>
-                  {equippedWeapon && (
-                    <div className="mt-1 h-1 w-full rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${weaponDurPct}%`,
-                          backgroundColor: weaponBroken
-                            ? '#f43f5e'
-                            : weaponDurPct <= 25
-                              ? '#f59e0b'
-                              : '#22c55e',
-                        }}
-                      />
-                    </div>
-                  )}
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenArsenal}
-                className={`mt-1.5 w-full h-6 rounded border text-[10px] font-semibold flex items-center justify-between px-2 cursor-pointer transition-colors ${
-                  weaponBroken
-                    ? 'bg-rose-950/90 hover:bg-rose-900/90 border-rose-500/70 text-rose-100'
-                    : weaponDurPct <= 25
-                      ? 'bg-amber-950/85 hover:bg-amber-900/85 border-amber-500/60 text-amber-100'
-                      : 'bg-slate-900/85 hover:bg-slate-800/90 border-slate-700/80 text-slate-200'
-                }`}
-              >
-                <span className="flex items-center gap-1 truncate">
-                  <Crosshair className="w-3 h-3 shrink-0 text-amber-400" />
-                  {weaponBroken
-                    ? weaponRepairsLeft > 0
-                      ? 'Arma Quebrada — Consertar (K)'
-                      : 'Arma Esgotada — Trocar (K)'
-                    : `Arsenal Procedural (${hud.weaponsArsenal.length})`}
-                </span>
-                <span className="font-mono-num text-[9px] text-slate-400 shrink-0">K</span>
-              </button>
-
-              {hud.miningTier >= 1 && hud.miningCharge < 75 && hud.energyCellCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onReloadCell}
-                  className="mt-1.5 w-full h-6 rounded bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/40 text-[10px] font-semibold text-emerald-200 flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <BatteryCharging className="w-3 h-3 text-emerald-400" />
-                  Recarregar Célula da Multiferramenta (R)
-                </button>
-              )}
-
               {hud.plantedCropCount > 0 && !isOrbit && (
-                <div className="mt-1.5 px-2 py-1 rounded bg-emerald-950/55 border border-emerald-500/35 flex items-center justify-between text-[10px] font-semibold text-emerald-200">
+                <button
+                  type="button"
+                  onClick={onOpenFarm}
+                  className="w-full flex items-center justify-between text-[10.5px] font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer pt-0.5"
+                >
                   <span className="flex items-center gap-1">
                     <Sprout className="w-3 h-3 text-emerald-400" />
                     Plantações ({hud.plantedCropCount})
                   </span>
-                  <span className="font-mono-num text-emerald-300">
-                    {hud.matureCropCount > 0 ? `${hud.matureCropCount} pronta(s)!` : 'Crescendo'}
+                  <span className="font-mono-num">
+                    {hud.matureCropCount > 0 ? `${hud.matureCropCount} pronta(s)` : 'Crescendo'}
                   </span>
-                </div>
+                </button>
               )}
 
-              <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400 font-mono-num gap-1">
-                <span className="flex items-center gap-1.5 truncate">
-                  <span>{tankShort} · {hud.fps} FPS</span>
+              <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono-num gap-2 pt-0.5">
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="shrink-0">{hud.fps} FPS</span>
                   {hud.lastAutoSaveAt && (
-                    <span className="text-emerald-400/90 flex items-center gap-0.5 shrink-0">
+                    <span className="text-emerald-400/90 flex items-center gap-1 shrink-0">
                       <Save className="w-2.5 h-2.5" />
                       {formatSaveClock(hud.lastAutoSaveAt)}
                     </span>
                   )}
                 </span>
-                <span className="shrink-0">
+                <span className="shrink-0 text-slate-300">
                   {hud.inOrbit
-                    ? 'EM ÓRBITA'
+                    ? 'Em Órbita'
                     : hud.nearHydroponics
                       ? 'Estufa Ativa'
                       : hud.nearBaseO2
@@ -1026,10 +711,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                           ? 'Carga Solar'
                           : hud.inShip
                             ? 'Em Voo'
-                            : `X ${hud.coords[0]} Z ${hud.coords[2]}`}
+                            : `X ${hud.coords[0]} · Z ${hud.coords[2]}`}
                 </span>
               </div>
-            </>
+            </div>
           )}
         </div>
 
@@ -1199,14 +884,14 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* Top-Right: Functional Action Buttons */}
+        {/* Top-Right: Compact Utility Bar + Collapsible Side Menu Trigger */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             {hud.canReenterPlanet && !hud.inShip && (
               <button
                 type="button"
                 onClick={onReenterPlanet}
-                className="h-10 px-3 rounded-lg border bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="h-9 px-3 rounded-lg border bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Orbit className="w-4 h-4" />
                 Reentrar Planeta (O)
@@ -1218,10 +903,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={onToggleShip}
-                  className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                     hud.inShip
                       ? 'bg-amber-500 text-slate-950 border-amber-400'
-                      : 'bg-[#070b16]/88 text-amber-300 border-amber-500/60 hover:bg-amber-500/20'
+                      : 'bg-[#070b16]/90 text-amber-300 border-amber-500/60 hover:bg-amber-500/20'
                   }`}
                 >
                   <Rocket className="w-4 h-4" />
@@ -1234,10 +919,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={hud.inShipInterior ? onExitShipInterior : onEnterShipInterior}
-                  className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                     hud.inShipInterior
                       ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                      : 'bg-[#070b16]/88 text-cyan-300 border-cyan-500/55 hover:bg-cyan-500/20'
+                      : 'bg-[#070b16]/90 text-cyan-300 border-cyan-500/55 hover:bg-cyan-500/20'
                   }`}
                 >
                   {hud.inShipInterior ? (
@@ -1256,216 +941,61 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <button
               type="button"
-              onClick={onOpenFactions}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.activeMissions.some((m) => m.progress >= m.targetCount)
+              onClick={revealQuestHud}
+              title={
+                questPinned
+                  ? 'Missão fixada na tela — clique para destacar (F2)'
+                  : 'Mostrar missão ativa por 15 segundos (F2)'
+              }
+              className={`h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                questAlertCount > 0
                   ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/75 text-emerald-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+                  : questPinned
+                    ? 'bg-[#070b16]/90 hover:bg-slate-800 border-amber-400/65 text-amber-100'
+                    : questPhase === 'hidden'
+                      ? 'bg-[#070b16]/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+                      : 'bg-[#070b16]/90 hover:bg-slate-800 border-amber-400/45 text-amber-100'
               }`}
-              title="Diplomacia de Facções & 80 Missões (J)"
             >
-              <Flag className="w-4 h-4 text-sky-400" />
-              <span className="hidden sm:inline">Facções</span>
-              {hud.activeMissions.some((m) => m.progress >= m.targetCount) ? (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-bold">
-                  Pronta!
+              <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="hidden sm:inline">Missão</span>
+              {questAlertCount > 0 ? (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold leading-none">
+                  {questAlertCount}!
                 </span>
-              ) : hud.activeMissions.length > 0 ? (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200">
-                  {hud.activeMissions.length}
-                </span>
-              ) : (
-                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">J</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenFarm}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.farm.readyCount > 0
-                  ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/80 text-emerald-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
-              }`}
-              title={`Fazendinha Estelar (U) · ${FARM_SEASONS[hud.farm.calendar.season].name} Dia ${hud.farm.calendar.day}/${DAYS_PER_SEASON}`}
-            >
-              <Sprout
-                className="w-4 h-4"
-                style={{ color: FARM_SEASONS[hud.farm.calendar.season].accentColor }}
-              />
-              <span className="hidden sm:inline">Fazenda</span>
-              {hud.farm.readyCount > 0 ? (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold">
-                  {hud.farm.readyCount}!
-                </span>
+              ) : questPinned ? (
+                <Pin className="w-3 h-3 text-amber-300 shrink-0" />
               ) : (
                 <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">
-                  D{hud.farm.calendar.day} · U
+                  F2
                 </span>
               )}
             </button>
 
             <button
               type="button"
-              onClick={onOpenTutorials}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.tutorials.claimableCount > 0
-                  ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/80 text-emerald-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-400/55 text-amber-100'
+              onClick={() => setSideMenuOpen((prev) => !prev)}
+              aria-expanded={sideMenuOpen}
+              title="Abrir Menu Lateral de Sistemas (Inventário, Mapa, Nave, Missões, Fazenda...)"
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                sideMenuOpen
+                  ? 'bg-sky-500/20 border-sky-400/80 text-sky-100'
+                  : sideMenuAlertCount > 0
+                    ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-400/75 text-emerald-100'
+                    : 'bg-[#070b16]/90 hover:bg-slate-800 border-slate-700/80 text-slate-100'
               }`}
-              title={`Jornada do Pioneiro · Tutoriais em Missões (${hud.tutorials.claimedCount}/${hud.tutorials.totalCount}) · Tecla F1`}
             >
-              <BookOpen className="w-4 h-4 text-amber-400" />
-              <span className="hidden sm:inline">Guia</span>
-              {hud.tutorials.claimableCount > 0 ? (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold">
-                  {hud.tutorials.claimableCount}!
-                </span>
+              {sideMenuOpen ? (
+                <X className="w-4 h-4 text-sky-300" />
               ) : (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
-                  {hud.tutorials.claimedCount}/{hud.tutorials.totalCount} · F1
+                <PanelRightOpen className="w-4 h-4 text-sky-400" />
+              )}
+              <span>Menu</span>
+              {sideMenuAlertCount > 0 && !sideMenuOpen && (
+                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold leading-none">
+                  {sideMenuAlertCount}!
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenEcosystem}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.ecosystem.activeLinksCount > 0
-                  ? 'bg-cyan-950/85 hover:bg-cyan-900/90 border-cyan-400/65 text-cyan-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
-              }`}
-              title={`Ecossistema das 5 Bolhas & Sinergias (Y) · Harmonia ${hud.ecosystem.overallHarmonyPct}%`}
-            >
-              <Layers className="w-4 h-4 text-cyan-400" />
-              <span className="hidden sm:inline">Bolhas</span>
-              <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200">
-                {hud.ecosystem.activeLinksCount}/{hud.ecosystem.totalLinksCount} · Y
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenPowerGrid}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.powerGrid.totalGenerationKw > 0
-                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-400/60 text-amber-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
-              }`}
-            >
-              <Zap className="w-4 h-4 text-amber-400" />
-              <span className="hidden sm:inline">Energia</span>
-              {hud.powerGrid.totalGenerationKw > 0 ? (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
-                  +{hud.powerGrid.totalGenerationKw}kW
-                </span>
-              ) : (
-                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">P</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenShip}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.activeShip
-                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-purple-500/60 text-slate-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
-              }`}
-            >
-              <Boxes className="w-4 h-4 text-purple-400" />
-              <span className="hidden sm:inline">Nave</span>
-              <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">B</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenBlueprints}
-              className="h-10 px-3 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-sky-500/50 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Layers className="w-4 h-4 text-sky-400" />
-              <span className="hidden sm:inline">Blueprints</span>
-              <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">N</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenInventory}
-              className="h-10 px-3 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Backpack className="w-4 h-4 text-sky-400" />
-              <span className="hidden sm:inline">Inventário</span>
-              <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">I</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenCraft}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.nearCraftingBench && !isCreative
-                  ? 'bg-amber-950/75 hover:bg-amber-900/80 border-amber-400/70 text-amber-100'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-100'
-              }`}
-            >
-              <Hammer className="w-4 h-4 text-amber-400" />
-              <span className="hidden sm:inline">
-                {isCreative ? 'Blocos' : hud.nearCraftingBench ? 'Bancada ✓' : 'Fabricar'}
-              </span>
-              <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">C</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenLevelBench}
-              className={`h-10 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                hud.skillPointsAvailable > 0
-                  ? 'bg-emerald-950/85 hover:bg-emerald-900/90 border-emerald-400/75 text-emerald-100'
-                  : hud.angelitas > 0
-                    ? 'bg-purple-950/85 hover:bg-purple-900/90 border-purple-400/70 text-purple-100'
-                    : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-100'
-              }`}
-            >
-              <Award
-                className={`w-4 h-4 ${
-                  hud.skillPointsAvailable > 0 ? 'text-emerald-400' : 'text-purple-400'
-                }`}
-              />
-              <span className="hidden sm:inline">Habilidades</span>
-              {hud.skillPointsAvailable > 0 && (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 font-bold">
-                  +{hud.skillPointsAvailable} pt
-                </span>
-              )}
-              {hud.angelitas > 0 && (
-                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-purple-500/30 text-purple-200">
-                  {hud.angelitas}
-                </span>
-              )}
-              {hud.skillPointsAvailable === 0 && hud.angelitas === 0 && (
-                <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">L</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenMap}
-              className="h-10 px-3 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <MapIcon className="w-4 h-4 text-sky-400" />
-              <span className="hidden sm:inline">Mapa</span>
-              <span className="font-mono-num text-[10px] text-slate-400 hidden md:inline">M</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenCoop}
-              className="h-10 px-3 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Users className={`w-4 h-4 ${connected ? 'text-emerald-400' : 'text-slate-400'}`} />
-              <span className="font-mono-num">
-                {connected ? `${roomCode} · ${onlineCount}` : 'Solo'}
-              </span>
             </button>
 
             <button
@@ -1479,12 +1009,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : 'Trilha Sonora Sinfônica Ativa — Clique para silenciar'
               }
               aria-label={musicEnabled ? 'Desativar música' : 'Ativar música'}
-              className={`h-10 w-10 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+              className={`h-9 w-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
                 !musicEnabled || muted
-                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-500'
+                  ? 'bg-[#070b16]/90 hover:bg-slate-800 border-slate-700/80 text-slate-500'
                   : hud.inDangerMusic
                     ? 'bg-rose-950/90 hover:bg-rose-900 border-rose-500/80 text-rose-300'
-                    : 'bg-[#070b16]/88 hover:bg-slate-800 border-amber-500/50 text-amber-300'
+                    : 'bg-[#070b16]/90 hover:bg-slate-800 border-amber-500/50 text-amber-300'
               }`}
             >
               <Music className="w-4 h-4" />
@@ -1495,10 +1025,10 @@ export const GameHud: React.FC<GameHudProps> = ({
               onClick={onOpenVolumeMenu}
               title="Menu de Volume (Geral, Música e Efeitos)"
               aria-label="Abrir controle de volume"
-              className={`h-10 w-10 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+              className={`h-9 w-9 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
                 muted
-                  ? 'bg-[#070b16]/88 hover:bg-slate-800 border-rose-500/50 text-rose-300'
-                  : 'bg-[#070b16]/88 hover:bg-slate-800 border-slate-700/80 text-slate-200'
+                  ? 'bg-[#070b16]/90 hover:bg-slate-800 border-rose-500/50 text-rose-300'
+                  : 'bg-[#070b16]/90 hover:bg-slate-800 border-slate-700/80 text-slate-200'
               }`}
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1508,204 +1038,565 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               onClick={onPause}
               aria-label="Pausar jogo"
-              className="h-10 w-10 rounded-lg bg-[#070b16]/88 hover:bg-slate-800 border border-slate-700/80 text-slate-200 flex items-center justify-center cursor-pointer"
+              className="h-9 w-9 rounded-lg bg-[#070b16]/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 flex items-center justify-center cursor-pointer"
             >
               <Pause className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Interactive Live Tutorial Quest Tracker (falls back to missionObjective once all 15 are claimed) */}
-          {hud.tutorials.activeQuest ? (
-            (() => {
-              const activeQ = hud.tutorials.activeQuest;
-              const bDef = BUBBLE_DEFS[activeQ.def.bubbleId];
-              return (
-                <div
-                  className={`pointer-events-auto hidden sm:flex flex-col gap-1.5 w-76 max-w-sm px-3 py-2 rounded-xl border shadow-lg transition ${
-                    activeQ.claimable
-                      ? 'bg-emerald-950/92 border-emerald-400/80'
-                      : 'bg-[#070b16]/90 border-amber-400/45 hover:border-amber-300/70'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={onOpenTutorials}
-                      className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
-                      title="Abrir Passo a Passo completo das Missões Tutoriais (F1)"
-                    >
-                      <span
-                        className="text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0"
-                        style={{
-                          color: bDef.color,
-                          backgroundColor: bDef.bgTint,
-                          border: `1px solid ${bDef.color}55`,
-                        }}
-                      >
-                        B{bDef.order}
-                      </span>
-                      <span className="text-[11px] font-bold text-white truncate">
-                        #{activeQ.def.guidedOrder} · {activeQ.def.title}
-                      </span>
-                    </button>
+          {/* Collapsible Right-Side Systems Drawer */}
+          {sideMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-20 pointer-events-auto"
+                onClick={() => setSideMenuOpen(false)}
+              />
+              <aside
+                aria-label="Menu lateral de sistemas"
+                className="fixed top-[58px] right-3 sm:right-4 z-30 pointer-events-auto w-[264px] max-h-[calc(100vh-84px)] overflow-y-auto bg-[#070b16]/96 border border-slate-700/85 rounded-xl shadow-2xl p-2.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-800/90">
+                  <span className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-200">
+                    Menu de Sistemas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSideMenuOpen(false)}
+                    aria-label="Fechar menu lateral"
+                    className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
-                    {activeQ.claimable ? (
-                      <button
-                        type="button"
-                        onClick={() => onClaimTutorialQuest(activeQ.def.id)}
-                        className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        <Gift className="w-3 h-3" />
-                        Resgatar!
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={onOpenTutorials}
-                        className="text-[10px] font-mono-num text-amber-300 hover:text-amber-200 shrink-0 cursor-pointer"
-                      >
-                        F1 · {hud.tutorials.claimedCount}/{hud.tutorials.totalCount}
-                      </button>
-                    )}
+                {/* Group 1: Exploração & Personagem */}
+                <div className="space-y-1">
+                  <div className="px-1.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
+                    Exploração & Personagem
                   </div>
 
                   <button
                     type="button"
-                    onClick={onOpenTutorials}
-                    className="text-left space-y-1.5 cursor-pointer"
+                    onClick={() => openFromSideMenu(onOpenInventory)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-100 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                   >
-                    <p className="text-[10.5px] text-slate-300 leading-snug">
-                      {activeQ.def.shortObjective}
-                    </p>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Backpack className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Inventário</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400 shrink-0">I</span>
+                  </button>
 
-                    {activeQ.subSteps.length > 0 && (
-                      <div className="space-y-1 pt-0.5 border-t border-slate-800/90">
-                        {activeQ.subSteps.map((step) => (
-                          <div
-                            key={step.id}
-                            className="flex items-center justify-between gap-2 text-[10.5px]"
-                          >
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                className={`w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 border ${
-                                  step.done
-                                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300'
-                                    : step.current > 0
-                                      ? 'bg-amber-500/20 border-amber-400/70 text-amber-300'
-                                      : 'bg-slate-900 border-slate-700 text-slate-500'
-                                }`}
-                              >
-                                {step.done ? (
-                                  <Check className="w-2.5 h-2.5" />
-                                ) : (
-                                  <span className="w-1 h-1 rounded-full bg-current" />
-                                )}
-                              </span>
-                              <span
-                                className={`truncate ${
-                                  step.done
-                                    ? 'text-emerald-300 line-through opacity-85'
-                                    : 'text-slate-200'
-                                }`}
-                              >
-                                {step.label}
-                              </span>
-                            </span>
-                            <span
-                              className={`font-mono-num font-bold shrink-0 ${
-                                step.done
-                                  ? 'text-emerald-300'
-                                  : step.current > 0
-                                    ? 'text-amber-300'
-                                    : 'text-slate-400'
-                              }`}
-                            >
-                              {step.current}/{step.target}
-                              {step.unit ?? ''}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700/80">
-                        <div
-                          className="h-full transition-all duration-300"
-                          style={{
-                            width: `${activeQ.progressPct}%`,
-                            backgroundColor: activeQ.completed ? '#4ade80' : bDef.color,
-                          }}
-                        />
-                      </div>
-                      <span className="text-[10px] font-mono-num font-semibold text-slate-300 shrink-0">
-                        {activeQ.progressPct}%
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenCraft)}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.nearCraftingBench && !isCreative
+                        ? 'bg-amber-950/70 hover:bg-amber-900/75 border-amber-400/65 text-amber-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Hammer className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">
+                        {isCreative ? 'Blocos' : hud.nearCraftingBench ? 'Bancada ✓' : 'Fabricar'}
                       </span>
-                    </div>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400 shrink-0">C</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenLevelBench)}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.skillPointsAvailable > 0
+                        ? 'bg-emerald-950/75 hover:bg-emerald-900/80 border-emerald-400/65 text-emerald-100'
+                        : hud.angelitas > 0
+                          ? 'bg-purple-950/75 hover:bg-purple-900/80 border-purple-400/60 text-purple-100'
+                          : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Award
+                        className={`w-4 h-4 shrink-0 ${
+                          hud.skillPointsAvailable > 0 ? 'text-emerald-400' : 'text-purple-400'
+                        }`}
+                      />
+                      <span className="truncate">Habilidades</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {hud.skillPointsAvailable > 0 && (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 font-bold leading-none">
+                          +{hud.skillPointsAvailable} pt
+                        </span>
+                      )}
+                      {hud.angelitas > 0 && (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-purple-500/30 text-purple-200 leading-none">
+                          {hud.angelitas}
+                        </span>
+                      )}
+                      <span className="font-mono-num text-[10px] text-slate-400">L</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenMap)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-100 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <MapIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Mapa Galáctico</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400 shrink-0">M</span>
                   </button>
                 </div>
-              );
-            })()
-          ) : (
-            <div className="pointer-events-none hidden sm:block max-w-sm px-3 py-1.5 rounded-lg bg-[#070b16]/82 border border-slate-800 text-[11px] text-slate-200 text-right">
-              {hud.missionObjective}
-            </div>
+
+                {/* Group 2: Base, Frota & Fazenda */}
+                <div className="space-y-1 pt-1.5 border-t border-slate-800/80">
+                  <div className="px-1.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
+                    Base, Frota & Fazenda
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenShip)}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.activeShip
+                        ? 'bg-slate-900/80 hover:bg-slate-800 border-purple-500/50 text-slate-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Boxes className="w-4 h-4 text-purple-400 shrink-0" />
+                      <span className="truncate">Nave</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400 shrink-0">B</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenBlueprints)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-sky-500/35 hover:border-sky-400/60 text-xs font-medium text-slate-100 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Layers className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Blueprints</span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400 shrink-0">N</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenPowerGrid)}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.powerGrid.totalGenerationKw > 0
+                        ? 'bg-slate-900/80 hover:bg-slate-800 border-amber-400/50 text-amber-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">Energia</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {hud.powerGrid.totalGenerationKw > 0 && (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 leading-none">
+                          +{hud.powerGrid.totalGenerationKw}kW
+                        </span>
+                      )}
+                      <span className="font-mono-num text-[10px] text-slate-400">P</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenFarm)}
+                    title={`Fazendinha Estelar (U) · ${FARM_SEASONS[hud.farm.calendar.season].name} Dia ${hud.farm.calendar.day}/${DAYS_PER_SEASON}`}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.farm.readyCount > 0
+                        ? 'bg-emerald-950/75 hover:bg-emerald-900/80 border-emerald-400/70 text-emerald-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Sprout
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: FARM_SEASONS[hud.farm.calendar.season].accentColor }}
+                      />
+                      <span className="truncate">Fazenda</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {hud.farm.readyCount > 0 ? (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold leading-none">
+                          {hud.farm.readyCount}!
+                        </span>
+                      ) : (
+                        <span className="font-mono-num text-[10px] text-slate-400">
+                          D{hud.farm.calendar.day}
+                        </span>
+                      )}
+                      <span className="font-mono-num text-[10px] text-slate-400">U</span>
+                    </span>
+                  </button>
+                </div>
+
+                {/* Group 3: Missões, Mundo & Co-op */}
+                <div className="space-y-1 pt-1.5 border-t border-slate-800/80">
+                  <div className="px-1.5 text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
+                    Missões, Mundo & Co-op
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenTutorials)}
+                    title={`Jornada do Pioneiro · Tutoriais em Missões (${hud.tutorials.claimedCount}/${hud.tutorials.totalCount}) · Tecla F1`}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.tutorials.claimableCount > 0
+                        ? 'bg-emerald-950/75 hover:bg-emerald-900/80 border-emerald-400/70 text-emerald-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-amber-400/40 text-amber-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">Guia de Missões</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {hud.tutorials.claimableCount > 0 ? (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-bold leading-none">
+                          {hud.tutorials.claimableCount}!
+                        </span>
+                      ) : (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 leading-none">
+                          {hud.tutorials.claimedCount}/{hud.tutorials.totalCount}
+                        </span>
+                      )}
+                      <span className="font-mono-num text-[10px] text-slate-400">F1</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenFactions)}
+                    title="Diplomacia de Facções & 80 Missões (J)"
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      readyFactionCount > 0
+                        ? 'bg-emerald-950/75 hover:bg-emerald-900/80 border-emerald-400/70 text-emerald-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Flag className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="truncate">Facções</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {readyFactionCount > 0 ? (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-bold leading-none">
+                          Pronta!
+                        </span>
+                      ) : hud.activeMissions.length > 0 ? (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 leading-none">
+                          {hud.activeMissions.length}
+                        </span>
+                      ) : null}
+                      <span className="font-mono-num text-[10px] text-slate-400">J</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenEcosystem)}
+                    title={`Ecossistema das 5 Bolhas & Sinergias (Y) · Harmonia ${hud.ecosystem.overallHarmonyPct}%`}
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      hud.ecosystem.activeLinksCount > 0
+                        ? 'bg-cyan-950/70 hover:bg-cyan-900/75 border-cyan-400/55 text-cyan-100'
+                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 hover:border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span className="truncate">Bolhas & Sinergias</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 leading-none">
+                        {hud.ecosystem.activeLinksCount}/{hud.ecosystem.totalLinksCount}
+                      </span>
+                      <span className="font-mono-num text-[10px] text-slate-400">Y</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFromSideMenu(onOpenCoop)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-100 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Users
+                        className={`w-4 h-4 shrink-0 ${connected ? 'text-emerald-400' : 'text-slate-400'}`}
+                      />
+                      <span className="truncate">Multijogador</span>
+                    </span>
+                    <span
+                      className={`font-mono-num text-[10px] shrink-0 ${
+                        connected ? 'text-emerald-300 font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {connected ? `${roomCode} · ${onlineCount}` : 'Solo'}
+                    </span>
+                  </button>
+                </div>
+              </aside>
+            </>
           )}
 
-          {/* Live Active Faction Contracts Tracker */}
-          {hud.activeMissions.length > 0 && (
-            <button
-              type="button"
-              onClick={onOpenFactions}
-              className="pointer-events-auto hidden sm:flex flex-col gap-1 w-76 max-w-sm px-3 py-2 rounded-xl bg-[#070b16]/88 border border-indigo-400/40 hover:border-indigo-300/70 text-left shadow-lg cursor-pointer"
-              title="Abrir Contratos de Facções (J)"
-            >
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-indigo-300">
-                <span className="inline-flex items-center gap-1">
-                  <Flag className="w-3 h-3" />
-                  Contratos Ativos ({hud.activeMissions.length})
-                </span>
-                <span className="font-mono-num text-slate-400">Tecla J</span>
-              </div>
-              <div className="space-y-1.5">
-                {hud.activeMissions.slice(0, 3).map((m) => {
-                  const done = m.progress >= m.targetCount;
-                  const pct = Math.min(100, Math.round((m.progress / Math.max(1, m.targetCount)) * 100));
-                  const fac = ALL_FACTIONS[m.factionId];
-                  const tpl = MISSION_TEMPLATE_BY_ID[m.templateId];
-                  return (
-                    <div key={m.instanceId} className="space-y-0.5">
-                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                        <span className="truncate text-slate-200 flex items-center gap-1 min-w-0">
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: fac?.color || '#818cf8' }}
-                          />
-                          <span className="truncate">{tpl?.title || 'Contrato de Facção'}</span>
-                        </span>
+          {/* Auto-fading (15s) + Pinnable Mission Tracker Stack */}
+          <div
+            onMouseEnter={() => setQuestHovering(true)}
+            onMouseLeave={() => setQuestHovering(false)}
+            aria-hidden={questPhase === 'hidden'}
+            className={`flex flex-col items-end gap-1.5 origin-top-right ${
+              questPhase === 'visible'
+                ? 'transition-all duration-300 ease-out opacity-100 translate-x-0 pointer-events-auto'
+                : questPhase === 'fading'
+                  ? 'transition-all duration-[3000ms] ease-out opacity-0 translate-x-2 pointer-events-auto'
+                  : 'transition-none opacity-0 translate-x-2 pointer-events-none select-none'
+            }`}
+          >
+            {/* Interactive Live Tutorial Quest Tracker (falls back to missionObjective once all 15 are claimed) */}
+            {hud.tutorials.activeQuest ? (
+              (() => {
+                const activeQ = hud.tutorials.activeQuest;
+                const bDef = BUBBLE_DEFS[activeQ.def.bubbleId];
+                return (
+                  <div
+                    className={`flex flex-col gap-1.5 w-[272px] sm:w-76 max-w-sm px-3 py-2 rounded-xl border shadow-lg transition-colors ${
+                      activeQ.claimable
+                        ? 'bg-emerald-950/92 border-emerald-400/80'
+                        : 'bg-[#070b16]/92 border-amber-400/45 hover:border-amber-300/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onOpenTutorials}
+                        className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
+                        title="Abrir Passo a Passo completo das Missões Tutoriais (F1)"
+                      >
                         <span
-                          className={`font-mono-num font-bold shrink-0 ${
-                            done ? 'text-emerald-300' : 'text-indigo-200'
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0"
+                          style={{
+                            color: bDef.color,
+                            backgroundColor: bDef.bgTint,
+                            border: `1px solid ${bDef.color}55`,
+                          }}
+                        >
+                          B{bDef.order}
+                        </span>
+                        <span className="text-[11px] font-bold text-white truncate">
+                          #{activeQ.def.guidedOrder} · {activeQ.def.title}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {activeQ.claimable ? (
+                          <button
+                            type="button"
+                            onClick={() => onClaimTutorialQuest(activeQ.def.id)}
+                            className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <Gift className="w-3 h-3" />
+                            Resgatar!
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={onOpenTutorials}
+                            className="text-[10px] font-mono-num text-amber-300 hover:text-amber-200 shrink-0 cursor-pointer"
+                          >
+                            F1 · {hud.tutorials.claimedCount}/{hud.tutorials.totalCount}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleQuestPinned();
+                          }}
+                          aria-pressed={questPinned}
+                          aria-label={questPinned ? 'Desafixar missão' : 'Fixar missão sempre'}
+                          title={
+                            questPinned
+                              ? 'Fixada na tela — clique para voltar a desaparecer após 15s'
+                              : 'Fixar missão sempre na tela'
+                          }
+                          className={`p-1 rounded border transition-colors shrink-0 cursor-pointer ${
+                            questPinned
+                              ? 'bg-amber-400/20 border-amber-400/70 text-amber-300'
+                              : 'bg-slate-900/70 border-slate-700/80 text-slate-400 hover:text-slate-100 hover:border-slate-500'
                           }`}
                         >
-                          {done ? 'Pronta!' : `${m.progress}/${m.targetCount}`}
-                        </span>
-                      </div>
-                      <div className="h-1 rounded-full bg-slate-900 overflow-hidden">
-                        <div
-                          className="h-full transition-all duration-300"
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor: done ? '#4ade80' : fac?.color || '#818cf8',
-                          }}
-                        />
+                          <Pin className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
+
+                    <button
+                      type="button"
+                      onClick={onOpenTutorials}
+                      className="text-left space-y-1.5 cursor-pointer"
+                    >
+                      <p className="text-[10.5px] text-slate-300 leading-snug">
+                        {activeQ.def.shortObjective}
+                      </p>
+
+                      {activeQ.subSteps.length > 0 && (
+                        <div className="space-y-1 pt-0.5 border-t border-slate-800/90">
+                          {activeQ.subSteps.map((step) => (
+                            <div
+                              key={step.id}
+                              className="flex items-center justify-between gap-2 text-[10.5px]"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 border ${
+                                    step.done
+                                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300'
+                                      : step.current > 0
+                                        ? 'bg-amber-500/20 border-amber-400/70 text-amber-300'
+                                        : 'bg-slate-900 border-slate-700 text-slate-500'
+                                  }`}
+                                >
+                                  {step.done ? (
+                                    <Check className="w-2.5 h-2.5" />
+                                  ) : (
+                                    <span className="w-1 h-1 rounded-full bg-current" />
+                                  )}
+                                </span>
+                                <span
+                                  className={`truncate ${
+                                    step.done
+                                      ? 'text-emerald-300 line-through opacity-85'
+                                      : 'text-slate-200'
+                                  }`}
+                                >
+                                  {step.label}
+                                </span>
+                              </span>
+                              <span
+                                className={`font-mono-num font-bold shrink-0 ${
+                                  step.done
+                                    ? 'text-emerald-300'
+                                    : step.current > 0
+                                      ? 'text-amber-300'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {step.current}/{step.target}
+                                {step.unit ?? ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-700/80">
+                          <div
+                            className="h-full transition-all duration-300"
+                            style={{
+                              width: `${activeQ.progressPct}%`,
+                              backgroundColor: activeQ.completed ? '#4ade80' : bDef.color,
+                            }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-mono-num font-semibold text-slate-300 shrink-0">
+                          {activeQ.progressPct}%
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="flex items-center gap-2 max-w-sm px-3 py-1.5 rounded-lg bg-[#070b16]/88 border border-slate-800 text-[11px] text-slate-200">
+                <span className="text-right">{hud.missionObjective}</span>
+                <button
+                  type="button"
+                  onClick={toggleQuestPinned}
+                  aria-pressed={questPinned}
+                  aria-label={questPinned ? 'Desafixar objetivo' : 'Fixar objetivo sempre'}
+                  title={
+                    questPinned
+                      ? 'Fixado na tela — clique para voltar a desaparecer após 15s'
+                      : 'Fixar objetivo sempre na tela'
+                  }
+                  className={`p-1 rounded border transition-colors shrink-0 cursor-pointer ${
+                    questPinned
+                      ? 'bg-amber-400/20 border-amber-400/70 text-amber-300'
+                      : 'bg-slate-900/70 border-slate-700/80 text-slate-400 hover:text-slate-100 hover:border-slate-500'
+                  }`}
+                >
+                  <Pin className="w-3 h-3" />
+                </button>
               </div>
-            </button>
-          )}
+            )}
+
+            {/* Live Active Faction Contracts Tracker */}
+            {hud.activeMissions.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenFactions}
+                className="flex flex-col gap-1 w-[272px] sm:w-76 max-w-sm px-3 py-2 rounded-xl bg-[#070b16]/90 border border-indigo-400/40 hover:border-indigo-300/70 text-left shadow-lg cursor-pointer"
+                title="Abrir Contratos de Facções (J)"
+              >
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                  <span className="inline-flex items-center gap-1">
+                    <Flag className="w-3 h-3" />
+                    Contratos Ativos ({hud.activeMissions.length})
+                  </span>
+                  <span className="font-mono-num text-slate-400">Tecla J</span>
+                </div>
+                <div className="space-y-1.5">
+                  {hud.activeMissions.slice(0, 3).map((m) => {
+                    const done = m.progress >= m.targetCount;
+                    const pct = Math.min(100, Math.round((m.progress / Math.max(1, m.targetCount)) * 100));
+                    const fac = ALL_FACTIONS[m.factionId];
+                    const tpl = MISSION_TEMPLATE_BY_ID[m.templateId];
+                    return (
+                      <div key={m.instanceId} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span className="truncate text-slate-200 flex items-center gap-1 min-w-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: fac?.color || '#818cf8' }}
+                            />
+                            <span className="truncate">{tpl?.title || 'Contrato de Facção'}</span>
+                          </span>
+                          <span
+                            className={`font-mono-num font-bold shrink-0 ${
+                              done ? 'text-emerald-300' : 'text-indigo-200'
+                            }`}
+                          >
+                            {done ? 'Pronta!' : `${m.progress}/${m.targetCount}`}
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-900 overflow-hidden">
+                          <div
+                            className="h-full transition-all duration-300"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: done ? '#4ade80' : fac?.color || '#818cf8',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -2658,6 +2549,411 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
       </div>
+
+      {/* BOTTOM-LEFT: Dedicated Survival Vitals (Vida, O₂, Sede, Fome, Jet) + Quick Consumables (Q/V/Z) */}
+      {!isCreative && (
+        <div
+          className={`fixed left-3 sm:left-4 z-10 pointer-events-auto w-[256px] sm:w-[284px] bg-[#070b16]/90 border border-slate-700/75 rounded-xl px-3.5 py-3 shadow-xl ${
+            showTouchControls ? 'bottom-44' : 'bottom-[82px] lg:bottom-4'
+          }`}
+        >
+          {/* Primary Health Gauge + Optional Armor Defense */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-100">
+                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-500/30 shrink-0" />
+                Vida
+              </span>
+              <div className="flex items-center gap-2">
+                {hud.armorBonuses.equippedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenInventory}
+                    title="Abrir Armadura no Inventário (I)"
+                    className="flex items-center gap-1 font-mono-num text-[10px] font-semibold text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                  >
+                    <Shield className="w-3 h-3 text-indigo-400" />
+                    {hud.armorBonuses.defensePct}% ({hud.armorBonuses.equippedCount}/4)
+                  </button>
+                )}
+                <span className="font-mono-num text-xs font-bold text-rose-200 tabular-nums">
+                  {hud.health}/{hud.maxHealth}
+                </span>
+              </div>
+            </div>
+            <div className="h-2.5 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/80">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-rose-600 to-rose-400 transition-[width] duration-150"
+                style={{ width: `${healthPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Core Survival Gauges: O₂, Sede, Fome & Jetpack */}
+          <div className="mt-2.5 space-y-2">
+            {/* O₂ */}
+            <div className="flex items-center gap-2">
+              <span
+                title={tankShort}
+                className={`w-12 shrink-0 flex items-center gap-1 text-[11px] font-semibold ${
+                  hud.vitalAlerts.oxygen === 'critical'
+                    ? 'text-rose-400'
+                    : hud.vitalAlerts.oxygen === 'low'
+                      ? 'text-amber-300'
+                      : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                        ? 'text-emerald-400'
+                        : 'text-sky-400'
+                }`}
+              >
+                <Wind className="w-3.5 h-3.5 shrink-0" />
+                O₂
+              </span>
+              <div className="flex-1 h-2 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/70">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-150 ${
+                    hud.vitalAlerts.oxygen === 'critical'
+                      ? 'bg-rose-500'
+                      : hud.vitalAlerts.oxygen === 'low'
+                        ? 'bg-amber-400'
+                        : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                          ? 'bg-emerald-400'
+                          : 'bg-sky-400'
+                  }`}
+                  style={{ width: `${o2Pct}%` }}
+                />
+              </div>
+              <span
+                className={`font-mono-num text-[11px] w-14 text-right tabular-nums ${
+                  hud.vitalAlerts.oxygen === 'critical'
+                    ? 'text-rose-300 font-bold'
+                    : hud.vitalAlerts.oxygen === 'low'
+                      ? 'text-amber-300 font-semibold'
+                      : !isOrbit && hud.breathableAtmosphere && !hud.isUnderwater
+                        ? 'text-emerald-300 font-semibold'
+                        : 'text-slate-200'
+                }`}
+              >
+                {!isOrbit && hud.breathableAtmosphere && !hud.isUnderwater && o2Pct >= 99
+                  ? 'Ar OK'
+                  : `${hud.oxygen}/${hud.maxOxygen}`}
+              </span>
+            </div>
+
+            {/* Sede */}
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-12 shrink-0 flex items-center gap-1 text-[11px] font-semibold ${
+                  hud.vitalAlerts.thirst === 'critical'
+                    ? 'text-rose-400'
+                    : hud.vitalAlerts.thirst === 'low'
+                      ? 'text-amber-300'
+                      : 'text-cyan-300'
+                }`}
+              >
+                <Droplets className="w-3.5 h-3.5 shrink-0" />
+                Sede
+              </span>
+              <div className="flex-1 h-2 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/70">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-150 ${
+                    hud.vitalAlerts.thirst === 'critical'
+                      ? 'bg-rose-500'
+                      : hud.vitalAlerts.thirst === 'low'
+                        ? 'bg-amber-400'
+                        : 'bg-cyan-400'
+                  }`}
+                  style={{ width: `${hud.thirst}%` }}
+                />
+              </div>
+              <span
+                className={`font-mono-num text-[11px] w-14 text-right tabular-nums ${
+                  hud.vitalAlerts.thirst === 'critical'
+                    ? 'text-rose-300 font-bold'
+                    : hud.vitalAlerts.thirst === 'low'
+                      ? 'text-amber-300 font-semibold'
+                      : 'text-slate-200'
+                }`}
+              >
+                {hud.thirst}%
+              </span>
+            </div>
+
+            {/* Fome */}
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-12 shrink-0 flex items-center gap-1 text-[11px] font-semibold ${
+                  hud.vitalAlerts.hunger === 'critical'
+                    ? 'text-rose-400'
+                    : hud.vitalAlerts.hunger === 'low'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }`}
+              >
+                <Utensils className="w-3.5 h-3.5 shrink-0" />
+                Fome
+              </span>
+              <div className="flex-1 h-2 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/70">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-150 ${
+                    hud.vitalAlerts.hunger === 'critical'
+                      ? 'bg-rose-500'
+                      : hud.vitalAlerts.hunger === 'low'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                  }`}
+                  style={{ width: `${hud.hunger}%` }}
+                />
+              </div>
+              <span
+                className={`font-mono-num text-[11px] w-14 text-right tabular-nums ${
+                  hud.vitalAlerts.hunger === 'critical'
+                    ? 'text-rose-300 font-bold'
+                    : hud.vitalAlerts.hunger === 'low'
+                      ? 'text-amber-300 font-semibold'
+                      : 'text-slate-200'
+                }`}
+              >
+                {hud.hunger}%
+              </span>
+            </div>
+
+            {/* Jetpack Energy */}
+            <div className="flex items-center gap-2 pt-0.5">
+              <span className="w-12 shrink-0 flex items-center gap-1 text-[10.5px] font-semibold text-amber-400">
+                <Zap className="w-3 h-3 shrink-0" />
+                Jet
+              </span>
+              <div className="flex-1 h-1.5 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/70">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-[width] duration-150"
+                  style={{ width: `${hud.energy}%` }}
+                />
+              </div>
+              <span className="font-mono-num text-[10.5px] text-slate-300 w-14 text-right tabular-nums">
+                {hud.energy}%
+              </span>
+            </div>
+          </div>
+
+          {/* Critical / Low Vital Warnings */}
+          {(hud.vitalAlerts.oxygen !== 'ok' ||
+            hud.vitalAlerts.thirst !== 'ok' ||
+            hud.vitalAlerts.hunger !== 'ok') && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              {hud.vitalAlerts.oxygen !== 'ok' && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    hud.vitalAlerts.oxygen === 'critical' ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  O₂ {hud.vitalAlerts.oxygen === 'critical' ? 'Crítico' : 'Baixo'}
+                </span>
+              )}
+              {hud.vitalAlerts.thirst !== 'ok' && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    hud.vitalAlerts.thirst === 'critical' ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  Sede {hud.vitalAlerts.thirst === 'critical' ? 'Crítica' : 'Baixa'}
+                </span>
+              )}
+              {hud.vitalAlerts.hunger !== 'ok' && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    hud.vitalAlerts.hunger === 'critical' ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  Fome {hud.vitalAlerts.hunger === 'critical' ? 'Crítica' : 'Alta'}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Quick Consumables directly beneath Vitals: Water (Q), Food (V), Portable O₂ Tank (Z) */}
+          <div className="mt-2.5 pt-2 border-t border-slate-800/90 grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={onDrinkWater}
+              title="Beber Água (Q)"
+              className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                hud.waterCount > 0
+                  ? 'bg-cyan-950/70 hover:bg-cyan-900/80 border-cyan-500/45 text-cyan-200'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-500'
+              }`}
+            >
+              <Droplets className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="font-mono-num">×{hud.waterCount}</span>
+              <span className="text-[9.5px] text-slate-400">Q</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onEatFood}
+              title="Comer Ração (V)"
+              className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                hud.foodCount > 0
+                  ? 'bg-emerald-950/70 hover:bg-emerald-900/80 border-emerald-500/45 text-emerald-200'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-500'
+              }`}
+            >
+              <Utensils className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="font-mono-num">×{hud.foodCount}</span>
+              <span className="text-[9.5px] text-slate-400">V</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onUseO2Tank}
+              title={`Usar Tanque de O₂ Portátil (Z) · ${tankShort}`}
+              className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                hud.o2TankCount > 0
+                  ? 'bg-sky-950/75 hover:bg-sky-900/85 border-sky-400/50 text-sky-200'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-500'
+              }`}
+            >
+              <Wind className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span className="font-mono-num">×{hud.o2TankCount}</span>
+              <span className="text-[9.5px] text-slate-400">Z</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM-RIGHT: Clean Active Tool, Weapon & Arsenal Cluster (Zero Text Clipping) */}
+      {!isCreative && (
+        <div
+          className={`fixed right-3 sm:right-4 z-10 pointer-events-auto w-[236px] bg-[#070b16]/90 border border-slate-700/75 rounded-xl p-2.5 shadow-xl space-y-1.5 ${
+            showTouchControls ? 'hidden lg:block bottom-4' : 'hidden md:block bottom-[82px] lg:bottom-4'
+          }`}
+        >
+          {/* Active Tool / Multitool */}
+          <button
+            type="button"
+            onClick={() => onSelectTool('miner')}
+            className={`w-full px-2.5 py-1.5 rounded-lg border text-left cursor-pointer transition-colors flex items-center justify-between gap-2 ${
+              hud.holdingMultitool
+                ? 'bg-sky-950/85 border-sky-400/80 text-sky-100'
+                : hud.activeTool === 'miner' && hud.miningTier === 0
+                  ? 'bg-amber-950/65 border-amber-400/70 text-amber-100'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:text-white'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold min-w-0">
+              <Pickaxe
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  hud.holdingMultitool
+                    ? 'text-sky-400'
+                    : hud.miningTier === 0
+                      ? 'text-amber-300'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">
+                {hud.miningTier === 0
+                  ? 'Mãos (Manual)'
+                  : hud.holdingMultitool
+                    ? `Multif. Nv.${hud.miningTier}`
+                    : `Multif. Nv.${hud.miningTier}`}
+              </span>
+            </span>
+            <span className="font-mono-num text-[10px] shrink-0 whitespace-nowrap">
+              {hud.miningTier === 0 ? (
+                <span className="text-amber-300 font-semibold">Criar (C)</span>
+              ) : (
+                <span className={hud.miningCharge <= 20 ? 'text-rose-400 font-bold' : 'text-emerald-300'}>
+                  {hud.miningCharge}% · ×{hud.energyCellCount}
+                </span>
+              )}
+            </span>
+          </button>
+
+          {/* Active Weapon */}
+          <button
+            type="button"
+            onClick={() => onSelectTool('weapon')}
+            className={`w-full px-2.5 py-1.5 rounded-lg border text-left cursor-pointer transition-colors ${
+              weaponBroken
+                ? 'bg-rose-950/80 border-rose-500/80 text-rose-100'
+                : hud.activeTool === 'weapon'
+                  ? 'bg-orange-950/80 border-orange-400/80 text-orange-100'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+              <span
+                className="flex items-center gap-1.5 min-w-0"
+                style={{ color: equippedWeapon ? (weaponBroken ? '#fda4af' : weaponRarityColor) : '#cbd5e1' }}
+              >
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{equippedWeapon ? equippedWeapon.name : 'Sem Arma'}</span>
+              </span>
+              <span className="font-mono-num text-[10px] text-slate-400 shrink-0 whitespace-nowrap">
+                {equippedWeapon ? (
+                  <span className={hud.ammoCount <= 5 ? 'text-rose-400 font-bold' : 'text-amber-300'}>
+                    {hud.ammoCount} mun. · {weaponBroken ? '0%!' : `${weaponDurPct}%`}
+                  </span>
+                ) : (
+                  'Tab'
+                )}
+              </span>
+            </div>
+            {equippedWeapon && (
+              <div className="mt-1.5 h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${weaponDurPct}%`,
+                    backgroundColor: weaponBroken
+                      ? '#f43f5e'
+                      : weaponDurPct <= 25
+                        ? '#f59e0b'
+                        : '#22c55e',
+                  }}
+                />
+              </div>
+            )}
+          </button>
+
+          {/* Reload Cell Prompt (only when needed) */}
+          {hud.miningTier >= 1 && hud.miningCharge < 75 && hud.energyCellCount > 0 && (
+            <button
+              type="button"
+              onClick={onReloadCell}
+              className="w-full h-7 px-2.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/45 text-[10.5px] font-semibold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <BatteryCharging className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              Recarregar Célula (R)
+            </button>
+          )}
+
+          {/* Arsenal Button */}
+          <button
+            type="button"
+            onClick={onOpenArsenal}
+            className={`w-full h-7 px-2.5 rounded-lg border text-[10.5px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+              weaponBroken
+                ? 'bg-rose-950/90 hover:bg-rose-900/90 border-rose-500/70 text-rose-100'
+                : weaponDurPct <= 25
+                  ? 'bg-amber-950/85 hover:bg-amber-900/85 border-amber-500/60 text-amber-100'
+                  : 'bg-slate-900/85 hover:bg-slate-800/90 border-slate-700/80 text-slate-200'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <Crosshair className="w-3 h-3 shrink-0 text-amber-400" />
+              {weaponBroken
+                ? weaponRepairsLeft > 0
+                  ? 'Consertar Arma'
+                  : 'Trocar Arma'
+                : `Arsenal Procedural (${hud.weaponsArsenal.length})`}
+            </span>
+            <span className="font-mono-num text-[9.5px] text-slate-400 shrink-0">K</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };
