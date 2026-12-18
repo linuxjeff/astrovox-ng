@@ -1001,6 +1001,10 @@ interface PauseModalProps {
   onResetAudio: () => void;
   onChangeModularDifficulty: (patch: Partial<ModularDifficultyConfig>) => void;
   onToggleTouchControls: () => void;
+  invertShipPitchY: boolean;
+  gamepadConnected: boolean;
+  gamepadName: string | null;
+  onToggleInvertShipPitchY: () => void;
   onManualSave: () => void;
   onResume: () => void;
   onRespawn: () => void;
@@ -1037,6 +1041,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResetAudio,
   onChangeModularDifficulty,
   onToggleTouchControls,
+  invertShipPitchY,
+  gamepadConnected,
+  gamepadName,
+  onToggleInvertShipPitchY,
   onManualSave,
   onResume,
   onRespawn,
@@ -1163,6 +1171,20 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
             <button
               type="button"
+              onClick={onToggleInvertShipPitchY}
+              className="w-full py-2 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
+                Voo 3D (X/Y/Z) — Inverter Eixo Y
+              </span>
+              <span className={`font-mono-num ${invertShipPitchY ? 'text-amber-300' : 'text-sky-300'}`}>
+                {invertShipPitchY ? 'Invertido' : 'Normal'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={onToggleTouchControls}
               className="w-full py-2 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-between cursor-pointer"
             >
@@ -1174,6 +1196,21 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 {showTouchControls ? 'Ativado' : 'Desativado'}
               </span>
             </button>
+
+            <div className="p-2.5 rounded-lg bg-[#0f172a] border border-slate-800 text-[11px] text-slate-300 space-y-1">
+              <div className="flex items-center justify-between font-semibold">
+                <span className="flex items-center gap-1.5 text-slate-200">
+                  <Gamepad2 className="w-3.5 h-3.5 text-emerald-400" />
+                  Controle / Analógico (Gamepad)
+                </span>
+                <span className={gamepadConnected ? 'text-emerald-300' : 'text-slate-500'}>
+                  {gamepadConnected ? `${gamepadName ?? 'Conectado'}` : 'Desconectado'}
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-relaxed">
+                Analógico Esq: Mover · Analógico Dir: Voo 3D (X/Y/Z) · RB/LB (A/B): Subir/Descer · LT: Turbo · RT: Canhões/Minerar · Y: Pilotar · X: Interior/Interagir
+              </p>
+            </div>
           </div>
         )}
 

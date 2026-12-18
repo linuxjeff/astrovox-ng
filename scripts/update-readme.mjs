@@ -240,6 +240,7 @@ function buildModulesBlock(m) {
     'factions.ts': '4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões',
     'farming.ts': 'Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)',
     'galaxy.ts': 'Gerador determinístico de 1.024 estrelas, Buracos Negros com Túneis de Minhoca, 7 setores, classes espectrais e planetas',
+    'gamepad.ts': 'Leitura de controles Gamepad (Xbox, PlayStation, genéricos) com analógicos duplos, zona morta e voo 3D em X/Y/Z',
     'inventory.ts': 'Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots',
     'music.ts': 'Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)',
     'network.ts': 'Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)',

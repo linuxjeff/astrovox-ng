@@ -57,7 +57,7 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 | **Árvore de Progressão** | **12** habilidades (3 ramos) · **13** nós de tecnologia |
 | **Ecossistema de Bolhas** | **5** bolhas interdependentes · **11** conexões vivas de sinergia e balanceamento (`Y`) |
 | **Tutoriais em Missões** | **15** missões guiadas (**3** por bolha) com passo a passo, rastreador no HUD e recompensas (`F1`) |
-| **Arquitetura do Código** | **18** módulos de motor (`src/game/`) · **20** componentes UI (`src/components/`) |
+| **Arquitetura do Código** | **19** módulos de motor (`src/game/`) · **20** componentes UI (`src/components/`) |
 <!-- AUTO-STATS:END -->
 
 ---
@@ -350,9 +350,11 @@ Sempre que uma nova mecânica for adicionada ao **ASTROVOX NG**, a revisão do e
 
 | Tecla / Entrada | Ação |
 | :--- | :--- |
-| `W` `A` `S` `D` | Movimentação, natação e pilotagem direcional |
-| `Espaço` / `Shift` | Pular, Jetpack, subir cachoeiras / Correr ou mergulhar (ou subir/descer na nave) |
-| `Botão Esq.` | Minerar blocos / Disparar arma procedural equipada |
+| `W` `A` `S` `D` | Movimentação, natação e empuxo 3D da nave (acompanha o nariz nos eixos X, Y e Z) |
+| `Mouse` (ou arrastar Botão Dir. na nave) | Mirar / **Voo 3D em X, Y e Z** nas naves SV/CV (incline o nariz para subir, mergulhar e fazer curvas inclinadas; opção **Inverter Eixo Y** no HUD e Pausa) |
+| `Controle / Gamepad` | **Analógico Esq.**: mover/acelerar em X/Y/Z · **Analógico Dir.**: voo 3D (guinada e arfagem) · **RB/LB** (`A`/`B`): subir/descer vertical · **LT**: turbo · **RT**: canhões/minerar · **Y**: pilotar · **X**: interior/interagir · **D-Pad ↑**: órbita |
+| `Espaço` / `Shift` / `Ctrl` | Pular, Jetpack, subir cachoeiras / Correr ou mergulhar (na nave: propulsor vertical `+Y`/`-Y` e `Ctrl` ativa Turbo) |
+| `Botão Esq.` | Minerar blocos / Disparar arma procedural equipada / Canhões duplos da nave |
 | `Botão Dir.` | Posicionar bloco / Arar solo (Enxada) / Regar 3×3 ou encher Regador / Plantar ou Fertilizar / Despejar Água (`Shift + Botão Dir.`) / Equipar Armadura |
 | `E` | Interagir (Bancadas, Baús, Caixa de Expedição, Barril Artesanal, Acariciar/Coletar Animais, Colher/Regar Lavouras, Vendedores, Cofres, Água, Embarcar) |
 | `F` | Assumir pilotagem / Sair do assento da nave |
@@ -395,6 +397,7 @@ Sempre que uma nova mecânica for adicionada ao **ASTROVOX NG**, a revisão do e
 - `src/game/factions.ts` — 4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões
 - `src/game/farming.ts` — Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)
 - `src/game/galaxy.ts` — Gerador determinístico de 1.024 estrelas, Buracos Negros com Túneis de Minhoca, 7 setores, classes espectrais e planetas
+- `src/game/gamepad.ts` — Leitura de controles Gamepad (Xbox, PlayStation, genéricos) com analógicos duplos, zona morta e voo 3D em X/Y/Z
 - `src/game/inventory.ts` — Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots
 - `src/game/music.ts` — Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)
 - `src/game/network.ts` — Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)

@@ -5787,6 +5787,12 @@ export interface HudSnapshot {
   altitude: number;
   coords: [number, number, number];
   yaw: number;
+  shipPitchDeg: number;
+  shipRollDeg: number;
+  shipSpeed: number;
+  invertShipPitchY: boolean;
+  gamepadConnected: boolean;
+  gamepadName: string | null;
   selectedSlot: number;
   hotbar: BlockIdValue[];
   inventorySlots: MaybeInventorySlot[]; // 36 Minecraft-style slots (0..8 hotbar, 9..35 backpack)

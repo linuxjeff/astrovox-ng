@@ -50,6 +50,7 @@ import {
   BookOpen,
   Gift,
   Check,
+  Gamepad2,
 } from 'lucide-react';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import { DAYS_PER_SEASON, FARM_SEASONS, isSeedSpecialId } from '../game/farming';
@@ -125,6 +126,7 @@ interface GameHudProps {
   onReenterPlanet: () => void;
   onToggleCreativeFly: () => void;
   onMountNearbyShip: () => void;
+  onToggleInvertShipPitchY: () => void;
   onTouchMove: (x: number, z: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
   onTouchMine: (held: boolean) => void;
@@ -236,6 +238,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onReenterPlanet,
   onToggleCreativeFly,
   onMountNearbyShip,
+  onToggleInvertShipPitchY,
   onTouchMove,
   onLookDelta,
   onTouchMine,
@@ -1761,6 +1764,28 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
+        {hud.inShip && (
+          <div className="relative flex flex-col items-center pointer-events-none select-none">
+            <svg width="84" height="52" viewBox="0 0 84 52" className="opacity-85">
+              <g transform={`rotate(${-hud.shipRollDeg * 0.65} 42 26)`}>
+                <line x1="10" y1="26" x2="28" y2="26" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
+                <line x1="28" y1="26" x2="28" y2="30" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
+                <line x1="56" y1="26" x2="74" y2="26" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
+                <line x1="56" y1="26" x2="56" y2="30" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
+              </g>
+              <circle cx="42" cy="26" r="2.2" fill="none" stroke="#f8fafc" strokeWidth="1.4" />
+              <circle cx="42" cy="26" r="0.9" fill="#38bdf8" />
+            </svg>
+            <div className="-mt-1 px-2 py-0.5 rounded bg-[#070b16]/75 border border-sky-500/30 font-mono-num text-[10px] text-sky-200 flex items-center gap-2">
+              <span>{hud.shipSpeed} m/s</span>
+              <span className="text-slate-500">·</span>
+              <span>
+                {hud.shipPitchDeg > 0 ? `+${hud.shipPitchDeg}°` : `${hud.shipPitchDeg}°`}
+              </span>
+            </div>
+          </div>
+        )}
+
         {!hud.inShip && (
           <div className="relative flex flex-col items-center">
             <svg width="26" height="26" viewBox="0 0 26 26" className="opacity-90">
@@ -2334,9 +2359,37 @@ export const GameHud: React.FC<GameHudProps> = ({
                         </span>
                       </>
                     )}
-                    <span className="text-[10px] text-cyan-300 hidden sm:inline">
-                      Clique Esq: Canhões
+                    <span className="font-mono-num text-cyan-200 flex items-center gap-1">
+                      <span>{hud.shipSpeed} m/s</span>
+                      {shipClass !== 'hover' && (
+                        <span className="text-slate-400">
+                          · Incl. {hud.shipPitchDeg > 0 ? `+${hud.shipPitchDeg}°` : `${hud.shipPitchDeg}°`}
+                        </span>
+                      )}
                     </span>
+                    {hud.gamepadConnected && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/50 text-emerald-200 text-[10px] font-bold flex items-center gap-1">
+                        <Gamepad2 className="w-3 h-3 text-emerald-400" />
+                        {hud.gamepadName ?? 'Controle'}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-cyan-300 hidden md:inline">
+                      {hud.gamepadConnected
+                        ? 'Stick Dir: Voo 3D · Stick Esq: Mover · LT: Turbo · RT: Canhões'
+                        : 'Mouse: Voo 3D (X/Y/Z) · WASD: Mover · Ctrl: Turbo · Esq: Canhões'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onToggleInvertShipPitchY}
+                      title="Inverter eixo vertical (Y) de subida/descida do nariz da nave"
+                      className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+                        hud.invertShipPitchY
+                          ? 'bg-amber-950/90 border-amber-500/60 text-amber-200'
+                          : 'bg-slate-800/90 border-slate-600/70 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Eixo Y: {hud.invertShipPitchY ? 'Inv.' : 'Normal'}
+                    </button>
                     {hud.canExitAtmosphere && (
                       <button
                         type="button"

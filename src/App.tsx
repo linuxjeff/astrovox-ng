@@ -217,6 +217,12 @@ const INITIAL_HUD: HudSnapshot = {
   altitude: 2,
   coords: [8, 13, 6],
   yaw: 0.85,
+  shipPitchDeg: 0,
+  shipRollDeg: 0,
+  shipSpeed: 0,
+  invertShipPitchY: false,
+  gamepadConnected: false,
+  gamepadName: null,
   selectedSlot: 0,
   hotbar: [...DEFAULT_HOTBAR],
   inventorySlots: Array.from({ length: INVENTORY_SIZE }, () => null),
@@ -558,6 +564,7 @@ export default function App() {
           onReenterPlanet={() => engineRef.current?.reenterPlanetAtmosphere()}
           onToggleCreativeFly={() => engineRef.current?.toggleCreativeFly()}
           onMountNearbyShip={() => engineRef.current?.mountNearbyBuildableShip()}
+          onToggleInvertShipPitchY={() => engineRef.current?.toggleInvertShipPitchY()}
           onTouchMove={(x, z) => engineRef.current?.setTouchMove(x, z)}
           onLookDelta={(dx, dy) => engineRef.current?.applyLookDelta(dx, dy)}
           onTouchMine={(held) => engineRef.current?.setTouchMining(held)}
@@ -929,6 +936,9 @@ export default function App() {
           quality={quality}
           audio={audioSettings}
           showTouchControls={showTouchControls}
+          invertShipPitchY={hud.invertShipPitchY}
+          gamepadConnected={hud.gamepadConnected}
+          gamepadName={hud.gamepadName}
           lastAutoSaveAt={hud.lastAutoSaveAt}
           lastDeathLevelLoss={hud.lastDeathLevelLoss}
           onChangeQuality={handleQualityChange}
@@ -942,6 +952,7 @@ export default function App() {
           onResetAudio={handleResetAudio}
           onChangeModularDifficulty={(patch) => engineRef.current?.setModularDifficulty(patch)}
           onToggleTouchControls={() => setShowTouchControls((v) => !v)}
+          onToggleInvertShipPitchY={() => engineRef.current?.toggleInvertShipPitchY()}
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}
           onResume={() => engineRef.current?.resumeGame()}
           onRespawn={() => engineRef.current?.respawnPlayer()}

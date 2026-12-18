@@ -83,6 +83,7 @@ import {
   WEATHER_META,
 } from './farming';
 import { CoopClient } from './network';
+import { GamepadPoller } from './gamepad';
 import {
   ActiveMission,
   ALL_FACTIONS,
@@ -529,7 +530,18 @@ export class AstroVoxEngine {
   private nearbyBuildableShip: NearbyBuildableShip | null = null;
   private shipPos = new THREE.Vector3(4.5, 12.0, 4.5);
   private shipYaw = Math.PI * 0.25;
+  private shipPitch = 0;
+  private shipRoll = 0;
   private shipVel = new THREE.Vector3();
+  private remoteShipPitch = 0;
+  private remoteShipRoll = 0;
+  private invertShipPitchY = (() => {
+    try {
+      return localStorage.getItem('astrovox_invert_ship_pitch_y') === '1';
+    } catch {
+      return false;
+    }
+  })();
   private inShip = false;
   private inShipInterior = false;
   private shipLocalPos = new THREE.Vector3(0, 1.05, 0);
@@ -718,6 +730,10 @@ export class AstroVoxEngine {
   private touchMoveZ = 0;
   private touchMiningHeld = false;
   private touchJumpHeld = false;
+  private gamepad = new GamepadPoller();
+  private gamepadJumpPrev = false;
+  private gamepadWasConnected = false;
+  private gamepadMiningHeld = false;
 
   // Loop & performance tracking
   private frameId = 0;
@@ -3350,21 +3366,25 @@ export class AstroVoxEngine {
     return true;
   }
 
-  /** Ship-Mounted Twin Plasma Cannons (HV, SV, CV — Left-Click while piloting!) */
+  /** Ship-Mounted Twin Plasma Cannons (HV, SV, CV — Left-Click or Gamepad RT while piloting!) */
   public fireShipWeapons(): boolean {
-    if (this.phase !== 'playing' || !this.inShip || !this.activeShip) return false;
+    if (this.phase !== 'playing' || !this.inShip) return false;
+    const pilotedRemote = this.pilotingRemoteShipId ? this.remoteShips.get(this.pilotingRemoteShipId) ?? null : null;
+    if (!pilotedRemote && !this.activeShip) return false;
     if (this.shipWeaponCooldown > 0) return false;
 
-    this.shipWeaponCooldown = this.activeShip.shipClass === 'large' ? 0.22 : 0.28;
+    const shipClass = pilotedRemote ? pilotedRemote.info.shipClass : this.activeShip!.shipClass;
+    const shipOrigin = pilotedRemote ? pilotedRemote.mesh.group.position : this.shipPos;
+    this.shipWeaponCooldown = shipClass === 'large' ? 0.22 : 0.28;
     this.audio.playBlasterShot(2);
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.045);
 
     this.camera.getWorldDirection(_vec3A);
     _right.crossVectors(_vec3A, _up).normalize();
-    const wingSpread = this.activeShip.shipClass === 'large' ? 2.4 : 1.35;
+    const wingSpread = shipClass === 'large' ? 2.4 : 1.35;
 
     for (const side of [-1, 1]) {
-      const origin = this.shipPos
+      const origin = shipOrigin
         .clone()
         .add(_vec3B.set(0, 1.0, 0))
         .addScaledVector(_right, side * wingSpread)
@@ -5298,6 +5318,8 @@ export class AstroVoxEngine {
       this.inShipInterior = true;
       this.boardedRemoteShipId = null;
       this.shipVel.set(0, 0, 0);
+      this.shipPitch = 0;
+      this.shipRoll = 0;
       this.shipLocalVel.set(0, 0, 0);
       this.shipOnGround = true;
       this.audio.setThrustIntensity(0);
@@ -5305,6 +5327,7 @@ export class AstroVoxEngine {
       if (this.isOnlineRoom && this.connected && ownId) {
         this.coop.sendShipPilot(ownId, 'release');
       }
+      this.modularShipMesh.group.rotation.order = 'YXZ';
       this.modularShipMesh.group.rotation.set(0, this.shipYaw, 0);
       this.shipLocalPos.copy(
         this.findShipInteriorSpawnFor(this.activeShip.blocks, this.modularShipMesh, this.shipSolidLookup),
@@ -5506,6 +5529,8 @@ export class AstroVoxEngine {
       this.shipInteriorPrompt = null;
       this.inShip = true;
       this.shipYaw = this.yaw;
+      this.shipPitch = THREE.MathUtils.clamp(this.pitch, -1.22, 1.22);
+      this.shipRoll = 0;
       this.shipVel.set(0, 0, 0);
       this.ownShipPilotId = selfId;
       this.ownShipPilotName = this.playerName;
@@ -5515,7 +5540,7 @@ export class AstroVoxEngine {
       }
       this.audio.playCraft();
       const spec = SHIP_CLASS_SPECS[ctx.shipClass];
-      this.showBanner(`${spec.name} no comando! WASD Voar · X Andar Dentro da Nave · F Desembarcar`);
+      this.showBanner(`${spec.name} no comando! Voo 3D (X/Y/Z): Mouse/Analógico + WASD · X Andar na Nave · F Sair`);
       this.emitHud();
       return;
     }
@@ -5528,11 +5553,15 @@ export class AstroVoxEngine {
       this.pilotingRemoteShipId = null;
       this.boardedRemoteShipId = null;
       this.remoteShipVel.set(0, 0, 0);
+      this.remoteShipPitch = 0;
+      this.remoteShipRoll = 0;
       this.audio.setThrustIntensity(0);
       if (this.isOnlineRoom && this.connected) {
         this.coop.sendShipPilot(shipId, 'release');
       }
       if (rs) {
+        rs.mesh.group.rotation.order = 'YXZ';
+        rs.mesh.group.rotation.set(0, rs.mesh.group.rotation.y, 0);
         const exitOffset = rs.mesh.boundingRadius + 1.8;
         this.playerPos.set(rs.mesh.group.position.x + exitOffset, rs.mesh.group.position.y + 1.4, rs.mesh.group.position.z);
       }
@@ -5546,6 +5575,12 @@ export class AstroVoxEngine {
     if (this.inShip) {
       this.inShip = false;
       this.shipVel.set(0, 0, 0);
+      this.shipPitch = 0;
+      this.shipRoll = 0;
+      if (this.modularShipMesh) {
+        this.modularShipMesh.group.rotation.order = 'YXZ';
+        this.modularShipMesh.group.rotation.set(0, this.shipYaw, 0);
+      }
       const ownId = this.getOwnSharedShipId();
       if (this.isOnlineRoom && this.connected && ownId) {
         this.coop.sendShipPilot(ownId, 'release');
@@ -5593,6 +5628,8 @@ export class AstroVoxEngine {
       this.boardedRemoteShipId = null;
       this.pilotingRemoteShipId = null;
       this.shipYaw = this.yaw;
+      this.shipPitch = THREE.MathUtils.clamp(this.pitch, -1.22, 1.22);
+      this.shipRoll = 0;
       this.shipVel.set(0, 0, 0);
       this.ownShipPilotId = selfId;
       this.ownShipPilotName = this.playerName;
@@ -5604,15 +5641,15 @@ export class AstroVoxEngine {
       const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
       if (this.activeShip.shipClass === 'hover') {
         this.showBanner(
-          `${spec.name} ativo — WASD Planagem · Espaço/Shift Altura · X Andar na Nave · B Painel · F Sair`,
+          `${spec.name} ativo — Mouse/Analógico + WASD · Espaço/Shift (RB/LB) Altura · X Andar na Nave · F Sair`,
         );
       } else if (this.playfield === 'orbit') {
         this.showBanner(
-          `${spec.name} em Órbita — WASD + Mouse 3D · X Andar Dentro da Nave · O Reentrar Planeta · F Sair`,
+          `${spec.name} em Órbita — Voo 3D (X/Y/Z): Mouse/Analógico + WASD · Ctrl/LT Turbo · O Reentrar · F Sair`,
         );
       } else {
         this.showBanner(
-          `${spec.name} em voo — Suba acima de ${ORBIT_EXIT_ALTITUDE_Y}m ou aperte O p/ Órbita · X Andar Dentro · F Sair`,
+          `${spec.name} em Voo 3D (X/Y/Z) — Mire com Mouse ou Analógico e acelere (W/Stick) · Suba p/ ${ORBIT_EXIT_ALTITUDE_Y}m ou O p/ Órbita`,
         );
       }
       this.emitHud();
@@ -8531,18 +8568,155 @@ export class AstroVoxEngine {
     this.emitHud();
   };
 
+  public toggleInvertShipPitchY(): boolean {
+    this.invertShipPitchY = !this.invertShipPitchY;
+    try {
+      localStorage.setItem('astrovox_invert_ship_pitch_y', this.invertShipPitchY ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    this.showBanner(
+      this.invertShipPitchY
+        ? 'Eixo Y de voo invertido (estilo simulador aéreo).'
+        : 'Eixo Y de voo padrão (mover para cima sobe o nariz da nave).',
+    );
+    this.emitHud();
+    return this.invertShipPitchY;
+  }
+
+  private updateGamepadInput(dt: number) {
+    const gp = this.gamepad.poll();
+    if (gp.connected !== this.gamepadWasConnected) {
+      this.gamepadWasConnected = gp.connected;
+      if (gp.connected && this.phase === 'playing') {
+        this.showBanner(
+          `${gp.name ?? 'Controle'} conectado! Analógico Esq: Mover · Analógico Dir: Voo 3D (X/Y/Z) · RB/LB: Subir/Descer · RT: Fogo`,
+        );
+      }
+      this.emitHud();
+    }
+
+    if (!gp.connected) {
+      this.gamepadMiningHeld = false;
+      this.gamepadJumpPrev = false;
+      return;
+    }
+
+    if (gp.justPause) {
+      if (this.phase === 'playing') {
+        this.pauseGame();
+      } else if (this.phase === 'paused') {
+        this.resumeGame();
+      }
+      return;
+    }
+
+    if (this.phase !== 'playing') {
+      this.gamepadMiningHeld = false;
+      return;
+    }
+
+    // Right analog stick -> smooth Yaw (X/Z turn) and Pitch (Y climb/dive)
+    const lookSpeedYaw = this.inShip ? 2.35 : 2.6;
+    const lookSpeedPitch = this.inShip ? 1.95 : 2.1;
+    const pitchDir = this.inShip && this.invertShipPitchY ? -1 : 1;
+    const maxPitch = this.inShip ? 1.22 : 1.45;
+    if (Math.abs(gp.lookX) > 0.001) {
+      this.yaw -= gp.lookX * lookSpeedYaw * dt;
+    }
+    if (Math.abs(gp.lookY) > 0.001) {
+      this.pitch = THREE.MathUtils.clamp(this.pitch + gp.lookY * lookSpeedPitch * pitchDir * dt, -maxPitch, maxPitch);
+    }
+
+    // Jump buffer rising edge for on-foot & interior jump
+    if (gp.jumpHeld && !this.gamepadJumpPrev) {
+      this.jumpBufferTimer = 0.14;
+    }
+    this.gamepadJumpPrev = gp.jumpHeld;
+
+    // Face & D-pad actions
+    if (gp.justPilot) {
+      this.toggleSpaceshipMode();
+    }
+    if (gp.justInteract) {
+      if (this.inShip) {
+        this.enterShipInterior();
+      } else if (this.inShipInterior) {
+        if (!this.triggerShipInteriorInteract()) {
+          this.exitShipInteriorToWorld();
+        }
+      } else if (this.tryInteractTargetBlock()) {
+        // Interacted with base block
+      } else if (this.tryInteractTargetedAnimal()) {
+        // Interacted with animal
+      } else if (this.tryInteractTargetedCrop()) {
+        // Interacted with crop
+      } else if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
+      else if (this.nearTomb) this.recoverNearestTomb();
+      else if (this.nearDungeonVault) this.collectNearestDungeonVault();
+      else if (this.nearLootPoi) this.collectNearestPoi();
+      else if (this.nearLevelBench && this.callbacks.onOpenLevelBench) {
+        this.exitPointerLock();
+        this.callbacks.onOpenLevelBench();
+      } else if (this.nearVendor && this.callbacks.onOpenTrade) {
+        this.exitPointerLock();
+        this.callbacks.onOpenTrade(this.nearVendor.kind);
+      } else if (this.canCollectWater) {
+        this.collectWaterFromWorld();
+      } else {
+        this.placeSelectedBlock();
+      }
+    }
+    if (gp.justOrbit) {
+      if (this.playfield === 'orbit') {
+        this.reenterPlanetAtmosphere();
+      } else if (this.inShip && this.shipPos.y >= 46) {
+        this.enterOrbitPlayfield();
+      }
+    }
+    if (gp.justHotbarPrev) {
+      this.selectHotbarSlot((this.selectedSlot - 1 + HOTBAR_SIZE) % HOTBAR_SIZE);
+    } else if (gp.justHotbarNext) {
+      this.selectHotbarSlot((this.selectedSlot + 1) % HOTBAR_SIZE);
+    }
+
+    // Right trigger (RT): fire ship cannons / fire handheld weapon / mine
+    if (this.inShip) {
+      this.gamepadMiningHeld = false;
+      if (gp.fireHeld) {
+        this.fireShipWeapons();
+      }
+    } else if (this.getSelectedHotbarWeapon()) {
+      this.gamepadMiningHeld = false;
+      if (gp.justFire || gp.fireHeld) {
+        this.fireWeapon();
+      }
+    } else {
+      this.gamepadMiningHeld = gp.fireHeld;
+    }
+
+    // Left trigger (LT) on foot: place block / interact (in ship LT is Boost!)
+    if (!this.inShip && gp.justSecondary) {
+      if (!this.tryInteractTargetBlock() && !this.tryInteractTargetedCrop()) {
+        this.placeSelectedBlock();
+      }
+    }
+  }
+
   private onMouseMove = (e: MouseEvent) => {
     if (this.phase !== 'playing') return;
+    const pitchSign = this.inShip && this.invertShipPitchY ? 1 : -1;
+    const maxPitch = this.inShip ? 1.22 : 1.45;
     if (this.pointerLocked) {
       this.yaw -= e.movementX * 0.0024;
-      this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.0024, -1.45, 1.45);
+      this.pitch = THREE.MathUtils.clamp(this.pitch + e.movementY * 0.0024 * pitchSign, -maxPitch, maxPitch);
     } else if (this.draggingLook) {
       const dx = e.clientX - this.lastDragX;
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
       this.yaw -= dx * 0.0042;
-      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0042, -1.45, 1.45);
+      this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.0042 * pitchSign, -maxPitch, maxPitch);
     }
   };
 
@@ -8567,6 +8741,12 @@ export class AstroVoxEngine {
         this.mouseMiningHeld = true;
       }
     } else if (e.button === 2) {
+      if (this.inShip && !this.nearVendor) {
+        this.draggingLook = true;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+        return;
+      }
       if (this.tryInteractTargetBlock()) return;
       if (this.tryInteractTargetedCrop()) return;
       if (this.nearOrbitalSite) this.collectNearestOrbitalSite();
@@ -8586,6 +8766,8 @@ export class AstroVoxEngine {
   private onMouseUp = (e: MouseEvent) => {
     if (e.button === 0) {
       this.mouseMiningHeld = false;
+      this.draggingLook = false;
+    } else if (e.button === 2) {
       this.draggingLook = false;
     }
   };
@@ -8680,14 +8862,23 @@ export class AstroVoxEngine {
 
   private updatePlayerPhysics(dt: number) {
     const planet = PLANETS[this.planetId];
-    const moveF =
+    const gp = this.gamepad.state;
+    const moveF = THREE.MathUtils.clamp(
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
-      this.touchMoveZ;
-    const moveS =
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
+        this.touchMoveZ +
+        gp.moveForward,
+      -1,
+      1,
+    );
+    const moveS = THREE.MathUtils.clamp(
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
-      this.touchMoveX;
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
+        this.touchMoveX +
+        gp.moveX,
+      -1,
+      1,
+    );
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -8701,9 +8892,9 @@ export class AstroVoxEngine {
 
     // True Orbital Space: Zero-G EVA Jetpack + Magnetic Deck Walking on Polaris Station
     if (this.playfield === 'orbit') {
-      const spaceHeld = this.keys.has('Space') || this.touchJumpHeld;
-      const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-      const moveU = (spaceHeld ? 1 : 0) - (shiftHeld ? 1 : 0);
+      const spaceHeld = this.keys.has('Space') || this.touchJumpHeld || gp.jumpHeld;
+      const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.crouchHeld;
+      const moveU = THREE.MathUtils.clamp((spaceHeld ? 1 : 0) - (shiftHeld ? 1 : 0) + gp.vertical, -1, 1);
 
       let standingOnDeck = false;
       if (this.orbitalStation) {
@@ -8760,10 +8951,14 @@ export class AstroVoxEngine {
 
     // Smooth 3D Creative Free-Flight mode for effortless ship & base architecture
     if (this.gameMode === 'creative' && this.creativeFly) {
-      const flySpeed = this.keys.has('ControlLeft') || this.keys.has('ControlRight') ? 21 : 13.5;
-      const moveU =
+      const flySpeed = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || gp.boostHeld ? 21 : 13.5;
+      const moveU = THREE.MathUtils.clamp(
         (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
-        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
+          (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0) +
+          gp.vertical,
+        -1,
+        1,
+      );
 
       this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * flySpeed, 10, dt);
       this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * flySpeed, 10, dt);
@@ -8818,10 +9013,10 @@ export class AstroVoxEngine {
     const totalMoveMult = sbMove.moveSpeedMult * armorMove.moveSpeedMult;
     const totalJetpackMult = sbMove.jetpackDrainMult * armorMove.jetpackDrainMult;
     const sprint =
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.boostHeld) &&
       (this.gameMode === 'creative' || (this.thirst > 10 && this.hunger > 10));
-    const spaceHeld = this.keys.has('Space') || this.touchJumpHeld;
-    const diveHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const spaceHeld = this.keys.has('Space') || this.touchJumpHeld || gp.jumpHeld;
+    const diveHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.crouchHeld;
 
     if (this.inWater) {
       const swimSpeed = (sprint ? 4.9 : 3.7) * totalMoveMult;
@@ -8979,6 +9174,23 @@ export class AstroVoxEngine {
   }
 
   private updateSpaceshipPhysics(dt: number) {
+    const gp = this.gamepad.state;
+    const keyMoveF =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const keyMoveS =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    const keyMoveU =
+      (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
+
+    const moveF = THREE.MathUtils.clamp(keyMoveF + this.touchMoveZ + gp.moveForward, -1, 1);
+    const moveS = THREE.MathUtils.clamp(keyMoveS + this.touchMoveX + gp.moveX, -1, 1);
+    const moveU = THREE.MathUtils.clamp(keyMoveU + gp.vertical, -1, 1);
+    const boostInput = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || gp.boostHeld;
+    const boostMult = boostInput ? 1.35 : 1.0;
+
     // Support piloting a friend's shared remote ship OR our own assembled modular ship!
     if (this.pilotingRemoteShipId) {
       const rs = this.remoteShips.get(this.pilotingRemoteShipId);
@@ -8992,45 +9204,39 @@ export class AstroVoxEngine {
       const spec = SHIP_CLASS_SPECS[rs.info.shipClass];
       const isHover = rs.info.shipClass === 'hover';
       const isOrbit = this.playfield === 'orbit';
+      const full3D = !isHover || isOrbit;
       const pos = rs.mesh.group.position;
 
-      const moveF =
-        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
-        this.touchMoveZ;
-      const moveS =
-        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
-        this.touchMoveX;
-      const moveU =
-        (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
-        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
+      const wantsThrust = Math.abs(moveF) > 0.04 || Math.abs(moveS) > 0.04 || Math.abs(moveU) > 0.04;
+      const turnAgility = rs.info.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2;
+      const prevYaw = rs.mesh.group.rotation.y;
+      const curYaw = THREE.MathUtils.damp(prevYaw, this.yaw, turnAgility, dt);
+      const targetPitch = full3D ? THREE.MathUtils.clamp(this.pitch, -1.22, 1.22) : THREE.MathUtils.clamp(-moveF * 0.1, -0.18, 0.18);
+      this.remoteShipPitch = THREE.MathUtils.damp(this.remoteShipPitch, targetPitch, turnAgility, dt);
 
-      const wantsThrust = Math.abs(moveF) > 0.05 || Math.abs(moveS) > 0.05 || Math.abs(moveU) > 0.05;
-      const curYaw = THREE.MathUtils.damp(
-        rs.mesh.group.rotation.y,
-        this.yaw,
-        rs.info.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2,
-        dt,
-      );
-      rs.mesh.group.rotation.y = curYaw;
+      const yawRate = THREE.MathUtils.clamp((this.yaw - curYaw) * 0.85, -1, 1);
+      const maxBank = rs.info.shipClass === 'large' ? 0.34 : isHover ? 0.24 : 0.56;
+      const targetRoll = THREE.MathUtils.clamp(-moveS * 0.28 + yawRate * 0.42, -maxBank, maxBank);
+      this.remoteShipRoll = THREE.MathUtils.damp(this.remoteShipRoll, targetRoll, 6.2, dt);
+
       const sinY = Math.sin(curYaw);
       const cosY = Math.cos(curYaw);
-      _forward.set(-sinY, 0, -cosY);
+      const sinP = full3D ? Math.sin(this.remoteShipPitch) : 0;
+      const cosP = full3D ? Math.cos(this.remoteShipPitch) : 1;
+      // True 3-axis (X, Y, Z) forward nose vector aligned to yaw & pitch
+      _forward.set(-sinY * cosP, sinP, -cosY * cosP);
       _right.set(cosY, 0, -sinY);
 
-      const targetSpeed = spec.baseSpeed * (isOrbit ? 1.25 : 1.0);
-      const climbSpeed = rs.info.shipClass === 'large' ? 11.2 : 13.4;
+      const targetSpeed = spec.baseSpeed * (isOrbit ? 1.25 : 1.0) * boostMult;
+      const climbSpeed = (rs.info.shipClass === 'large' ? 11.2 : 13.4) * (boostInput ? 1.2 : 1.0);
       _vec3A.set(0, 0, 0);
       _vec3A.addScaledVector(_forward, moveF * targetSpeed);
       _vec3A.addScaledVector(_right, moveS * targetSpeed * 0.68);
-      if (isHover) {
+      if (isHover && !isOrbit) {
         this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 1.35, 4.4);
         _vec3A.y = 0;
-      } else if (isOrbit) {
-        _vec3A.y = moveU * climbSpeed + moveF * Math.sin(this.pitch) * targetSpeed * 0.65;
       } else {
-        _vec3A.y = moveU * climbSpeed;
+        _vec3A.y += moveU * climbSpeed;
       }
 
       const dampRate = rs.info.shipClass === 'large' ? 3.2 : isHover ? 6.2 : 4.8;
@@ -9041,6 +9247,7 @@ export class AstroVoxEngine {
       let nextX = pos.x + this.remoteShipVel.x * dt;
       let nextY = pos.y + this.remoteShipVel.y * dt;
       let nextZ = pos.z + this.remoteShipVel.z * dt;
+      let touchingGround = false;
       if (isOrbit) {
         nextX = THREE.MathUtils.clamp(nextX, -190, 190);
         nextZ = THREE.MathUtils.clamp(nextZ, -190, 190);
@@ -9050,10 +9257,24 @@ export class AstroVoxEngine {
         const nextGroundY = this.world.getTerrainHeight(nextX, nextZ) + 1.05;
         pos.x = nextX;
         pos.z = nextZ;
-        pos.y = isHover
-          ? Math.max(nextGroundY, THREE.MathUtils.damp(pos.y, nextGroundY + this.hoverTargetOffset, 6.5, dt))
-          : Math.max(nextGroundY, THREE.MathUtils.clamp(nextY, 4, 110));
+        if (isHover) {
+          pos.y = Math.max(nextGroundY, THREE.MathUtils.damp(pos.y, nextGroundY + this.hoverTargetOffset, 6.5, dt));
+        } else {
+          const clampedY = THREE.MathUtils.clamp(nextY, 4, 110);
+          if (clampedY <= nextGroundY + 0.05) {
+            pos.y = nextGroundY;
+            if (this.remoteShipVel.y < 0) this.remoteShipVel.y = 0;
+            touchingGround = true;
+          } else {
+            pos.y = clampedY;
+          }
+        }
       }
+
+      rs.mesh.group.rotation.order = 'YXZ';
+      rs.mesh.group.rotation.y = curYaw;
+      rs.mesh.group.rotation.x = touchingGround ? Math.max(0, this.remoteShipPitch * 0.25) : this.remoteShipPitch;
+      rs.mesh.group.rotation.z = touchingGround ? this.remoteShipRoll * 0.25 : this.remoteShipRoll;
 
       rs.info.x = pos.x;
       rs.info.y = pos.y;
@@ -9088,13 +9309,22 @@ export class AstroVoxEngine {
 
       this.playerPos.copy(pos).add(_vec3B.set(0, 1.5, 0));
       const camDist = Math.max(8.5, rs.mesh.boundingRadius * 2.15 + 3.2);
-      const camHeight = Math.max(3.6, rs.mesh.boundingRadius * 0.85 + 1.4) - this.pitch * 3.8;
-      _vec3C.set(pos.x + sinY * camDist, pos.y + camHeight, pos.z + cosY * camDist);
-      this.camera.position.lerp(_vec3C, 1 - Math.exp(-8 * dt));
+      const camLift = Math.max(2.6, rs.mesh.boundingRadius * 0.62 + 1.15);
+      const aimSinP = Math.sin(this.pitch);
+      const aimCosP = Math.cos(this.pitch);
+      const aimSinY = Math.sin(curYaw);
+      const aimCosY = Math.cos(curYaw);
+      _vec3B.set(-aimSinY * aimCosP, aimSinP, -aimCosY * aimCosP);
+      _vec3C.set(pos.x - _vec3B.x * camDist, pos.y - _vec3B.y * camDist + camLift, pos.z - _vec3B.z * camDist);
+      if (!isOrbit) {
+        const camGroundY = this.world.getTerrainHeight(_vec3C.x, _vec3C.z) + 1.1;
+        if (_vec3C.y < camGroundY) _vec3C.y = camGroundY;
+      }
+      this.camera.position.lerp(_vec3C, 1 - Math.exp(-9.5 * dt));
       this.camera.lookAt(
-        pos.x - sinY * 8,
-        pos.y + 1.4 + (isOrbit ? Math.sin(this.pitch) * 6 : 0),
-        pos.z - cosY * 8,
+        pos.x + _vec3B.x * 16,
+        pos.y + 1.1 + _vec3B.y * 16,
+        pos.z + _vec3B.z * 16,
       );
       return;
     }
@@ -9110,57 +9340,58 @@ export class AstroVoxEngine {
     const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
     const isHover = this.activeShip.shipClass === 'hover';
     const isOrbit = this.playfield === 'orbit';
+    const full3D = !isHover || isOrbit;
     const extraThrusters = Math.max(0, this.activeShip.thrusterCount - spec.minThrusters);
     const thrusterMult = 1 + Math.min(0.45, extraThrusters * 0.12);
 
-    const moveF =
-      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
-      this.touchMoveZ;
-    const moveS =
-      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
-      this.touchMoveX;
-    const moveU =
-      (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
-
     const groundY = isOrbit ? -100 : this.world.getTerrainHeight(this.shipPos.x, this.shipPos.z) + 1.05;
     const isAirborne = isOrbit ? true : this.shipPos.y > groundY + 0.5;
-    const wantsThrust = Math.abs(moveF) > 0.05 || Math.abs(moveS) > 0.05 || Math.abs(moveU) > 0.05;
+    const wantsThrust = Math.abs(moveF) > 0.04 || Math.abs(moveS) > 0.04 || Math.abs(moveU) > 0.04;
     const hasOrbitalFuel = this.gameMode === 'creative' || this.activeShip.orbitalFuel > 0.05;
 
-    this.shipYaw = THREE.MathUtils.damp(
-      this.shipYaw,
-      this.yaw,
-      this.activeShip.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2,
-      dt,
-    );
+    const turnAgility = this.activeShip.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2;
+    this.shipYaw = THREE.MathUtils.damp(this.shipYaw, this.yaw, turnAgility, dt);
+
+    const desiredPitch = hasOrbitalFuel
+      ? full3D
+        ? THREE.MathUtils.clamp(this.pitch, -1.22, 1.22)
+        : THREE.MathUtils.clamp(-moveF * 0.12, -0.18, 0.18)
+      : 0.05;
+    this.shipPitch = THREE.MathUtils.damp(this.shipPitch, desiredPitch, turnAgility, dt);
+
+    const yawError = THREE.MathUtils.clamp((this.yaw - this.shipYaw) * 0.85, -1, 1);
+    const maxBank = this.activeShip.shipClass === 'large' ? 0.34 : isHover ? 0.24 : 0.56;
+    const desiredRoll = hasOrbitalFuel
+      ? THREE.MathUtils.clamp(-moveS * 0.28 + yawError * 0.42, -maxBank, maxBank)
+      : 0;
+    this.shipRoll = THREE.MathUtils.damp(this.shipRoll, desiredRoll, 6.2, dt);
+
     const sinY = Math.sin(this.shipYaw);
     const cosY = Math.cos(this.shipYaw);
-    _forward.set(-sinY, 0, -cosY);
+    const sinP = full3D ? Math.sin(this.shipPitch) : 0;
+    const cosP = full3D ? Math.cos(this.shipPitch) : 1;
+    // True 3-axis (X, Y, Z) forward nose vector aligned to yaw & pitch
+    _forward.set(-sinY * cosP, sinP, -cosY * cosP);
     _right.set(cosY, 0, -sinY);
 
     _vec3A.set(0, 0, 0);
     if (hasOrbitalFuel) {
-      const targetSpeed = spec.baseSpeed * thrusterMult * (isOrbit ? 1.25 : 1.0);
+      const targetSpeed = spec.baseSpeed * thrusterMult * (isOrbit ? 1.25 : 1.0) * boostMult;
       const strafeSpeed = targetSpeed * 0.68;
-      const climbSpeed = (this.activeShip.shipClass === 'large' ? 11.2 : 13.4) * thrusterMult;
+      const climbSpeed = (this.activeShip.shipClass === 'large' ? 11.2 : 13.4) * thrusterMult * (boostInput ? 1.2 : 1.0);
 
       _vec3A.addScaledVector(_forward, moveF * targetSpeed);
       _vec3A.addScaledVector(_right, moveS * strafeSpeed);
 
-      if (isHover) {
+      if (isHover && !isOrbit) {
         this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 1.35, 4.4);
         _vec3A.y = 0;
-      } else if (isOrbit) {
-        _vec3A.y = moveU * climbSpeed + moveF * Math.sin(this.pitch) * targetSpeed * 0.65;
       } else {
-        _vec3A.y = moveU * climbSpeed;
+        _vec3A.y += moveU * climbSpeed;
       }
 
       if (this.gameMode !== 'creative' && (wantsThrust || (!isOrbit && isAirborne))) {
-        const burnMult = wantsThrust ? (moveU > 0 ? 1.22 : 1.0) : isOrbit ? 0.08 : 0.2;
+        const burnMult = (wantsThrust ? (moveU > 0 || _vec3A.y > 2.5 ? 1.2 : 1.0) : isOrbit ? 0.08 : 0.2) * (boostInput && wantsThrust ? 1.25 : 1.0);
         const hasFusionDrive = (this.activeShip.fusionCount ?? 0) > 0 && this.deuteriumWaterSec > 0;
         const hasFissionDrive = (this.activeShip.fissionCount ?? 0) > 0 && this.uraniumFuelSec > 0;
         const reactorEconomy = hasFusionDrive ? 0.55 : hasFissionDrive ? 0.75 : 1.0;
@@ -9186,6 +9417,7 @@ export class AstroVoxEngine {
     let nextX = this.shipPos.x + this.shipVel.x * dt;
     let nextY = this.shipPos.y + this.shipVel.y * dt;
     let nextZ = this.shipPos.z + this.shipVel.z * dt;
+    let touchingGround = false;
 
     if (isOrbit) {
       nextX = THREE.MathUtils.clamp(nextX, -190, 190);
@@ -9200,6 +9432,7 @@ export class AstroVoxEngine {
         if (Math.abs(nextX - ox) <= half && Math.abs(nextZ - oz) <= half && this.shipPos.y >= deckY - 1.5 && nextY < deckY + 0.16) {
           nextY = deckY + 0.16;
           if (this.shipVel.y < 0) this.shipVel.y = 0;
+          touchingGround = true;
         }
       }
 
@@ -9218,7 +9451,14 @@ export class AstroVoxEngine {
         const desiredHoverY = hasOrbitalFuel ? nextGroundY + this.hoverTargetOffset : nextGroundY;
         this.shipPos.y = Math.max(nextGroundY, THREE.MathUtils.damp(this.shipPos.y, desiredHoverY, 6.5, dt));
       } else {
-        this.shipPos.y = Math.max(nextGroundY, THREE.MathUtils.clamp(nextY, 4, 110));
+        const clampedY = THREE.MathUtils.clamp(nextY, 4, 110);
+        if (clampedY <= nextGroundY + 0.05) {
+          this.shipPos.y = nextGroundY;
+          if (this.shipVel.y < 0) this.shipVel.y = 0;
+          touchingGround = true;
+        } else {
+          this.shipPos.y = clampedY;
+        }
       }
 
       if (this.world.isSolidAt(this.shipPos.x, this.shipPos.y + 1, this.shipPos.z)) {
@@ -9232,22 +9472,17 @@ export class AstroVoxEngine {
     }
 
     this.modularShipMesh.group.position.copy(this.shipPos);
+    this.modularShipMesh.group.rotation.order = 'YXZ';
     this.modularShipMesh.group.rotation.y = this.shipYaw;
-    const pitchTilt = hasOrbitalFuel
-      ? isOrbit
-        ? THREE.MathUtils.clamp(this.pitch * 0.45 - moveF * 0.08, -0.42, 0.42)
-        : -moveF * (this.activeShip.shipClass === 'large' ? 0.09 : 0.14)
-      : 0.06;
-    const rollTilt = hasOrbitalFuel ? -moveS * (this.activeShip.shipClass === 'large' ? 0.14 : 0.22) : 0;
-    this.modularShipMesh.group.rotation.x = THREE.MathUtils.damp(this.modularShipMesh.group.rotation.x, pitchTilt, 5.5, dt);
-    this.modularShipMesh.group.rotation.z = THREE.MathUtils.damp(this.modularShipMesh.group.rotation.z, rollTilt, 5.5, dt);
+    this.modularShipMesh.group.rotation.x = touchingGround ? Math.max(0, this.shipPitch * 0.25) : this.shipPitch;
+    this.modularShipMesh.group.rotation.z = touchingGround ? this.shipRoll * 0.25 : this.shipRoll;
 
     const thrust = hasOrbitalFuel ? Math.min(1, this.shipVel.length() / Math.max(10, spec.baseSpeed)) : 0;
     const thrustActive = hasOrbitalFuel && (wantsThrust || isAirborne);
     this.audio.setThrustIntensity(hasOrbitalFuel ? 0.2 + thrust * 0.78 : 0, true);
     for (const g of this.modularShipMesh.thrusterGlows) {
       g.visible = thrustActive;
-      g.scale.set(1, 0.65 + thrust * 1.45, 1);
+      g.scale.set(1, (0.65 + thrust * 1.45) * (boostInput && wantsThrust ? 1.25 : 1), 1);
     }
     for (const r of this.modularShipMesh.jumpRings) {
       r.rotation.y += dt * (this.activeShip.jumpFuel > 0 ? 2.4 : 0.6);
@@ -9277,18 +9512,26 @@ export class AstroVoxEngine {
 
     this.playerPos.copy(this.shipPos).add(_vec3B.set(0, 1.5, 0));
 
+    // True 3D spherical chase camera behind the ship's 3-axis aim vector (with terrain clearance on planets)
     const camDist = Math.max(8.5, this.modularShipMesh.boundingRadius * 2.15 + 3.2);
-    const camHeight = Math.max(3.6, this.modularShipMesh.boundingRadius * 0.85 + 1.4) - this.pitch * 3.8;
+    const camLift = Math.max(2.6, this.modularShipMesh.boundingRadius * 0.62 + 1.15);
+    const aimSinP = Math.sin(this.pitch);
+    const aimCosP = Math.cos(this.pitch);
+    _vec3B.set(-sinY * aimCosP, aimSinP, -cosY * aimCosP);
     _vec3C.set(
-      this.shipPos.x + sinY * camDist,
-      this.shipPos.y + camHeight,
-      this.shipPos.z + cosY * camDist,
+      this.shipPos.x - _vec3B.x * camDist,
+      this.shipPos.y - _vec3B.y * camDist + camLift,
+      this.shipPos.z - _vec3B.z * camDist,
     );
-    this.camera.position.lerp(_vec3C, 1 - Math.exp(-8 * dt));
+    if (!isOrbit) {
+      const camGroundY = this.world.getTerrainHeight(_vec3C.x, _vec3C.z) + 1.1;
+      if (_vec3C.y < camGroundY) _vec3C.y = camGroundY;
+    }
+    this.camera.position.lerp(_vec3C, 1 - Math.exp(-9.5 * dt));
     this.camera.lookAt(
-      this.shipPos.x - sinY * 8,
-      this.shipPos.y + 1.4 + (isOrbit ? Math.sin(this.pitch) * 6 : 0),
-      this.shipPos.z - cosY * 8,
+      this.shipPos.x + _vec3B.x * 16,
+      this.shipPos.y + 1.1 + _vec3B.y * 16,
+      this.shipPos.z + _vec3B.z * 16,
     );
   }
 
@@ -9348,16 +9591,25 @@ export class AstroVoxEngine {
     const localYaw = this.yaw - ctx.yaw;
     const sinL = Math.sin(localYaw);
     const cosL = Math.cos(localYaw);
-    const moveF =
+    const gp = this.gamepad.state;
+    const moveF = THREE.MathUtils.clamp(
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
-      this.touchMoveZ;
-    const moveS =
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) +
+        this.touchMoveZ +
+        gp.moveForward,
+      -1,
+      1,
+    );
+    const moveS = THREE.MathUtils.clamp(
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
-      this.touchMoveX;
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
+        this.touchMoveX +
+        gp.moveX,
+      -1,
+      1,
+    );
 
-    const speed = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 5.2 : 3.6;
+    const speed = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.boostHeld ? 5.2 : 3.6;
     let wishX = -sinL * moveF + cosL * moveS;
     let wishZ = -cosL * moveF - sinL * moveS;
     const len = Math.hypot(wishX, wishZ);
@@ -9369,7 +9621,7 @@ export class AstroVoxEngine {
     this.shipLocalVel.x = THREE.MathUtils.damp(this.shipLocalVel.x, wishX * speed, 14, dt);
     this.shipLocalVel.z = THREE.MathUtils.damp(this.shipLocalVel.z, wishZ * speed, 14, dt);
 
-    if ((this.jumpBufferTimer > 0 || this.keys.has('Space')) && this.shipOnGround) {
+    if ((this.jumpBufferTimer > 0 || this.keys.has('Space') || gp.jumpHeld) && this.shipOnGround) {
       this.shipLocalVel.y = 6.2;
       this.shipOnGround = false;
       this.jumpBufferTimer = 0;
@@ -9501,7 +9753,9 @@ export class AstroVoxEngine {
     if (this.playfield === 'orbit') {
       this.currentTarget = null;
       this.highlightBox.visible = false;
-      const mining = !this.getSelectedHotbarWeapon() && (this.mouseMiningHeld || this.touchMiningHeld);
+      const mining =
+        !this.getSelectedHotbarWeapon() &&
+        (this.mouseMiningHeld || this.touchMiningHeld || this.gamepadMiningHeld);
       if (mining && this.orbitalSpace) {
         this.camera.getWorldDirection(_vec3A);
         let hitAst = null as (typeof this.orbitalSpace.asteroids)[number] | null;
@@ -9564,7 +9818,10 @@ export class AstroVoxEngine {
       this.highlightBox.visible = false;
     }
 
-    const mining = !this.getSelectedHotbarWeapon() && (this.mouseMiningHeld || this.touchMiningHeld) && !this.inShip;
+    const mining =
+      !this.getSelectedHotbarWeapon() &&
+      (this.mouseMiningHeld || this.touchMiningHeld || this.gamepadMiningHeld) &&
+      !this.inShip;
     if (mining && this.currentTarget) {
       const hit = this.currentTarget;
       const key = `${hit.x},${hit.y},${hit.z}`;
@@ -11984,6 +12241,18 @@ export class AstroVoxEngine {
       altitude: isOrbit ? Math.round(120 + this.playerPos.y) : Math.max(0, Math.round(this.playerPos.y - 11)),
       coords: [Math.round(this.playerPos.x), Math.round(this.playerPos.y), Math.round(this.playerPos.z)],
       yaw: this.yaw,
+      shipPitchDeg: Math.round(
+        THREE.MathUtils.radToDeg(this.pilotingRemoteShipId ? this.remoteShipPitch : this.shipPitch),
+      ),
+      shipRollDeg: Math.round(
+        THREE.MathUtils.radToDeg(this.pilotingRemoteShipId ? this.remoteShipRoll : this.shipRoll),
+      ),
+      shipSpeed: Math.round(
+        (this.pilotingRemoteShipId ? this.remoteShipVel : this.shipVel).length(),
+      ),
+      invertShipPitchY: this.invertShipPitchY,
+      gamepadConnected: this.gamepad.state.connected,
+      gamepadName: this.gamepad.state.name,
       selectedSlot: this.selectedSlot,
       hotbar: [...this.hotbar],
       inventorySlots: cloneSlots(this.slots),
@@ -12079,6 +12348,8 @@ export class AstroVoxEngine {
         );
       }
     }
+
+    this.updateGamepadInput(dt);
 
     if (this.phase === 'title') {
       this.titleAngle += dt * 0.14;
