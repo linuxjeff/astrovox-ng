@@ -92,6 +92,67 @@ export function addItemToSlots(
 }
 
 /**
+ * Add items into a player's 36-slot inventory (0..HOTBAR_SIZE-1 = hotbar, HOTBAR_SIZE..end = backpack).
+ * Only occupies empty hotbar slots if the backpack has no remaining space:
+ *  1. Partial matching stacks in backpack
+ *  2. Partial matching stacks already placed on hotbar (tops up without using new hotbar slots)
+ *  3. Empty slots in backpack
+ *  4. Empty slots in hotbar (overflow only when backpack is completely full)
+ */
+export function addItemToPlayerInventory(
+  slots: MaybeInventorySlot[],
+  itemId: InventoryItemId,
+  amount: number,
+): number {
+  let remaining = Math.floor(amount);
+  if (remaining <= 0) return 0;
+
+  const maxStack = getInventoryItemMeta(itemId).maxStack;
+  const hotbarEnd = Math.min(HOTBAR_SIZE, slots.length);
+  const invEnd = slots.length;
+
+  // Pass 1: partial matching stacks in backpack
+  for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
+    const s = slots[i];
+    if (s && s.itemId === itemId && s.count < maxStack) {
+      const take = Math.min(maxStack - s.count, remaining);
+      s.count += take;
+      remaining -= take;
+    }
+  }
+
+  // Pass 2: partial matching stacks already on hotbar (does not consume empty hotbar slots)
+  for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
+    const s = slots[i];
+    if (s && s.itemId === itemId && s.count < maxStack) {
+      const take = Math.min(maxStack - s.count, remaining);
+      s.count += take;
+      remaining -= take;
+    }
+  }
+
+  // Pass 3: empty slots in backpack
+  for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
+    if (!slots[i]) {
+      const take = Math.min(maxStack, remaining);
+      slots[i] = { itemId, count: take };
+      remaining -= take;
+    }
+  }
+
+  // Pass 4: empty slots in hotbar ONLY when backpack is full
+  for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
+    if (!slots[i]) {
+      const take = Math.min(maxStack, remaining);
+      slots[i] = { itemId, count: take };
+      remaining -= take;
+    }
+  }
+
+  return remaining;
+}
+
+/**
  * Remove up to `amount` of `itemId` from slots (checks `preferredSlot` first when provided).
  * Returns the actual amount removed.
  */

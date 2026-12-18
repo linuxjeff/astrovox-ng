@@ -22,7 +22,7 @@ import {
   getArmorDurabilityPct,
 } from '../game/armor';
 import {
-  addItemToSlots,
+  addItemToPlayerInventory,
   cloneSlots,
   createEmptySlots,
   quickTransferSlot,
@@ -111,7 +111,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     const currentHeld = heldRef.current;
     if (!currentHeld || currentHeld.count <= 0) return;
     const next = cloneSlots(slotsRef.current);
-    addItemToSlots(next, currentHeld.itemId, currentHeld.count, 0, INVENTORY_SIZE);
+    addItemToPlayerInventory(next, currentHeld.itemId, currentHeld.count);
     heldRef.current = null;
     setHeld(null);
     onUpdateSlots(next);
@@ -121,7 +121,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     return () => {
       if (heldRef.current && heldRef.current.count > 0) {
         const next = cloneSlots(slotsRef.current);
-        addItemToSlots(next, heldRef.current.itemId, heldRef.current.count, 0, INVENTORY_SIZE);
+        addItemToPlayerInventory(next, heldRef.current.itemId, heldRef.current.count);
         onUpdateSlots(next);
       }
     };
@@ -236,7 +236,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     const maxStack = getInventoryItemMeta(itemId, weaponsArsenal).maxStack;
     if (e.shiftKey) {
       const next = cloneSlots(slots);
-      addItemToSlots(next, itemId, maxStack, 0, INVENTORY_SIZE);
+      addItemToPlayerInventory(next, itemId, maxStack);
       onUpdateSlots(next);
     } else {
       setHeld({ itemId, count: maxStack });

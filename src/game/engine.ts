@@ -123,6 +123,7 @@ import {
 } from './armor';
 import { createVoxelAtlas, VoxelAtlasResources } from './textures';
 import {
+  addItemToPlayerInventory,
   addItemToSlots,
   cloneSlots,
   countItemInSlots,
@@ -2196,12 +2197,12 @@ export class AstroVoxEngine {
       }
     }
     if (this.miningTier >= 1 && countItemInSlots(this.slots, specialToItemId('multitool')) === 0) {
-      addItemToSlots(this.slots, specialToItemId('multitool'), 1, 0, INVENTORY_SIZE);
+      addItemToPlayerInventory(this.slots, specialToItemId('multitool'), 1);
     }
     for (const w of this.weaponsArsenal) {
       const wItem = weaponToItemId(w.id);
       if (countItemInSlots(this.slots, wItem) === 0) {
-        addItemToSlots(this.slots, wItem, 1, 0, INVENTORY_SIZE);
+        addItemToPlayerInventory(this.slots, wItem, 1);
       }
     }
   }
@@ -2273,11 +2274,8 @@ export class AstroVoxEngine {
     const piece = this.armorLoadout[slot];
     if (!piece) return false;
     const itemId = armorToItemId(piece.defId);
-    // Prefer backpack slots first, then hotbar
-    let leftover = addItemToSlots(this.slots, itemId, 1, HOTBAR_SIZE, INVENTORY_SIZE);
-    if (leftover > 0) {
-      leftover = addItemToSlots(this.slots, itemId, 1, 0, HOTBAR_SIZE);
-    }
+    // Prefer backpack slots first, then hotbar only if backpack is full
+    const leftover = addItemToPlayerInventory(this.slots, itemId, 1);
     if (leftover > 0) {
       this.audio.playTierDeny();
       this.showBanner('Inventário cheio! Libere um espaço antes de remover a armadura.');
@@ -2346,7 +2344,7 @@ export class AstroVoxEngine {
   }
 
   private addItem(itemId: InventoryItemId, count: number): number {
-    const leftover = addItemToSlots(this.slots, itemId, count);
+    const leftover = addItemToPlayerInventory(this.slots, itemId, count);
     this.syncDerivedCountsFromSlots();
     return leftover;
   }
@@ -2732,7 +2730,7 @@ export class AstroVoxEngine {
 
     // Verify space in Minecraft 36-slot inventory before charging
     const testSlots = cloneSlots(this.slots);
-    if (addItemToSlots(testSlots, itemId, qty) > 0) {
+    if (addItemToPlayerInventory(testSlots, itemId, qty) > 0) {
       this.audio.playTierDeny();
       this.showBanner('Inventário cheio! Guarde itens em um Baú de Armazenamento antes de comprar.');
       return false;
@@ -2981,11 +2979,8 @@ export class AstroVoxEngine {
     }
     this.weaponsArsenal.unshift(weapon);
     const wItem = weaponToItemId(weapon.id);
-    // Prefer an empty hotbar slot first so looted weapons are immediately accessible, else backpack
-    const remHotbar = addItemToSlots(this.slots, wItem, 1, 0, HOTBAR_SIZE);
-    if (remHotbar > 0) {
-      addItemToSlots(this.slots, wItem, 1, HOTBAR_SIZE, INVENTORY_SIZE);
-    }
+    // Place in backpack first; only overflow into hotbar if backpack is full
+    addItemToPlayerInventory(this.slots, wItem, 1);
     this.syncDerivedCountsFromSlots();
     const cur = this.getEquippedWeapon();
     if (!cur || cur.durability <= 0) {
@@ -4100,7 +4095,7 @@ export class AstroVoxEngine {
         for (const ing of recipe.ingredients) {
           removeItemFromSlots(testSlots, blockToItemId(ing.block), ing.count);
         }
-        if (addItemToSlots(testSlots, outputItem, recipe.outputCount) > 0) {
+        if (addItemToPlayerInventory(testSlots, outputItem, recipe.outputCount) > 0) {
           this.audio.playTierDeny();
           this.showBanner('Inventário cheio! Libere um slot ou guarde itens em um Baú.');
           return false;
@@ -4141,20 +4136,19 @@ export class AstroVoxEngine {
         this.miningCharge = 100;
         const mtItem = specialToItemId('multitool');
         if (countItemInSlots(this.slots, mtItem) === 0) {
-          const emptyHotbar = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && !s);
-          if (emptyHotbar !== -1) {
-            this.slots[emptyHotbar] = { itemId: mtItem, count: 1 };
-            this.selectedSlot = emptyHotbar;
-          } else {
-            this.addItem(mtItem, 1);
-          }
-          this.syncDerivedCountsFromSlots();
+          this.addItem(mtItem, 1);
+        }
+        const mtOnHotbar = this.slots.findIndex((s, i) => i < HOTBAR_SIZE && s?.itemId === mtItem);
+        if (mtOnHotbar !== -1) {
+          this.selectedSlot = mtOnHotbar;
         }
         this.syncToolFromSelectedSlot();
         this.audio.playShipComplete();
         this.showBanner(
           targetTier === 1
-            ? `Multiferramenta Nv. 1 fabricada e colocada na Barra Rápida! Selecione o slot dela (ou Tab) para minerar.`
+            ? mtOnHotbar !== -1
+              ? `Multiferramenta Nv. 1 fabricada e colocada na Barra Rápida! Selecione o slot dela (ou Tab) para minerar.`
+              : `Multiferramenta Nv. 1 fabricada e guardada no Inventário (I)! Coloque-a na Barra Rápida (1–9) para minerar.`
             : `Melhorado: ${MINING_TIERS[targetTier].name}! ${MINING_TIERS[targetTier].unlocks}.`,
         );
       } else if (type === 'weapon') {
@@ -7879,7 +7873,7 @@ export class AstroVoxEngine {
     }
     const seedItem = specialToItemId(def.seedId);
     const testSlots = cloneSlots(this.slots);
-    if (addItemToSlots(testSlots, seedItem, count) > 0) {
+    if (addItemToPlayerInventory(testSlots, seedItem, count) > 0) {
       this.audio.playTierDeny();
       this.showBanner('Inventário cheio! Libere espaço para receber as sementes.');
       return false;
@@ -9927,7 +9921,7 @@ export class AstroVoxEngine {
           const testSlots = cloneSlots(this.slots);
           let allFit = true;
           for (const st of storedStacks) {
-            if (addItemToSlots(testSlots, st.itemId, st.count) > 0) {
+            if (addItemToPlayerInventory(testSlots, st.itemId, st.count) > 0) {
               allFit = false;
               break;
             }

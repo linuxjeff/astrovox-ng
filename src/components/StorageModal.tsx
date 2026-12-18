@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addItemToPlayerInventory,
   addItemToSlots,
   cloneSlots,
   quickTransferSlot,
@@ -75,7 +76,7 @@ export const StorageModal: React.FC<StorageModalProps> = ({
     if (!currentHeld || currentHeld.count <= 0) return;
     const nextPlayer = cloneSlots(playerRef.current);
     const nextStorage = cloneSlots(storageRef.current.slots);
-    const rem = addItemToSlots(nextPlayer, currentHeld.itemId, currentHeld.count, 0, INVENTORY_SIZE);
+    const rem = addItemToPlayerInventory(nextPlayer, currentHeld.itemId, currentHeld.count);
     if (rem > 0) {
       addItemToSlots(nextStorage, currentHeld.itemId, rem, 0, STORAGE_SLOT_COUNT);
     }
@@ -89,12 +90,10 @@ export const StorageModal: React.FC<StorageModalProps> = ({
       if (heldRef.current && heldRef.current.count > 0) {
         const nextPlayer = cloneSlots(playerRef.current);
         const nextStorage = cloneSlots(storageRef.current.slots);
-        const rem = addItemToSlots(
+        const rem = addItemToPlayerInventory(
           nextPlayer,
           heldRef.current.itemId,
           heldRef.current.count,
-          0,
-          INVENTORY_SIZE,
         );
         if (rem > 0) {
           addItemToSlots(nextStorage, heldRef.current.itemId, rem, 0, STORAGE_SLOT_COUNT);
@@ -126,9 +125,17 @@ export const StorageModal: React.FC<StorageModalProps> = ({
     // Shift+Click: instant transfer between Chest <-> Player Inventory
     if (!isRightClick && e.shiftKey) {
       if (!current) return;
-      const moved = quickTransferSlot(targetArr, idx, otherArr, 0, otherArr.length);
-      if (moved) {
-        onUpdateBoth(storage.key, nextStorage, nextPlayer);
+      if (container === 'storage') {
+        const leftover = addItemToPlayerInventory(nextPlayer, current.itemId, current.count);
+        if (leftover !== current.count) {
+          nextStorage[idx] = leftover > 0 ? { itemId: current.itemId, count: leftover } : null;
+          onUpdateBoth(storage.key, nextStorage, nextPlayer);
+        }
+      } else {
+        const moved = quickTransferSlot(targetArr, idx, otherArr, 0, otherArr.length);
+        if (moved) {
+          onUpdateBoth(storage.key, nextStorage, nextPlayer);
+        }
       }
       return;
     }
