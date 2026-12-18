@@ -9,7 +9,11 @@
   "scripts": {
     "start": "electron .",
     "pack:linux-dir": "electron-builder --linux dir --x64",
-    "pack:win": "electron-builder --win nsis --x64"
+    "pack:linux-appimage": "electron-builder --linux AppImage --x64",
+    "pack:linux": "electron-builder --linux dir AppImage --x64",
+    "pack:win-nsis": "electron-builder --win nsis --x64",
+    "pack:win-portable": "electron-builder --win portable --x64",
+    "pack:win": "electron-builder --win nsis portable --x64"
   },
   "devDependencies": {
     "electron": "^35.1.5",
@@ -35,6 +39,12 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "icon.ico"
@@ -49,17 +59,30 @@
       "uninstallDisplayName": "ASTROVOX",
       "artifactName": "ASTROVOX-v${version}-windows-x64-setup.${ext}"
     },
+    "portable": {
+      "artifactName": "ASTROVOX-v${version}-windows-x64-portable.${ext}"
+    },
     "linux": {
       "executableName": "astrovox",
       "category": "Game",
+      "icon": "icon.png",
       "target": [
         {
           "target": "dir",
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
         }
       ]
+    },
+    "appImage": {
+      "artifactName": "ASTROVOX-v${version}-linux-x86_64.${ext}"
     }
   }
 }

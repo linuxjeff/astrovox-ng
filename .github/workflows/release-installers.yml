@@ -1,4 +1,4 @@
-name: Build & Release Desktop Installers (Debian 13, Ubuntu 26.04, Windows)
+name: Build & Release Desktop Installers (Linux .deb & AppImage, Windows Setup & Portable)
 
 on:
   push:
@@ -102,20 +102,28 @@ jobs:
             cat RELEASE_CHANGELOG.md
             echo ""
             echo "### Downloads"
+            echo "- **Linux AppImage (Universal · x86_64 · sem instalação):** \`ASTROVOX-${RELEASE_TAG}-linux-x86_64.AppImage\`"
             echo "- **Debian 13 (Trixie · amd64):** \`ASTROVOX-${RELEASE_TAG}-debian13-amd64.deb\`"
             echo "- **Ubuntu 26.04 LTS (Resolute · amd64):** \`ASTROVOX-${RELEASE_TAG}-ubuntu26.04-amd64.deb\`"
             echo "- **Windows (x64 · Instalador NSIS):** \`ASTROVOX-${RELEASE_TAG}-windows-x64-setup.exe\`"
+            echo "- **Windows (x64 · Portable · sem instalação):** \`ASTROVOX-${RELEASE_TAG}-windows-x64-portable.exe\`"
             echo "- **Verificação de integridade:** \`SHA256SUMS-linux.txt\` e \`SHA256SUMS-windows.txt\`"
             echo ""
-            echo "### Como Instalar"
-            echo "- **Debian 13 / Ubuntu 26.04:**"
+            echo "### Como Executar / Instalar"
+            echo "- **Linux AppImage (qualquer distribuição):**"
+            echo '  ```bash'
+            echo "  chmod +x ASTROVOX-${RELEASE_TAG}-linux-x86_64.AppImage"
+            echo "  ./ASTROVOX-${RELEASE_TAG}-linux-x86_64.AppImage"
+            echo '  ```'
+            echo "- **Debian 13 / Ubuntu 26.04 (.deb):**"
             echo '  ```bash'
             echo "  sudo apt install ./ASTROVOX-${RELEASE_TAG}-debian13-amd64.deb"
             echo "  # ou no Ubuntu 26.04:"
             echo "  sudo apt install ./ASTROVOX-${RELEASE_TAG}-ubuntu26.04-amd64.deb"
             echo '  ```'
             echo "  Depois abra **ASTROVOX** pelo menu de aplicativos ou execute \`astrovox\` no terminal (\`F11\` alterna tela cheia)."
-            echo "- **Windows:** Execute \`ASTROVOX-${RELEASE_TAG}-windows-x64-setup.exe\` e siga o assistente de instalação."
+            echo "- **Windows (Instalador):** Execute \`ASTROVOX-${RELEASE_TAG}-windows-x64-setup.exe\` e siga o assistente de instalação."
+            echo "- **Windows (Portable):** Execute \`ASTROVOX-${RELEASE_TAG}-windows-x64-portable.exe\` diretamente (sem instalar; os saves ficam na pasta \`ASTROVOX-data\` ao lado do executável)."
           } > RELEASE_NOTES.md
 
       - name: Create or update GitHub Release
@@ -127,7 +135,7 @@ jobs:
           body_path: RELEASE_NOTES.md
 
   build-linux:
-    name: Build & Publish Debian 13 & Ubuntu 26.04 (.deb)
+    name: Build & Publish Linux (.deb & AppImage)
     needs: prepare-release
     runs-on: ubuntu-latest
     permissions:
@@ -159,7 +167,7 @@ jobs:
           rsvg-convert -w 512 -h 512 electron/icon.svg -o electron/icon.png
           rsvg-convert -w 256 -h 256 electron/icon.svg -o electron/icon-256.png
 
-      - name: Prepare Electron app & build unpacked Linux x64 binary
+      - name: Prepare Electron app & build Linux unpacked binary + AppImage
         env:
           APP_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
@@ -169,7 +177,7 @@ jobs:
           cd electron
           npm version "$APP_VERSION" --no-git-tag-version --allow-same-version
           npm install --no-audit --no-fund
-          npx electron-builder --linux dir --x64
+          npx electron-builder --linux dir AppImage --x64
 
       - name: Package Debian 13 (Trixie) & Ubuntu 26.04 (Resolute) .deb installers
         env:
@@ -274,10 +282,20 @@ jobs:
           build_deb "debian13" "Debian 13 Trixie" "$COMMON_T64_DEPS"
           build_deb "ubuntu26.04" "Ubuntu 26.04 LTS Resolute" "$COMMON_T64_DEPS"
 
-          (cd out-deb && sha256sum *.deb > SHA256SUMS-linux.txt)
+          APPIMAGE_SRC="$(find electron/release -maxdepth 1 -type f -name '*.AppImage' | head -n 1)"
+          if [ -z "$APPIMAGE_SRC" ]; then
+            echo "Erro: arquivo .AppImage não encontrado em electron/release!"
+            ls -la electron/release
+            exit 1
+          fi
+          APPIMAGE_OUT="out-deb/ASTROVOX-v${APP_VERSION}-linux-x86_64.AppImage"
+          cp -f "$APPIMAGE_SRC" "$APPIMAGE_OUT"
+          chmod 0755 "$APPIMAGE_OUT"
+
+          (cd out-deb && sha256sum *.deb *.AppImage > SHA256SUMS-linux.txt)
           ls -lh out-deb/
 
-      - name: Upload Linux .deb installers directly to GitHub Release
+      - name: Upload Linux .deb & AppImage directly to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ needs.prepare-release.outputs.version }}
@@ -288,11 +306,12 @@ jobs:
           gh release upload "$RELEASE_TAG" \
             "out-deb/ASTROVOX-v${APP_VERSION}-debian13-amd64.deb" \
             "out-deb/ASTROVOX-v${APP_VERSION}-ubuntu26.04-amd64.deb" \
+            "out-deb/ASTROVOX-v${APP_VERSION}-linux-x86_64.AppImage" \
             "out-deb/SHA256SUMS-linux.txt" \
             --clobber
 
   build-windows:
-    name: Build & Publish Windows x64 Installer (.exe)
+    name: Build & Publish Windows x64 (Setup & Portable .exe)
     needs: prepare-release
     runs-on: windows-latest
     permissions:
@@ -333,7 +352,7 @@ jobs:
           magick -background none electron/icon.svg -define icon:auto-resize=256,128,64,48,32,16 electron/icon.ico
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Windows NSIS Setup Installer (.exe)
+      - name: Build Windows NSIS Setup & Portable (.exe)
         env:
           APP_VERSION: ${{ needs.prepare-release.outputs.version }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -348,20 +367,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm install --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx electron-builder --win nsis --x64
+          npx electron-builder --win nsis portable --x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           New-Item -ItemType Directory -Force -Path out-win | Out-Null
-          $exe = Get-ChildItem -Path electron/release -Filter "*.exe" | Where-Object { $_.Name -notlike "*blockmap*" } | Select-Object -First 1
-          if (-not $exe) { throw "Windows installer .exe not found!" }
-          $outName = "ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe"
-          $outPath = "out-win/$outName"
-          Copy-Item -Force $exe.FullName $outPath
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $outPath).Hash.ToLower()
-          "$hash  $outName" | Set-Content -Encoding utf8 -Path "out-win/SHA256SUMS-windows.txt"
+
+          $setupName = "ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe"
+          $portableName = "ASTROVOX-v$env:APP_VERSION-windows-x64-portable.exe"
+          $setupSrc = Get-ChildItem -Path electron/release -Filter "*setup*.exe" | Where-Object { $_.Name -notlike "*blockmap*" } | Select-Object -First 1
+          $portableSrc = Get-ChildItem -Path electron/release -Filter "*portable*.exe" | Where-Object { $_.Name -notlike "*blockmap*" } | Select-Object -First 1
+          if (-not $setupSrc) { throw "Windows NSIS setup .exe not found in electron/release!" }
+          if (-not $portableSrc) { throw "Windows portable .exe not found in electron/release!" }
+
+          $setupOut = "out-win/$setupName"
+          $portableOut = "out-win/$portableName"
+          Copy-Item -Force $setupSrc.FullName $setupOut
+          Copy-Item -Force $portableSrc.FullName $portableOut
+
+          $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupOut).Hash.ToLower()
+          $portableHash = (Get-FileHash -Algorithm SHA256 -Path $portableOut).Hash.ToLower()
+          @(
+            "$setupHash  $setupName",
+            "$portableHash  $portableName"
+          ) | Set-Content -Encoding utf8 -Path "out-win/SHA256SUMS-windows.txt"
           Get-ChildItem out-win
 
-      - name: Upload Windows .exe installer directly to GitHub Release
+      - name: Upload Windows Setup & Portable .exe directly to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ needs.prepare-release.outputs.version }}
@@ -371,6 +402,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           gh release upload "$env:RELEASE_TAG" `
             "out-win/ASTROVOX-v$env:APP_VERSION-windows-x64-setup.exe" `
+            "out-win/ASTROVOX-v$env:APP_VERSION-windows-x64-portable.exe" `
             "out-win/SHA256SUMS-windows.txt" `
             --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

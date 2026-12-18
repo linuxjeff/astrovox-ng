@@ -196,7 +196,7 @@ function buildBadgesBlock(m) {
     `![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-${m.starCount}_estrelas-f59e0b?style=for-the-badge)`,
     `![Missões](https://img.shields.io/badge/miss%C3%B5es-${m.missionCount}_tipos-10b981?style=for-the-badge)`,
     `![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge)`,
-    `![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)`,
+    `![Desktop](https://img.shields.io/badge/desktop-Linux_AppImage_%7C_.deb_%7C_Win_Setup_%26_Portable-64748b?style=for-the-badge)`,
   ].join(' ');
 }
 
@@ -274,7 +274,7 @@ function buildReleaseEntry(tag, dateStr, changelogLines) {
   return [
     `### ${tag} — ${dateStr}`,
     ...bullets,
-    `- **Instaladores Desktop:** \`ASTROVOX-${tag}-debian13-amd64.deb\` · \`ASTROVOX-${tag}-ubuntu26.04-amd64.deb\` · \`ASTROVOX-${tag}-windows-x64-setup.exe\``,
+    `- **Instaladores & Portáteis Desktop:** \`ASTROVOX-${tag}-linux-x86_64.AppImage\` · \`ASTROVOX-${tag}-debian13-amd64.deb\` · \`ASTROVOX-${tag}-ubuntu26.04-amd64.deb\` · \`ASTROVOX-${tag}-windows-x64-setup.exe\` · \`ASTROVOX-${tag}-windows-x64-portable.exe\``,
   ].join('\n');
 }
 

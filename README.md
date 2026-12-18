@@ -3,7 +3,7 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 # ASTROVOX NG
 
 <!-- AUTO-BADGES:START -->
-![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge) ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-22c55e?style=for-the-badge) ![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Debian_%7C_Ubuntu_%7C_Windows-64748b?style=for-the-badge)
+![Feito com IA](https://img.shields.io/badge/desenvolvimento-Feito_com_aux%C3%ADlio_de_IA-06b6d4?style=for-the-badge) ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-22c55e?style=for-the-badge) ![Versão](https://img.shields.io/badge/vers%C3%A3o-v1.2.1-38bdf8?style=for-the-badge) ![Estrelas](https://img.shields.io/badge/gal%C3%A1xia-1024_estrelas-f59e0b?style=for-the-badge) ![Missões](https://img.shields.io/badge/miss%C3%B5es-80_tipos-10b981?style=for-the-badge) ![Multiplayer](https://img.shields.io/badge/co--op-WebSocket_Online-a855f7?style=for-the-badge) ![Desktop](https://img.shields.io/badge/desktop-Linux_AppImage_%7C_.deb_%7C_Win_Setup_%26_Portable-64748b?style=for-the-badge)
 <!-- AUTO-BADGES:END -->
 
 > **Transparência de Desenvolvimento:** Este jogo é **feito com auxílio de Inteligência Artificial (IA)** — mecânicas, código, balanceamento e documentação são construídos e evoluídos com apoio de IA.
@@ -381,7 +381,7 @@ Sempre que uma nova mecânica for adicionada ao **ASTROVOX NG**, a revisão do e
 
 - **Frontend 3D:** React 19 + TypeScript + Tailwind CSS v4 + Three.js + Lucide Icons
 - **Backend & Multiplayer:** Node.js + Express + WebSocket (`ws`)
-- **Desktop Packaging:** Electron + `electron-builder` (`.deb` para Debian 13 & Ubuntu 26.04 e instalador NSIS `.exe` para Windows x64)
+- **Desktop Packaging:** Electron + `electron-builder` (`.AppImage` universal para Linux, `.deb` para Debian 13 & Ubuntu 26.04, instalador NSIS `.exe` e versão **Portable `.exe`** para Windows x64)
 
 <!-- AUTO-MODULES:START -->
 ### Módulos do Motor (`src/game/`)
@@ -431,11 +431,13 @@ npm run build
 npm start
 ```
 
-### Instaladores Desktop (Linux & Windows)
-Os instaladores são construídos automaticamente pelo GitHub Actions (`.github/workflows/release-installers.yml`) a cada push na `main`/`master` ou tag `v*`:
+### Instaladores & Portáteis Desktop (Linux & Windows)
+Os pacotes são construídos automaticamente pelo GitHub Actions (`.github/workflows/release-installers.yml`) a cada push na `main`/`master` ou tag `v*`:
+- **Linux AppImage (Universal · x86_64 · sem instalação):** `chmod +x ASTROVOX-vX.Y.Z-linux-x86_64.AppImage && ./ASTROVOX-vX.Y.Z-linux-x86_64.AppImage`
 - **Debian 13 (Trixie · amd64):** `sudo apt install ./ASTROVOX-vX.Y.Z-debian13-amd64.deb`
 - **Ubuntu 26.04 LTS (Resolute · amd64):** `sudo apt install ./ASTROVOX-vX.Y.Z-ubuntu26.04-amd64.deb`
-- **Windows (x64):** Execute `ASTROVOX-vX.Y.Z-windows-x64-setup.exe`
+- **Windows (x64 · Instalador):** Execute `ASTROVOX-vX.Y.Z-windows-x64-setup.exe`
+- **Windows (x64 · Portable · sem instalação):** Execute `ASTROVOX-vX.Y.Z-windows-x64-portable.exe` diretamente (os saves ficam na pasta `ASTROVOX-data` ao lado do executável)
 
 ---
 
@@ -485,8 +487,9 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
 - **Ecossistema das 5 Bolhas Interdependentes (`Y`):** 11 conexões de sinergia e balanceamento cruzado entre Sobrevivência/Fazendinha, Indústria/Energia, Combate/Armas, Diplomacia/Economia NMS e Naves/1.024 Estrelas + Buracos Negros.
 - **Fazendinha Completa (Stardew Valley `U`):** 10 culturas com rebrota e estrelas, 4 estações, clima dinâmico, 4 animais 3D, Enxada/Regador, Aspersores 3×3 e 5×5, Espantalhos, Barris Artesanais e Caixa de Expedição.
 - **Água Física (Minecraft) & Menu de Volume:** Propagação de água com nascentes infinitas 2×2, baldes/garrafas e mixer independente de volume Master, Música e Efeitos.
+- **Versões Portáteis Desktop (Linux AppImage & Windows Portable):** Adicionados pacotes sem instalação `ASTROVOX-v1.2.1-linux-x86_64.AppImage` (com detecção automática de Wayland/sandbox) e `ASTROVOX-v1.2.1-windows-x64-portable.exe` (saves salvos localmente em `ASTROVOX-data` ao lado do executável).
 - **Licença MIT & Sincronização GitHub sem Conflitos:** Repositório licenciado sob MIT (`LICENSE`) e pipeline ajustada para publicar tags e instaladores sem sobrescrever `README.md` em `main`.
-- **Instaladores Desktop:** `ASTROVOX-v1.2.1-debian13-amd64.deb` · `ASTROVOX-v1.2.1-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.2.1-windows-x64-setup.exe`
+- **Instaladores & Portáteis Desktop:** `ASTROVOX-v1.2.1-linux-x86_64.AppImage` · `ASTROVOX-v1.2.1-debian13-amd64.deb` · `ASTROVOX-v1.2.1-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.2.1-windows-x64-setup.exe` · `ASTROVOX-v1.2.1-windows-x64-portable.exe`
 
 ### v1.1.0 — 2026-12-17
 - feat: add automated release workflow, semantic versioning, and multiplayer ship systems (`169e0e5`)

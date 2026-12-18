@@ -19,6 +19,25 @@ protocol.registerSchemesAsPrivileged([
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-webgl');
 
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  if (process.env.APPIMAGE) {
+    // Avoid Ubuntu 24.04+/Debian AppArmor unprivileged userns sandbox errors on AppImage launch
+    app.commandLine.appendSwitch('no-sandbox');
+  }
+}
+
+// Keep saves alongside the executable when launched from Windows Portable (.exe)
+if (process.env.PORTABLE_EXECUTABLE_DIR) {
+  try {
+    const portableDataDir = path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'ASTROVOX-data');
+    fs.mkdirSync(portableDataDir, { recursive: true });
+    app.setPath('userData', portableDataDir);
+  } catch {
+    // Fall back to default userData directory if launched from a read-only folder
+  }
+}
+
 function resolveDistDir() {
   const packagedDist = path.join(__dirname, 'dist');
   if (fs.existsSync(packagedDist)) {
