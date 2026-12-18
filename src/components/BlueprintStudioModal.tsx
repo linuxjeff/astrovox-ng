@@ -2,8 +2,13 @@ import React, { useState } from 'react';
 import { Layers, Plus, Rocket, Sparkles, Trash2, Wrench, X } from 'lucide-react';
 import {
   BLOCK_DEFS,
+  BLUEPRINT_CLASS_META,
+  BLUEPRINT_CLASS_ORDER,
+  BlueprintCategory,
+  BLUEPRINTS,
   CustomBlueprint,
   GameMode,
+  getBlueprintCategory,
   NearbyBuildableShip,
   SHIP_CLASS_SPECS,
   ShipSummaryHud,
@@ -35,8 +40,11 @@ export const BlueprintStudioModal: React.FC<BlueprintStudioModalProps> = ({
   onClose,
 }) => {
   const [name, setName] = useState('');
+  const [libraryTab, setLibraryTab] = useState<'factory' | 'custom'>('factory');
+  const [classFilter, setClassFilter] = useState<BlueprintCategory>('hover');
   const isCreative = gameMode === 'creative';
   const hasShipToCapture = Boolean(activeShip || nearbyBuildableShip);
+  const factoryClassBlueprints = BLUEPRINTS.filter((bp) => getBlueprintCategory(bp) === classFilter);
 
   const handleSaveShip = () => {
     onSaveActiveShip(name || (activeShip?.shipClass === 'large' ? 'Nave Grande Custom' : 'Nave Pequena Custom'));
@@ -131,18 +139,147 @@ export const BlueprintStudioModal: React.FC<BlueprintStudioModalProps> = ({
             </div>
           </div>
 
-          {/* Saved Custom Blueprints Library */}
-          <div>
-            <div className="flex items-center justify-between mb-2.5">
-              <h3 className="text-xs font-semibold text-slate-300">
-                Seus Blueprints Salvos ({customBlueprints.length})
-              </h3>
+          {/* Library Switcher: 20 Factory Blueprints (5 per Class) & Custom Saved */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 bg-[#0b1222] border border-slate-800 rounded-lg p-1">
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab('factory')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                    libraryTab === 'factory'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Catálogo de Fábrica ({BLUEPRINTS.length} · 5/classe)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab('custom')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                    libraryTab === 'custom'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Meus Blueprints ({customBlueprints.length})
+                </button>
+              </div>
               <span className="text-[11px] text-slate-500">
                 Compartilhados entre Criativo e Sobrevivência
               </span>
             </div>
 
-            {customBlueprints.length === 0 ? (
+            {libraryTab === 'factory' ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {BLUEPRINT_CLASS_ORDER.map((cat) => {
+                    const meta = BLUEPRINT_CLASS_META[cat];
+                    const count = BLUEPRINTS.filter((b) => getBlueprintCategory(b) === cat).length;
+                    const active = classFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setClassFilter(cat)}
+                        className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-slate-800/90 text-white'
+                            : 'bg-[#0b1222] border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                        style={active ? { borderColor: meta.accentColor } : undefined}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: meta.accentColor }}
+                            />
+                            {meta.shortLabel}
+                          </span>
+                          <span className="font-mono-num text-[10px] opacity-80">{count}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-slate-400">
+                  {BLUEPRINT_CLASS_META[classFilter].description}
+                </p>
+
+                <div className="space-y-2.5">
+                  {factoryClassBlueprints.map((bp) => {
+                    const canAfford =
+                      isCreative || bp.cost.every((c) => (inventory[c.block] || 0) >= c.count);
+                    const catMeta = BLUEPRINT_CLASS_META[getBlueprintCategory(bp)];
+                    return (
+                      <div
+                        key={bp.id}
+                        className="p-3.5 rounded-lg bg-[#0f172a] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {bp.shipClass ? (
+                              <Rocket className="w-4 h-4 shrink-0" style={{ color: catMeta.accentColor }} />
+                            ) : (
+                              <Layers className="w-4 h-4 shrink-0" style={{ color: catMeta.accentColor }} />
+                            )}
+                            <span className="text-sm font-semibold text-slate-100 truncate">
+                              {bp.name}
+                            </span>
+                            {bp.roleTag && (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-900 border text-[10px] font-bold"
+                                style={{ borderColor: `${catMeta.accentColor}66`, color: catMeta.accentColor }}
+                              >
+                                {bp.roleTag}
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono-num text-slate-300">
+                              {bp.blocks.length} blocos
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 mt-1">{bp.description}</p>
+                          <div className="flex flex-wrap gap-2.5 mt-2 text-[11px] font-mono-num">
+                            {bp.cost.slice(0, 8).map((c) => {
+                              const have = inventory[c.block] || 0;
+                              const ok = isCreative || have >= c.count;
+                              return (
+                                <span
+                                  key={c.block}
+                                  className={ok ? 'text-emerald-400' : 'text-rose-400'}
+                                >
+                                  {BLOCK_DEFS[c.block]?.shortName || 'Bloco'}:{' '}
+                                  {isCreative ? `×${c.count}` : `${have}/${c.count}`}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => {
+                            onDeployBlueprint(bp.id);
+                            onClose();
+                          }}
+                          className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
+                            canAfford
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {isCreative ? 'Posicionar Grátis' : bp.shipClass ? 'Posicionar Chassi' : 'Construir'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : customBlueprints.length === 0 ? (
               <div className="p-6 rounded-xl bg-[#0b1222] border border-slate-800 text-center space-y-1.5">
                 <Wrench className="w-6 h-6 text-slate-500 mx-auto" />
                 <p className="text-xs text-slate-300 font-medium">

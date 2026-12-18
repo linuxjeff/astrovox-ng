@@ -64,10 +64,14 @@ export interface CrossBubbleBonuses {
   // Bolha 2 (Energia) -> Bolha 3 (Combate/Reparos)
   powerRepairDiscountMult: number; // 0.75 (-25% repair cost) when base >= 20kW
 
-  // Bolha 5 (Galáxia/Economia Estelar) -> Bolha 1 (Fazenda) & Bolha 3 (Loot)
+  // Bolha 5 (Galáxia/Economia Estelar & Buracos Negros) -> Bolha 1 (Fazenda), Bolha 2 (Fusão/Solar) & Bolha 3 (Loot)
   starEconomyFarmSellMult: number; // +25% in Commercial stars, +18% in Scientific stars
   starEconomyFarmLabel: string;
-  galaxyLootRarityBoost: number; // +0.0..+0.25 weapon rarity boost in deeper star systems
+  galaxyLootRarityBoost: number; // +0.0..+0.40 weapon rarity boost (deep systems + Black Hole singularity)
+  blackHoleActive: boolean;
+  blackHoleSolarMult: number; // 0.45 in Black Hole systems (no normal sun), 1.0 elsewhere
+  blackHoleReactorMult: number; // 1.35 (+35% Fission/Fusion power) in Black Hole systems
+  blackHoleLootRarityBonus: number; // +0.25 extra rarity boost in Black Hole systems
 }
 
 export interface EcosystemSnapshot {
@@ -176,12 +180,12 @@ export const BUBBLE_DEFS: Record<BubbleId, BubbleDefinition> = {
     factionPatron: 'Consórcio Mercante Orion (CMO)',
     mechanics: [
       'Naves Modulares (HV, SV Orbital e CV Capital) com Interiores Andáveis',
-      '1.024 Sistemas Estelares em 7 Setores Galácticos (M)',
-      'Estações Orbitais, Asteroides e Bases Móveis com Estufa a bordo',
-      'Tripulação Multiplayer Co-op online sincronizada',
+      '1.024 Sistemas Estelares em 7 Setores Galácticos + Buracos Negros raros (M)',
+      'Saltos de Minhoca Gravitacionais (1 Comb. Salto) através de Singularidades',
+      'Estações Orbitais, Asteroides, Bases Móveis e Tripulação Multiplayer Co-op',
     ],
     summary:
-      'Expande todas as bolhas para escala galáctica: leva produtos artesanais a estrelas Comerciais (+25% preço), abre rotas NMS, dá acesso a armas Lendárias em setores profundos e minérios raros. Depende da Indústria (Bolha 2) e Combate (Bolha 3).',
+      'Expande todas as bolhas para escala galáctica: leva safras a estrelas Comerciais (+25%), usa Buracos Negros como túneis de minhoca econômicos (+35% Fissão/Fusão, +25% raridade Lendária, Solar a 45%) e abre rotas NMS. Depende da Indústria (Bolha 2) e Combate (Bolha 3).',
   },
 };
 
@@ -213,6 +217,7 @@ export interface EcosystemEvalInput {
   visitedSystemsCount: number;
   currentSystemEconomy: StarEconomyId;
   currentSystemDistanceLy: number;
+  inBlackHoleSystem: boolean;
 }
 
 function clamp01(v: number): number {
@@ -275,8 +280,14 @@ export function computeCrossBubbleBonuses(input: EcosystemEvalInput): CrossBubbl
     starEconomyFarmLabel = 'Alta Tecnologia (+10% produtos orgânicos)';
   }
 
+  const blackHoleActive = Boolean(input.inBlackHoleSystem);
+  const blackHoleSolarMult = blackHoleActive ? 0.45 : 1.0;
+  const blackHoleReactorMult = blackHoleActive ? 1.35 : 1.0;
+  const blackHoleLootRarityBonus = blackHoleActive ? 0.25 : 0.0;
+
+  const baseDistBoost = Math.min(0.25, Math.max(0, input.currentSystemDistanceLy / 360) * 0.25);
   const galaxyLootRarityBoost = Number(
-    Math.min(0.25, Math.max(0, input.currentSystemDistanceLy / 360) * 0.25).toFixed(2),
+    Math.min(0.4, baseDistBoost + blackHoleLootRarityBonus).toFixed(2),
   );
 
   return {
@@ -297,6 +308,10 @@ export function computeCrossBubbleBonuses(input: EcosystemEvalInput): CrossBubbl
     starEconomyFarmSellMult,
     starEconomyFarmLabel,
     galaxyLootRarityBoost,
+    blackHoleActive,
+    blackHoleSolarMult,
+    blackHoleReactorMult,
+    blackHoleLootRarityBonus,
   };
 }
 
@@ -530,6 +545,18 @@ export function buildEcosystemSnapshot(input: EcosystemEvalInput): EcosystemSnap
       liveValue: `${input.unlockedTechsCount}/13 Tecnologias Desbloqueadas`,
       active: input.unlockedTechsCount > 0,
     },
+    {
+      id: 'blackhole_singularity',
+      from: 'ships_galaxy',
+      to: 'industry_power',
+      title: 'Buracos Negros → Fusão (+35%), Saque Lendário (+25%) & Minhoca',
+      mechanism:
+        'Sistemas de Buraco Negro reduzem Solar (45%), mas turbinam Reatores de Fissão/Fusão (+35% kW), somam +25% sorte Lendária em armas e liberam Salto de Minhoca por apenas 1 Comb. Salto!',
+      liveValue: bonuses.blackHoleActive
+        ? 'Singularidade Ativa! (+35% Fissão/Fusão · +25% Raridade)'
+        : 'Inativo (salte a um Buraco Negro BH em M)',
+      active: bonuses.blackHoleActive,
+    },
   ];
 
   const activeLinksCount = links.filter((l) => l.active).length;
@@ -576,5 +603,6 @@ export function createDefaultEcosystemSnapshot(): EcosystemSnapshot {
     visitedSystemsCount: 1,
     currentSystemEconomy: 'trading',
     currentSystemDistanceLy: 0,
+    inBlackHoleSystem: false,
   });
 }

@@ -816,6 +816,7 @@ export class AstroVoxEngine {
       QUALITY_SETTINGS[this.quality].starCount,
       pCfg.ringPlanetColor,
       pCfg.ringColor,
+      Boolean(STAR_SYSTEMS[pCfg.systemId]?.isBlackHole),
     );
     this.scene.add(this.sky.group);
 
@@ -1649,6 +1650,7 @@ export class AstroVoxEngine {
           QUALITY_SETTINGS[this.quality].starCount,
           cfg.ringPlanetColor,
           cfg.ringColor,
+          Boolean(STAR_SYSTEMS[cfg.systemId]?.isBlackHole),
         );
         this.scene.add(this.sky.group);
       } else {
@@ -1977,6 +1979,7 @@ export class AstroVoxEngine {
       visitedSystemsCount: this.visitedSystemIds.size,
       currentSystemEconomy: sysCfg.economyId,
       currentSystemDistanceLy: computeStarDistanceLy(sysCfg, STAR_SYSTEMS.kepler_sys),
+      inBlackHoleSystem: Boolean(sysCfg.isBlackHole),
     };
   }
 
@@ -5007,8 +5010,11 @@ export class AstroVoxEngine {
     const isCreative = this.gameMode === 'creative';
     const fromSys = PLANETS[this.planetId].systemId;
     const toSys = PLANETS[targetId].systemId;
+    const fromSysCfg = STAR_SYSTEMS[fromSys];
+    const toSysCfg = STAR_SYSTEMS[toSys];
     const isInterstellar = fromSys !== toSys;
-    const jumpCost = isInterstellar ? 3 : 1;
+    const isWormholeJump = Boolean(fromSysCfg?.isBlackHole && fromSysCfg.wormholeTargetSystemId === toSys);
+    const jumpCost = isInterstellar && !isWormholeJump ? 3 : 1;
 
     if (!isCreative) {
       if (!this.activeShip) {
@@ -5031,7 +5037,7 @@ export class AstroVoxEngine {
         );
         return;
       }
-      if (isInterstellar && !spec.canJumpInterstellar) {
+      if (isInterstellar && !isWormholeJump && !spec.canJumpInterstellar) {
         this.audio.playTierDeny();
         this.showBanner(
           'Nave Pequena (SV) só salta dentro do mesmo Sistema Estelar! Construa uma Nave Capital (CV) para saltar entre sistemas.',
@@ -5082,6 +5088,7 @@ export class AstroVoxEngine {
       QUALITY_SETTINGS[this.quality].starCount,
       cfg.ringPlanetColor,
       cfg.ringColor,
+      Boolean(toSysCfg?.isBlackHole),
     );
     this.scene.add(this.sky.group);
 
@@ -5156,18 +5163,50 @@ export class AstroVoxEngine {
     }
 
     const sysName = STAR_SYSTEMS[cfg.systemId].name;
+    let blackHoleFirstDiscovery = false;
     if (!this.visitedSystemIds.has(cfg.systemId)) {
       this.visitedSystemIds.add(cfg.systemId);
       this.recordMissionProgress('visit_systems', 1);
+      if (toSysCfg?.isBlackHole) {
+        blackHoleFirstDiscovery = true;
+        this.addItem(specialToItemId('angelita'), 1);
+        this.playerXp += 120;
+        while (this.playerXp >= xpRequiredForLevel(this.playerLevel)) {
+          this.playerXp -= xpRequiredForLevel(this.playerLevel);
+          this.playerLevel += 1;
+        }
+      }
     }
     if (arriveInOrbit) {
-      this.orbitalTransitionText = `ÓRBITA DE ${cfg.name.toUpperCase()} (${sysName.toUpperCase()})`;
-      this.orbitalTransitionTimer = 3.8;
+      this.orbitalTransitionText = toSysCfg?.isBlackHole
+        ? `HORIZONTE DE EVENTOS · ${sysName.toUpperCase()}`
+        : isWormholeJump
+          ? `TÚNEL DE MINHOCA → ${cfg.name.toUpperCase()} (${sysName.toUpperCase()})`
+          : `ÓRBITA DE ${cfg.name.toUpperCase()} (${sysName.toUpperCase()})`;
+      this.orbitalTransitionTimer = 4.2;
+      if (blackHoleFirstDiscovery) {
+        this.showBanner(
+          `Singularidade descoberta: ${sysName}! +1 Angelita e +120 XP. Reatores +35% kW, Saque +25% e Túnel de Minhoca ativo (M)!`,
+        );
+      } else if (isWormholeJump) {
+        this.showBanner(
+          isCreative
+            ? `Salto de Minhoca Gravitacional concluído: ${cfg.name} (${sysName})!`
+            : `Salto de Minhoca Gravitacional concluído: ${cfg.name} (${sysName})! Apenas 1 Comb. Salto gasto.`,
+        );
+      } else {
+        this.showBanner(
+          isCreative
+            ? `Salto Criativo para a Órbita de ${cfg.name}! Aperte O ou desça para pousar no planeta.`
+            : `${isInterstellar ? 'Salto interestelar' : 'Salto orbital'} concluído: Órbita de ${cfg.name}! -${jumpCost} Comb. Salto. Aperte O para reentrar.`,
+        );
+      }
+    } else if (blackHoleFirstDiscovery) {
       this.showBanner(
-        isCreative
-          ? `Salto Criativo para a Órbita de ${cfg.name}! Aperte O ou desça para pousar no planeta.`
-          : `${isInterstellar ? 'Salto interestelar' : 'Salto orbital'} concluído: Órbita de ${cfg.name}! -${jumpCost} Comb. Salto. Aperte O para reentrar.`,
+        `Singularidade descoberta: ${sysName}! +1 Angelita e +120 XP. Reatores +35% kW, Saque +25% e Túnel de Minhoca ativo (M)!`,
       );
+    } else if (isWormholeJump) {
+      this.showBanner(`Salto de Minhoca concluído: ${cfg.name} (${sysName})!`);
     } else {
       this.showBanner(`Viagem Criativa concluída: ${cfg.name} (${sysName})!`);
     }
@@ -6106,6 +6145,7 @@ export class AstroVoxEngine {
         QUALITY_SETTINGS[this.quality].starCount,
         cfg.ringPlanetColor,
         cfg.ringColor,
+        Boolean(STAR_SYSTEMS[cfg.systemId]?.isBlackHole),
       );
       this.scene.add(this.sky.group);
 
@@ -11075,20 +11115,24 @@ export class AstroVoxEngine {
     const cosA = Math.cos(sunAngle);
 
     if (this.playfield === 'orbit') {
-      // True Deep-Space Orbital Lighting: pitch-black cosmos, crisp sun, zero atmospheric fog
+      // True Deep-Space Orbital Lighting: pitch-black cosmos, crisp sun or relativistic Black Hole
       this.sky.group.position.copy(this.playerPos);
       this.sky.sunMesh.position.set(160, 72, -135);
+      if (this.sky.blackHoleGroup) {
+        this.sky.blackHoleGroup.position.set(86, 44, -155);
+        this.sky.blackHoleGroup.scale.setScalar(1.48);
+      }
       this.sky.planetGroup.visible = false;
       this.sky.updateAtmosphere(_colorA.setHex(0x01030a), _colorC.setHex(0x01030a), 1.0);
       this.sky.starMat.opacity = 1.0;
 
       this.sunLight.target.position.set(0, 0, -40);
       this.sunLight.position.set(120, 65, 95);
-      this.sunLight.intensity = 1.9;
-      this.hemiLight.intensity = 0.46;
+      this.sunLight.intensity = this.sky.isBlackHole ? 1.55 : 1.9;
+      this.hemiLight.intensity = this.sky.isBlackHole ? 0.52 : 0.46;
 
-      (this.scene.background as THREE.Color).setHex(0x01030a);
-      this.fog.color.setHex(0x01030a);
+      (this.scene.background as THREE.Color).setHex(this.sky.isBlackHole ? 0x05020e : 0x01030a);
+      this.fog.color.setHex(this.sky.isBlackHole ? 0x05020e : 0x01030a);
       this.fog.density = 0.00012;
       return false;
     }
@@ -11096,6 +11140,10 @@ export class AstroVoxEngine {
     this.sky.planetGroup.visible = true;
     const sunDist = 185;
     this.sky.sunMesh.position.set(cosA * sunDist, sinA * sunDist, -58);
+    if (this.sky.blackHoleGroup) {
+      this.sky.blackHoleGroup.position.set(cosA * sunDist, sinA * sunDist, -58);
+      this.sky.blackHoleGroup.scale.setScalar(1.08);
+    }
     this.sky.group.position.set(this.playerPos.x, 0, this.playerPos.z);
 
     this.sunLight.target.position.set(this.playerPos.x, this.playerPos.y, this.playerPos.z);
@@ -11374,7 +11422,10 @@ export class AstroVoxEngine {
       Boolean(isShipCtx && (this.activeShip?.hasHydroponics || this.deuteriumWaterSec > 0));
     const isCreative = this.gameMode === 'creative';
 
-    const solarKw = Math.round(solarPanelsCount * 14 * (isOrbit ? 1.4 : isNight ? 0 : sunElev * solarFactor));
+    const ecoBonuses = this.getCrossBubbleBonuses();
+    const solarKw = Math.round(
+      solarPanelsCount * 14 * (isOrbit ? 1.4 : isNight ? 0 : sunElev * solarFactor) * ecoBonuses.blackHoleSolarMult,
+    );
     const windKw = Math.round(windRawKw);
     const hydroKw = activeWaterPumps * 18;
 
@@ -11391,7 +11442,7 @@ export class AstroVoxEngine {
       if (!isCreative) this.uraniumFuelSec = Math.max(0, this.uraniumFuelSec - dt * fissionReactorsCount);
       const targetTemp = fissionWaterCooled ? 46 : 94;
       this.fissionTempC = THREE.MathUtils.damp(this.fissionTempC, targetTemp, 1.4, dt);
-      fissionKw = fissionReactorsCount * (fissionWaterCooled ? 140 : 84);
+      fissionKw = Math.round(fissionReactorsCount * (fissionWaterCooled ? 140 : 84) * ecoBonuses.blackHoleReactorMult);
     } else {
       this.fissionTempC = THREE.MathUtils.damp(this.fissionTempC, 26, 1.5, dt);
     }
@@ -11400,10 +11451,10 @@ export class AstroVoxEngine {
     const fusionIgnited = fusionReactorsCount > 0 && (this.deuteriumWaterSec > 0 || isCreative);
     if (fusionIgnited) {
       if (!isCreative) this.deuteriumWaterSec = Math.max(0, this.deuteriumWaterSec - dt * fusionReactorsCount);
-      fusionKw = fusionReactorsCount * 350;
+      fusionKw = Math.round(fusionReactorsCount * 350 * ecoBonuses.blackHoleReactorMult);
     }
 
-    const stvPowerMult = this.getCrossBubbleBonuses().sindicatoPowerMult;
+    const stvPowerMult = ecoBonuses.sindicatoPowerMult;
     const rawTotalGenKw = solarKw + windKw + hydroKw + coalKw + fissionKw + fusionKw;
     const totalGenerationKw = Math.round(rawTotalGenKw * stvPowerMult);
     const netKw = totalGenerationKw - demandKw;
@@ -12012,6 +12063,7 @@ export class AstroVoxEngine {
 
     const timeOfDay = this.getTimeOfDay();
     const isNight = this.updateDayNightCycle(timeOfDay);
+    this.sky.updateBlackHole(dt);
 
     // Subtle rising sparks/smoke from crashed wreckage on Kepler (planet surface only)
     if (this.playfield === 'planet' && this.wreckage.group.visible && this.planetId === 'kepler') {

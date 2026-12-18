@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Compass,
   Crosshair,
   Droplets,
@@ -16,6 +17,7 @@ import {
   BIOMES,
   computeStarDistanceLy,
   GALAXY_SECTORS,
+  GALAXY_TOTAL_BLACK_HOLES,
   GALAXY_TOTAL_PLANETS,
   GALAXY_TOTAL_STARS,
   GameMode,
@@ -47,7 +49,7 @@ interface GalaxyMapViewProps {
   onClose: () => void;
 }
 
-const SPECTRAL_ORDER: SpectralClass[] = ['O', 'B', 'A', 'F', 'G', 'K', 'M'];
+const SPECTRAL_ORDER: SpectralClass[] = ['O', 'B', 'A', 'F', 'G', 'K', 'M', 'BH'];
 
 export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   currentPlanet,
@@ -153,6 +155,16 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     }
   }, []);
 
+  const blackHoleSystems = useMemo(
+    () => ALL_STAR_SYSTEMS.filter((s) => Boolean(s.isBlackHole)),
+    [],
+  );
+
+  const centralBlackHole = useMemo(
+    () => blackHoleSystems[0] ?? null,
+    [blackHoleSystems],
+  );
+
   const handleSelectRandomStar = useCallback(() => {
     const pool = matchingSystems.length > 0 ? matchingSystems : ALL_STAR_SYSTEMS;
     const pick = pool[Math.floor(Math.random() * pool.length)];
@@ -160,6 +172,16 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
       focusSystem(pick, Math.max(zoom, 2.2));
     }
   }, [focusSystem, matchingSystems, zoom]);
+
+  const handleFocusBlackHoles = useCallback(() => {
+    setSpectralFilter('BH');
+    if (blackHoleSystems.length === 0) return;
+    const curIdx = blackHoleSystems.findIndex((s) => s.id === selectedSystem.id);
+    const nextBh = curIdx >= 0 ? blackHoleSystems[(curIdx + 1) % blackHoleSystems.length] : blackHoleSystems[0];
+    if (nextBh) {
+      focusSystem(nextBh, Math.max(zoom, 1.8));
+    }
+  }, [blackHoleSystems, focusSystem, selectedSystem.id, zoom]);
 
   const projectToScreen = useCallback(
     (gx: number, gy: number, width: number, height: number) => {
@@ -278,13 +300,69 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
       ctx.restore();
     }
 
-    // Draw all 1,024 stars
+    // Gravitational Wormhole Tunnel Arc for Selected or Current Black Hole
+    const wormholeSource =
+      selectedSystem.isBlackHole && selectedSystem.wormholeTargetSystemId
+        ? selectedSystem
+        : currentSystem.isBlackHole && currentSystem.wormholeTargetSystemId
+          ? currentSystem
+          : null;
+    if (wormholeSource && wormholeSource.wormholeTargetSystemId) {
+      const targetSys = STAR_SYSTEMS[wormholeSource.wormholeTargetSystemId];
+      if (targetSys) {
+        const srcPt = projectToScreen(wormholeSource.gx, wormholeSource.gy, cssW, cssH);
+        const dstPt = projectToScreen(targetSys.gx, targetSys.gy, cssW, cssH);
+        const dx = dstPt.sx - srcPt.sx;
+        const dy = dstPt.sy - srcPt.sy;
+        const distPx = Math.max(1, Math.hypot(dx, dy));
+        const archOffset = Math.min(72, distPx * 0.22);
+        const ctrlX = (srcPt.sx + dstPt.sx) * 0.5 - (dy / distPx) * archOffset;
+        const ctrlY = (srcPt.sy + dstPt.sy) * 0.5 + (dx / distPx) * archOffset;
+
+        ctx.save();
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+        ctx.lineWidth = 2.1;
+        ctx.beginPath();
+        ctx.moveTo(srcPt.sx, srcPt.sy);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, dstPt.sx, dstPt.sy);
+        ctx.stroke();
+
+        // Highlight destination ring
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(dstPt.sx, dstPt.sy, 10, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Curve midpoint badge
+        const midX = 0.25 * srcPt.sx + 0.5 * ctrlX + 0.25 * dstPt.sx;
+        const midY = 0.25 * srcPt.sy + 0.5 * ctrlY + 0.25 * dstPt.sy;
+        const whDist = computeStarDistanceLy(wormholeSource, targetSys);
+        const whLabel = `Minhoca · ${whDist.toFixed(0)} AL (1 Comb.)`;
+        ctx.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+        const tw = ctx.measureText(whLabel).width;
+        ctx.fillStyle = 'rgba(24, 9, 44, 0.92)';
+        ctx.fillRect(midX - tw * 0.5 - 6, midY - 9, tw + 12, 18);
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(midX - tw * 0.5 - 6, midY - 9, tw + 12, 18);
+        ctx.fillStyle = '#e9d5ff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(whLabel, midX, midY);
+        ctx.restore();
+      }
+    }
+
+    // Draw all 1,024 stars (and Black Holes)
     const labelCandidates: Array<{ sys: StarSystemConfig; sx: number; sy: number }> = [];
     for (let i = 0; i < ALL_STAR_SYSTEMS.length; i++) {
       const sys = ALL_STAR_SYSTEMS[i];
       const sx = cssW * 0.5 + (sys.gx - camX) * pxPerLy;
       const sy = cssH * 0.5 + (sys.gy - camY) * pxPerLy;
-      if (sx < -18 || sx > cssW + 18 || sy < -18 || sy > cssH + 18) continue;
+      if (sx < -22 || sx > cssW + 22 || sy < -22 || sy > cssH + 22) continue;
 
       const spec = SPECTRAL_CLASSES[sys.spectralClass];
       const isMatch = !isFiltered || matchingIdSet.has(sys.id);
@@ -292,9 +370,10 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
       const isSel = sys.id === selectedSystem.id;
       const isHov = sys.id === hoveredSystemId;
       const isClassic = sys.index < 3;
+      const isBH = Boolean(sys.isBlackHole);
 
       const baseR = spec.radiusPx * Math.min(1.65, Math.max(0.75, Math.sqrt(zoom) * 0.82));
-      const r = isCur || isSel ? baseR + 1.6 : isClassic ? baseR + 0.9 : baseR;
+      const r = isCur || isSel ? baseR + 1.6 : isClassic || isBH ? baseR + 0.9 : baseR;
 
       if (!isMatch && !isCur && !isSel) {
         ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
@@ -304,29 +383,64 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
         continue;
       }
 
-      // Soft outer halo for bright / active stars
-      if (isCur || isSel || isHov || isClassic || zoom > 1.8 || sys.spectralClass === 'O' || sys.spectralClass === 'B') {
-        const haloR = r * (isSel || isCur ? 4.4 : 2.7);
-        const halo = ctx.createRadialGradient(sx, sy, 0, sx, sy, haloR);
-        halo.addColorStop(0, spec.glowColor);
-        halo.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = halo;
+      if (isBH) {
+        // Gravitational lensing violet aura
+        const haloR = r * (isSel || isCur ? 4.8 : 3.2);
+        const bhHalo = ctx.createRadialGradient(sx, sy, r * 0.6, sx, sy, haloR);
+        bhHalo.addColorStop(0, 'rgba(249, 115, 22, 0.72)');
+        bhHalo.addColorStop(0.42, 'rgba(168, 85, 247, 0.44)');
+        bhHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = bhHalo;
         ctx.beginPath();
         ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
         ctx.fill();
+
+        // Angled fiery accretion ellipse
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.92)';
+        ctx.lineWidth = Math.max(1.2, r * 0.28);
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, r * 2.15, r * 0.62, -0.35, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Event horizon pitch-black core
+        ctx.fillStyle = '#02040a';
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 0.96, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Incandescent photon ring
+        ctx.strokeStyle = '#fdba74';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 0.98, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        // Soft outer halo for bright / active stars
+        if (isCur || isSel || isHov || isClassic || zoom > 1.8 || sys.spectralClass === 'O' || sys.spectralClass === 'B') {
+          const haloR = r * (isSel || isCur ? 4.4 : 2.7);
+          const halo = ctx.createRadialGradient(sx, sy, 0, sx, sy, haloR);
+          halo.addColorStop(0, spec.glowColor);
+          halo.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Star core
+        ctx.fillStyle = sys.starColor;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // White-hot center dot
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(0.75, r * 0.42), 0, Math.PI * 2);
+        ctx.fill();
       }
-
-      // Star core
-      ctx.fillStyle = sys.starColor;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      // White-hot center dot
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(sx, sy, Math.max(0.75, r * 0.42), 0, Math.PI * 2);
-      ctx.fill();
 
       // Current star cyan indicator ring
       if (isCur) {
@@ -352,7 +466,15 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
         ctx.stroke();
       }
 
-      if (isCur || isSel || isHov || isClassic || (zoom >= 3.2 && labelCandidates.length < 28)) {
+      if (
+        isCur ||
+        isSel ||
+        isHov ||
+        isClassic ||
+        sys.index === 3 ||
+        (isBH && (spectralFilter === 'BH' || zoom >= 1.6)) ||
+        (zoom >= 3.2 && labelCandidates.length < 32)
+      ) {
         labelCandidates.push({ sys, sx, sy });
       }
     }
@@ -363,7 +485,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
 
-    // Prioritize selected, hovered, current, classic first
+    // Prioritize selected, hovered, current, central BH, classic first
     labelCandidates.sort((a, b) => {
       const score = (s: StarSystemConfig) =>
         s.id === selectedSystem.id
@@ -372,9 +494,13 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
             ? 90
             : s.id === currentSystem.id
               ? 80
-              : s.index < 3
-                ? 70
-                : 10;
+              : s.index === 3
+                ? 76
+                : s.index < 3
+                  ? 70
+                  : s.isBlackHole
+                    ? 60
+                    : 10;
       return score(b.sys) - score(a.sys);
     });
 
@@ -395,7 +521,9 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
           ? '#fde68a'
           : item.sys.id === currentSystem.id
             ? '#7dd3fc'
-            : 'rgba(226, 232, 240, 0.85)';
+            : item.sys.isBlackHole
+              ? '#e9d5ff'
+              : 'rgba(226, 232, 240, 0.85)';
       ctx.fillText(text, lx, ly);
     }
   }, [
@@ -407,6 +535,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     matchingIdSet,
     projectToScreen,
     selectedSystem,
+    spectralFilter,
     zoom,
   ]);
 
@@ -500,12 +629,28 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   };
 
   const isSelectedCurrentSystem = selectedSystem.id === currentSystem.id;
+  const isWormholeDestination = Boolean(
+    currentSystem.isBlackHole && currentSystem.wormholeTargetSystemId === selectedSystem.id,
+  );
+  const selectedWormholeTarget: StarSystemConfig | null =
+    selectedSystem.isBlackHole && selectedSystem.wormholeTargetSystemId
+      ? STAR_SYSTEMS[selectedSystem.wormholeTargetSystemId] ?? null
+      : null;
   const distFromCurrentLy = computeStarDistanceLy(currentSystem, selectedSystem);
-  const jumpCost = isSelectedCurrentSystem ? 1 : 3;
+  const jumpCost = isSelectedCurrentSystem || isWormholeDestination ? 1 : 3;
   const selectedSpec = SPECTRAL_CLASSES[selectedSystem.spectralClass];
   const selectedEcon = STAR_ECONOMIES[selectedSystem.economyId];
   const selectedSellsTo = STAR_ECONOMIES[selectedEcon.sellsTo];
   const selectedFaction = HUMAN_FACTIONS[selectedSystem.controllingFaction];
+
+  const wormholeJumpLockReason = useMemo(() => {
+    if (isCreative) return null;
+    if (!activeShip) return 'Requer Nave SV ou CV';
+    if (!SHIP_CLASS_SPECS[activeShip.shipClass].canExitAtmosphere) return 'HV não salta (use SV/CV)';
+    if (!activeShip.canJumpLocal) return 'Instale Motor de Salto';
+    if (activeShip.jumpFuel < 1) return 'Falta Comb. Salto (0/1)';
+    return null;
+  }, [activeShip, isCreative]);
 
   return (
     <div className="space-y-4">
@@ -628,13 +773,17 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                 onClick={() => setSpectralFilter((prev) => (prev === cls ? 'all' : cls))}
                 className={`px-1.5 py-1 rounded text-[11px] font-mono-num font-bold flex items-center gap-1 cursor-pointer ${
                   spectralFilter === cls
-                    ? 'bg-slate-700 text-white ring-1 ring-white/30'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? cls === 'BH'
+                      ? 'bg-purple-600/40 text-purple-100 ring-1 ring-orange-400/70'
+                      : 'bg-slate-700 text-white ring-1 ring-white/30'
+                    : cls === 'BH'
+                      ? 'text-purple-300 hover:text-purple-100'
+                      : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: SPECTRAL_CLASSES[cls].color }}
+                  className={`w-2 h-2 rounded-full ${cls === 'BH' ? 'ring-1 ring-orange-400' : ''}`}
+                  style={{ backgroundColor: cls === 'BH' ? '#02040a' : SPECTRAL_CLASSES[cls].color }}
                 />
                 {cls}
               </button>
@@ -643,6 +792,19 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleFocusBlackHoles}
+            title="Filtrar e navegar pelos Buracos Negros da galáxia"
+            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+              spectralFilter === 'BH'
+                ? 'bg-purple-500/30 border-orange-400/80 text-orange-100'
+                : 'bg-purple-950/50 hover:bg-purple-900/50 border-purple-500/50 text-purple-200'
+            }`}
+          >
+            <span className="w-2.5 h-2.5 rounded-full bg-[#02040a] ring-1 ring-orange-400 shrink-0" />
+            Buracos Negros ({GALAXY_TOTAL_BLACK_HOLES})
+          </button>
           <button
             type="button"
             onClick={() => focusSystem(currentSystem, 1.8)}
@@ -686,7 +848,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
               <span>
                 {isFiltered
                   ? `${matchingSystems.length} / ${GALAXY_TOTAL_STARS} estrelas`
-                  : `${GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} estrelas · ${GALAXY_TOTAL_PLANETS.toLocaleString('pt-BR')} planetas`}
+                  : `${GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} estrelas · ${GALAXY_TOTAL_BLACK_HOLES} buracos negros`}
               </span>
             </div>
             <div className="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-800 text-[10px] font-mono-num text-slate-400">
@@ -694,8 +856,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
             </div>
           </div>
 
-          {/* Top-Right Quick Classic Core Jump */}
-          <div className="absolute top-3 right-3 flex items-center gap-1">
+          {/* Top-Right Quick Classic Core + Supermassive Black Hole Jump */}
+          <div className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1">
             {(['kepler_sys', 'cygnus_sys', 'helios_sys'] as const).map((cid) => {
               const cSys = STAR_SYSTEMS[cid];
               const active = selectedSystem.id === cid;
@@ -715,21 +877,37 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                 </button>
               );
             })}
+            {centralBlackHole && (
+              <button
+                type="button"
+                onClick={() => focusSystem(centralBlackHole, 2.4)}
+                className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer flex items-center gap-1 ${
+                  selectedSystem.id === centralBlackHole.id
+                    ? 'bg-purple-600/35 border-orange-400 text-orange-100'
+                    : 'bg-slate-950/85 border-purple-500/60 text-purple-200 hover:border-orange-400/80'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-[#02040a] ring-1 ring-orange-400" />
+                {centralBlackHole.name}
+              </button>
+            )}
           </div>
 
           {/* Bottom-Left Hovered Star Tooltip */}
           {hoveredSystem && (
-            <div className="pointer-events-none absolute bottom-3 left-3 px-3 py-2 rounded-lg bg-slate-950/92 border border-sky-500/50 text-xs shadow-lg max-w-[260px]">
+            <div className="pointer-events-none absolute bottom-3 left-3 px-3 py-2 rounded-lg bg-slate-950/92 border border-sky-500/50 text-xs shadow-lg max-w-[270px]">
               <div className="flex items-center gap-2">
                 <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: hoveredSystem.starColor }}
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${hoveredSystem.isBlackHole ? 'ring-1 ring-orange-400' : ''}`}
+                  style={{ backgroundColor: hoveredSystem.isBlackHole ? '#02040a' : hoveredSystem.starColor }}
                 />
                 <span className="font-display font-bold text-slate-100 truncate">{hoveredSystem.name}</span>
                 <span className="font-mono-num text-[10px] text-slate-400">{hoveredSystem.catalogCode}</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-300 flex items-center gap-2">
-                <span>Classe {hoveredSystem.spectralClass}</span>
+                <span className={hoveredSystem.isBlackHole ? 'text-purple-300 font-semibold' : ''}>
+                  {hoveredSystem.isBlackHole ? 'Buraco Negro' : `Classe ${hoveredSystem.spectralClass}`}
+                </span>
                 <span>·</span>
                 <span>{hoveredSystem.planets.length} planetas</span>
                 <span>·</span>
@@ -775,21 +953,42 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
 
         {/* Right Column: Selected Star Telemetry + Quick Search Results */}
         <div className="lg:col-span-4 flex flex-col gap-3">
-          <div className="p-4 rounded-xl bg-[#0e162a] border border-slate-700/80 space-y-3">
+          <div
+            className={`p-4 rounded-xl border space-y-3 ${
+              selectedSystem.isBlackHole
+                ? 'bg-[#120b24] border-purple-500/60'
+                : 'bg-[#0e162a] border-slate-700/80'
+            }`}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className="w-11 h-11 rounded-full shrink-0 border border-white/25"
-                  style={{
-                    background: `radial-gradient(circle at 35% 35%, #ffffff, ${selectedSystem.starColor} 58%, #020617 100%)`,
-                    boxShadow: `0 0 22px ${selectedSpec.glowColor}`,
-                  }}
+                  className={`w-11 h-11 rounded-full shrink-0 border ${
+                    selectedSystem.isBlackHole ? 'border-orange-400/80' : 'border-white/25'
+                  }`}
+                  style={
+                    selectedSystem.isBlackHole
+                      ? {
+                          background:
+                            'radial-gradient(circle, #02040a 0%, #02040a 44%, #f97316 58%, #a855f7 80%, #020617 100%)',
+                          boxShadow: '0 0 24px rgba(249, 115, 22, 0.72), 0 0 12px rgba(168, 85, 247, 0.8)',
+                        }
+                      : {
+                          background: `radial-gradient(circle at 35% 35%, #ffffff, ${selectedSystem.starColor} 58%, #020617 100%)`,
+                          boxShadow: `0 0 22px ${selectedSpec.glowColor}`,
+                        }
+                  }
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
                       {selectedSystem.catalogCode}
                     </span>
+                    {selectedSystem.isBlackHole && (
+                      <span className="px-1.5 py-0.5 rounded bg-purple-950 text-orange-300 border border-orange-500/50 text-[10px] font-bold">
+                        Singularidade
+                      </span>
+                    )}
                     {isSelectedCurrentSystem && (
                       <span className="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-500/40 text-[10px] font-bold">
                         Atual
@@ -834,8 +1033,16 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
               </div>
               <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800/90">
                 <div className="text-slate-500">Custo de Salto</div>
-                <div className="font-mono-num font-bold text-amber-300 mt-0.5">
-                  {isCreative ? 'Grátis (Criativo)' : `${jumpCost} Comb. Salto`}
+                <div
+                  className={`font-mono-num font-bold mt-0.5 ${
+                    isWormholeDestination ? 'text-purple-300' : 'text-amber-300'
+                  }`}
+                >
+                  {isCreative
+                    ? 'Grátis (Criativo)'
+                    : isWormholeDestination
+                      ? '1 Comb. (Minhoca!)'
+                      : `${jumpCost} Comb. Salto`}
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800/90">
@@ -857,6 +1064,64 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {selectedSystem.isBlackHole && selectedWormholeTarget && (
+              <div className="p-2.5 rounded-lg bg-purple-950/45 border border-purple-500/50 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-orange-300">Túnel de Minhoca Gravitacional</span>
+                  <span className="font-mono-num text-[10px] text-purple-200">
+                    {computeStarDistanceLy(selectedSystem, selectedWormholeTarget).toFixed(0)} AL · 1 Comb.
+                  </span>
+                </div>
+                <div className="text-slate-300 leading-snug">
+                  Conecta diretamente a{' '}
+                  <strong className="text-purple-200">{selectedWormholeTarget.name}</strong> (
+                  {selectedWormholeTarget.sector}).
+                </div>
+                <div className="flex flex-wrap gap-1 text-[10px] font-mono-num">
+                  <span className="px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 text-rose-200">
+                    Solar 45%
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-200">
+                    Fissão/Fusão +35%
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-amber-200">
+                    Saque +25%
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => focusSystem(selectedWormholeTarget, Math.max(zoom, 2.2))}
+                    className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-purple-500/50 text-purple-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    Ver Destino
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                  {isSelectedCurrentSystem && selectedWormholeTarget.planets[0] && (
+                    <button
+                      type="button"
+                      disabled={Boolean(wormholeJumpLockReason)}
+                      onClick={() => {
+                        onTravelPlanet(selectedWormholeTarget.planets[0]);
+                        onClose();
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 ${
+                        wormholeJumpLockReason
+                          ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          : 'bg-purple-500 hover:bg-purple-400 text-slate-950 cursor-pointer'
+                      }`}
+                    >
+                      {wormholeJumpLockReason
+                        ? wormholeJumpLockReason
+                        : isCreative
+                          ? 'Atravessar Minhoca (Grátis)'
+                          : 'Atravessar Minhoca (1 Comb.)'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <p className="text-[11px] text-slate-400 leading-relaxed">{selectedSystem.subtitle}</p>
           </div>
@@ -893,8 +1158,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: sys.starColor }}
+                          className={`w-2 h-2 rounded-full shrink-0 ${sys.isBlackHole ? 'ring-1 ring-orange-400' : ''}`}
+                          style={{ backgroundColor: sys.isBlackHole ? '#02040a' : sys.starColor }}
                         />
                         <span className="truncate font-medium">{sys.name}</span>
                         <span className="font-mono-num text-[10px] text-slate-500 shrink-0">
@@ -918,8 +1183,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
           <div className="flex items-center gap-2">
             <span
-              className="w-3 h-3 rounded-full shrink-0"
-              style={{ backgroundColor: selectedSystem.starColor }}
+              className={`w-3 h-3 rounded-full shrink-0 ${selectedSystem.isBlackHole ? 'ring-1 ring-orange-400' : ''}`}
+              style={{ backgroundColor: selectedSystem.isBlackHole ? '#02040a' : selectedSystem.starColor }}
             />
             <h3 className="font-display font-bold text-sm text-slate-100">
               Planetas em Órbita de {selectedSystem.name} ({selectedSystem.planets.length})
@@ -928,7 +1193,9 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
           <span className="text-[11px] text-slate-400">
             {isSelectedCurrentSystem
               ? 'Salto local: 1 Comb. Salto (SV ou CV + Motor de Salto)'
-              : 'Salto interestelar: 3 Comb. Salto (Exige Nave Capital CV + Motor de Salto)'}
+              : isWormholeDestination
+                ? 'Túnel de Minhoca ativo: 1 Comb. Salto (SV ou CV + Motor de Salto)'
+                : 'Salto interestelar: 3 Comb. Salto (Exige Nave Capital CV + Motor de Salto)'}
           </span>
         </div>
 
@@ -942,7 +1209,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
               else if (!SHIP_CLASS_SPECS[activeShip.shipClass].canExitAtmosphere)
                 lockReason = 'HV não salta (use SV/CV)';
               else if (!activeShip.canJumpLocal) lockReason = 'Instale Motor de Salto';
-              else if (!isSelectedCurrentSystem && !activeShip.canJumpInterstellar)
+              else if (!isSelectedCurrentSystem && !isWormholeDestination && !activeShip.canJumpInterstellar)
                 lockReason = 'Exige Nave Capital (CV)';
               else if (activeShip.jumpFuel < jumpCost)
                 lockReason = `Falta Comb. Salto (${activeShip.jumpFuel}/${jumpCost})`;
@@ -1021,7 +1288,9 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                         ? 'bg-slate-800/80 text-slate-500 cursor-not-allowed'
                         : isSelectedCurrentSystem
                           ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
-                          : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                          : isWormholeDestination
+                            ? 'bg-purple-500 hover:bg-purple-400 text-slate-950 cursor-pointer'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
                   }`}
                 >
                   {isHere
@@ -1029,10 +1298,14 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                     : lockReason
                       ? lockReason
                       : isCreative
-                        ? 'Viajar (Criativo Grátis)'
+                        ? isWormholeDestination
+                          ? 'Salto de Minhoca (Criativo)'
+                          : 'Viajar (Criativo Grátis)'
                         : isSelectedCurrentSystem
                           ? 'Salto Local (1 Comb. Salto)'
-                          : 'Salto Interestelar (3 Comb. Salto)'}
+                          : isWormholeDestination
+                            ? 'Salto de Minhoca (1 Comb. Salto)'
+                            : 'Salto Interestelar (3 Comb. Salto)'}
                 </button>
               </div>
             );

@@ -20,12 +20,25 @@ import type { EconomyTier, StarEconomyId, TradeCargoMap } from './economy';
 import { ARMOR_DEFS, ARMOR_SLOT_LABELS, type ArmorBonuses, type ArmorLoadout } from './armor';
 import type { EcosystemSnapshot } from './synergies';
 import type { TutorialSnapshot } from './tutorials';
+import {
+  BLUEPRINT_CLASS_META,
+  BLUEPRINT_CLASS_ORDER,
+  createFactoryBlueprints,
+  getBlueprintCategory,
+  type BlueprintCategory,
+  type BlueprintClassMeta,
+} from './blueprints';
 
 export {
+  BLUEPRINT_CLASS_META,
+  BLUEPRINT_CLASS_ORDER,
   computeStarDistanceLy,
   GALAXY_SECTORS,
   GALAXY_STAR_COUNT,
+  getBlueprintCategory,
   SPECTRAL_CLASSES,
+  type BlueprintCategory,
+  type BlueprintClassMeta,
   type GalaxySector,
   type SpectralClass,
   type SpectralInfo,
@@ -2216,6 +2229,10 @@ export interface StarSystemConfig {
   distanceLabel: string;
   starColor: string;
   spectralClass: SpectralClass;
+  /** true para sistemas com Buraco Negro / Singularidade central */
+  isBlackHole?: boolean;
+  /** Sistema estelar distante conectado via Salto de Minhoca Gravitacional (custo reduzido: 1 Comb. Salto) */
+  wormholeTargetSystemId?: StarSystemId;
   sector: GalaxySector;
   gx: number;
   gy: number;
@@ -2284,6 +2301,7 @@ const GENERATED_GALAXY = generateProceduralStarSystems(CLASSIC_STAR_SYSTEMS);
 export const ALL_STAR_SYSTEMS: StarSystemConfig[] = GENERATED_GALAXY.systems;
 export const GALAXY_TOTAL_STARS = ALL_STAR_SYSTEMS.length; // 1024
 export const GALAXY_TOTAL_PLANETS = GENERATED_GALAXY.totalPlanets;
+export const GALAXY_TOTAL_BLACK_HOLES = GENERATED_GALAXY.blackHoleCount;
 
 export const STAR_SYSTEM_ORDER: StarSystemId[] = ALL_STAR_SYSTEMS.map((s) => s.id);
 
@@ -5145,6 +5163,7 @@ export interface BlueprintDef {
   name: string;
   description: string;
   shipClass?: ShipClass;
+  roleTag?: string;
   isCustom?: boolean;
   createdAt?: number;
   cost: Array<{ block: BlockIdValue; count: number }>;
@@ -5156,259 +5175,7 @@ export interface CustomBlueprint extends BlueprintDef {
   createdAt: number;
 }
 
-export const BLUEPRINTS: BlueprintDef[] = [
-  {
-    id: 'mini_base',
-    name: 'Módulo de Base Habitável',
-    description: 'Abrigo pressurizado 5×4×5 com vidro, farol, painel solar e gerador de O₂.',
-    cost: [
-      { block: BlockId.BASE_HULL, count: 10 },
-      { block: BlockId.SPACE_GLASS, count: 4 },
-      { block: BlockId.O2_GENERATOR, count: 1 },
-    ],
-    blocks: (() => {
-      const list: BlueprintItem[] = [];
-      for (let x = -2; x <= 2; x++) {
-        for (let z = -2; z <= 2; z++) {
-          list.push({ dx: x, dy: 0, dz: z, block: BlockId.BASE_HULL });
-          list.push({
-            dx: x,
-            dy: 4,
-            dz: z,
-            block: Math.abs(x) <= 1 && Math.abs(z) <= 1 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
-          });
-          const edge = Math.abs(x) === 2 || Math.abs(z) === 2;
-          if (edge) {
-            for (let y = 1; y <= 3; y++) {
-              if (z === 2 && x === 0 && (y === 1 || y === 2)) continue;
-              const isWindow =
-                y === 2 &&
-                (Math.abs(x) <= 1 || Math.abs(z) <= 1) &&
-                !(Math.abs(x) === 2 && Math.abs(z) === 2);
-              list.push({
-                dx: x,
-                dy: y,
-                dz: z,
-                block: isWindow ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
-              });
-            }
-          }
-        }
-      }
-      list.push({ dx: -1, dy: 1, dz: -1, block: BlockId.O2_GENERATOR });
-      list.push({ dx: 1, dy: 1, dz: -1, block: BlockId.BASE_LAMP });
-      list.push({ dx: -1, dy: 1, dz: 1, block: BlockId.CRAFTING_BENCH });
-      list.push({ dx: 1, dy: 1, dz: 1, block: BlockId.STORAGE_CRATE });
-      list.push({ dx: -2, dy: 5, dz: -2, block: BlockId.SOLAR_PANEL });
-      list.push({ dx: 2, dy: 5, dz: -2, block: BlockId.SOLAR_PANEL });
-      return list;
-    })(),
-  },
-  {
-    id: 'hover_vessel',
-    name: 'Chassi: Veículo Planador (HV)',
-    description:
-      'Veículo terrestre planador estilo Empyrion (editável bloco a bloco). Flutua sobre terreno, tem 170 de carga e canhões de plasma!',
-    shipClass: 'hover',
-    cost: [
-      { block: BlockId.HOVER_CORE, count: 1 },
-      { block: BlockId.SHIP_THRUSTER, count: 2 },
-      { block: BlockId.BASE_HULL, count: 5 },
-      { block: BlockId.CARGO_POD, count: 1 },
-    ],
-    blocks: [
-      { dx: 0, dy: 0, dz: -2, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: -1, block: BlockId.HOVER_CORE },
-      { dx: 0, dy: 1, dz: -1, block: BlockId.SPACE_GLASS },
-      { dx: 0, dy: 0, dz: 0, block: BlockId.CARGO_POD },
-      { dx: -1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: 1, block: BlockId.SHIP_THRUSTER },
-      { dx: 1, dy: 0, dz: 1, block: BlockId.SHIP_THRUSTER },
-      { dx: 0, dy: 0, dz: 1, block: BlockId.BASE_LAMP },
-    ],
-  },
-  {
-    id: 'small_modular_ship',
-    name: 'Chassi: Nave Pequena Caminhável (SV)',
-    description:
-      'Nave SV com cabine interna caminhável, janelas panorâmicas, Escotilha traseira, Gerador de O₂ e Porão. Monte com G e ande dentro dela com X!',
-    shipClass: 'small',
-    cost: [
-      { block: BlockId.SHIP_COCKPIT, count: 1 },
-      { block: BlockId.SHIP_THRUSTER, count: 2 },
-      { block: BlockId.BASE_HULL, count: 14 },
-      { block: BlockId.SPACE_GLASS, count: 5 },
-      { block: BlockId.CARGO_POD, count: 1 },
-      { block: BlockId.SHIP_DOOR, count: 1 },
-    ],
-    blocks: (() => {
-      const list: BlueprintItem[] = [];
-      // 3-wide x 5-long walkable cabin (interior open at x=0, y=1..2, z=-1..1)
-      for (let x = -1; x <= 1; x++) {
-        for (let z = -2; z <= 2; z++) {
-          list.push({ dx: x, dy: 0, dz: z, block: BlockId.BASE_HULL });
-          // Ceiling at y=3
-          const isRoofGlass = x === 0 && (z === -1 || z === 0);
-          list.push({ dx: x, dy: 3, dz: z, block: isRoofGlass ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
-        }
-      }
-      // Front nose cockpit & panoramic glass (z = -2)
-      list.push({ dx: 0, dy: 1, dz: -2, block: BlockId.SHIP_COCKPIT });
-      list.push({ dx: -1, dy: 1, dz: -2, block: BlockId.SPACE_GLASS });
-      list.push({ dx: 1, dy: 1, dz: -2, block: BlockId.SPACE_GLASS });
-      list.push({ dx: -1, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
-      list.push({ dx: 0, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
-      list.push({ dx: 1, dy: 2, dz: -2, block: BlockId.SPACE_GLASS });
-      // Side walls (x = -1, +1) for z = -1..1
-      for (let z = -1; z <= 1; z++) {
-        list.push({ dx: -1, dy: 1, dz: z, block: z === 0 ? BlockId.CARGO_POD : BlockId.BASE_HULL });
-        list.push({ dx: 1, dy: 1, dz: z, block: z === 0 ? BlockId.O2_GENERATOR : BlockId.BASE_HULL });
-        list.push({ dx: -1, dy: 2, dz: z, block: z === 0 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
-        list.push({ dx: 1, dy: 2, dz: z, block: z === 0 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
-      }
-      // Rear bulkhead (z = 2) with walkable pressurized Ship Door at x=0, y=1..2
-      list.push({ dx: -1, dy: 1, dz: 2, block: BlockId.BASE_HULL });
-      list.push({ dx: 1, dy: 1, dz: 2, block: BlockId.BASE_HULL });
-      list.push({ dx: -1, dy: 2, dz: 2, block: BlockId.BASE_HULL });
-      list.push({ dx: 1, dy: 2, dz: 2, block: BlockId.BASE_HULL });
-      list.push({ dx: 0, dy: 1, dz: 2, block: BlockId.SHIP_DOOR });
-      list.push({ dx: 0, dy: 2, dz: 2, block: BlockId.SHIP_DOOR });
-      // Wings + Twin Thrusters + Solar Roof
-      list.push({ dx: -2, dy: 1, dz: 0, block: BlockId.BASE_HULL });
-      list.push({ dx: 2, dy: 1, dz: 0, block: BlockId.BASE_HULL });
-      list.push({ dx: -2, dy: 1, dz: 1, block: BlockId.BASE_HULL });
-      list.push({ dx: 2, dy: 1, dz: 1, block: BlockId.BASE_HULL });
-      list.push({ dx: -2, dy: 1, dz: 2, block: BlockId.SHIP_THRUSTER });
-      list.push({ dx: 2, dy: 1, dz: 2, block: BlockId.SHIP_THRUSTER });
-      list.push({ dx: 0, dy: 3, dz: 1, block: BlockId.BASE_LAMP });
-      return list;
-    })(),
-  },
-  {
-    id: 'large_modular_ship',
-    name: 'Chassi: Fragata Capital Caminhável (CV)',
-    description:
-      'Nave Capital CV com interior completo para caminhar: Ponte Panorâmica, Bancada, Estufa, Porão, Sala de Reator, Motor de Salto e Escotilha!',
-    shipClass: 'large',
-    cost: [
-      { block: BlockId.SHIP_CORE_LARGE, count: 1 },
-      { block: BlockId.SHIP_THRUSTER, count: 4 },
-      { block: BlockId.JUMP_DRIVE, count: 1 },
-      { block: BlockId.CARGO_POD, count: 2 },
-      { block: BlockId.BASE_HULL, count: 28 },
-      { block: BlockId.SPACE_GLASS, count: 8 },
-      { block: BlockId.SHIP_DOOR, count: 2 },
-    ],
-    blocks: (() => {
-      const list: BlueprintItem[] = [];
-      // 5-wide (x=-2..2) x 7-long (z=-3..3) spacious interior hull (walkable at x=-1..1, y=1..2, z=-2..2)
-      for (let x = -2; x <= 2; x++) {
-        for (let z = -3; z <= 3; z++) {
-          list.push({ dx: x, dy: 0, dz: z, block: BlockId.BASE_HULL });
-          const isSkyLight = Math.abs(x) <= 1 && (z === -1 || z === 1);
-          const isSolar = Math.abs(x) === 2 && (z === -1 || z === 1);
-          list.push({
-            dx: x,
-            dy: 3,
-            dz: z,
-            block: isSkyLight ? BlockId.SPACE_GLASS : isSolar ? BlockId.SOLAR_PANEL : BlockId.BASE_HULL,
-          });
-        }
-      }
-      // Front panoramic bridge wall (z = -3)
-      for (let x = -2; x <= 2; x++) {
-        list.push({
-          dx: x,
-          dy: 1,
-          dz: -3,
-          block: x === 0 ? BlockId.SHIP_CORE_LARGE : Math.abs(x) === 1 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
-        });
-        list.push({
-          dx: x,
-          dy: 2,
-          dz: -3,
-          block: Math.abs(x) <= 1 ? BlockId.SPACE_GLASS : BlockId.BASE_HULL,
-        });
-      }
-      // Side walls (x = -2, +2) for z = -2..2 with onboard equipment recessed cleanly
-      for (let z = -2; z <= 2; z++) {
-        let leftBlock: BlockIdValue = BlockId.BASE_HULL;
-        let rightBlock: BlockIdValue = BlockId.BASE_HULL;
-        if (z === -1) {
-          leftBlock = BlockId.CRAFTING_BENCH;
-          rightBlock = BlockId.O2_GENERATOR;
-        } else if (z === 0) {
-          leftBlock = BlockId.CARGO_POD;
-          rightBlock = BlockId.HYDROPONICS;
-        } else if (z === 1) {
-          leftBlock = BlockId.CARGO_POD;
-          rightBlock = BlockId.STORAGE_CRATE;
-        } else if (z === 2) {
-          leftBlock = BlockId.JUMP_DRIVE;
-          rightBlock = BlockId.FISSION_REACTOR;
-        }
-        list.push({ dx: -2, dy: 1, dz: z, block: leftBlock });
-        list.push({ dx: 2, dy: 1, dz: z, block: rightBlock });
-        const sideWindow = z === -1 || z === 0;
-        list.push({ dx: -2, dy: 2, dz: z, block: sideWindow ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
-        list.push({ dx: 2, dy: 2, dz: z, block: sideWindow ? BlockId.SPACE_GLASS : BlockId.BASE_HULL });
-      }
-      // Rear bulkhead (z = 3) with center walkable Airlock Door (x=0, y=1..2)
-      for (let x = -2; x <= 2; x++) {
-        if (x === 0) {
-          list.push({ dx: 0, dy: 1, dz: 3, block: BlockId.SHIP_DOOR });
-          list.push({ dx: 0, dy: 2, dz: 3, block: BlockId.SHIP_DOOR });
-        } else {
-          list.push({ dx: x, dy: 1, dz: 3, block: BlockId.BASE_HULL });
-          list.push({ dx: x, dy: 2, dz: 3, block: x === -1 || x === 1 ? BlockId.BASE_LAMP : BlockId.BASE_HULL });
-        }
-      }
-      // Outboard Engine Nacelles & 4 Thrusters
-      for (const sx of [-3, 3]) {
-        list.push({ dx: sx, dy: 1, dz: 0, block: BlockId.BASE_HULL });
-        list.push({ dx: sx, dy: 1, dz: 1, block: BlockId.BASE_HULL });
-        list.push({ dx: sx, dy: 1, dz: 2, block: BlockId.BASE_HULL });
-        list.push({ dx: sx, dy: 1, dz: 3, block: BlockId.SHIP_THRUSTER });
-        list.push({ dx: sx, dy: 2, dz: 3, block: BlockId.SHIP_THRUSTER });
-      }
-      return list;
-    })(),
-  },
-  {
-    id: 'hybrid_power_plant',
-    name: 'Usina Híbrida (Energia & Água)',
-    description:
-      'Plataforma energética com Painéis Solares, Turbina Eólica, Bomba Hidrelétrica e Gerador a Carvão para alimentar sua base.',
-    cost: [
-      { block: BlockId.BASE_HULL, count: 8 },
-      { block: BlockId.SOLAR_PANEL, count: 2 },
-      { block: BlockId.WIND_TURBINE, count: 1 },
-      { block: BlockId.WATER_PUMP, count: 1 },
-      { block: BlockId.COAL_GENERATOR, count: 1 },
-    ],
-    blocks: [
-      { dx: -1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: -1, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: 0, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 0, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 0, dz: 1, block: BlockId.BASE_HULL },
-      { dx: -1, dy: 1, dz: -1, block: BlockId.SOLAR_PANEL },
-      { dx: 1, dy: 1, dz: -1, block: BlockId.SOLAR_PANEL },
-      { dx: 0, dy: 1, dz: 0, block: BlockId.COAL_GENERATOR },
-      { dx: -1, dy: 1, dz: 1, block: BlockId.WATER_PUMP },
-      { dx: 1, dy: 1, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 2, dz: 1, block: BlockId.BASE_HULL },
-      { dx: 1, dy: 3, dz: 1, block: BlockId.WIND_TURBINE },
-    ],
-  },
-];
+export const BLUEPRINTS: BlueprintDef[] = createFactoryBlueprints(BlockId);
 
 export const DEFAULT_HOTBAR: BlockIdValue[] = [
   BlockId.BASE_HULL,

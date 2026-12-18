@@ -69,6 +69,7 @@ import {
   O2_TANK_TIERS,
   PLANETS,
   SHIP_CLASS_SPECS,
+  STAR_SYSTEMS,
   VendorHubKind,
   WANTED_LEVEL_LABELS,
 } from '../game/types';
@@ -244,6 +245,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isCreative = hud.gameMode === 'creative';
   const isOrbit = hud.playfield === 'orbit';
   const planet = PLANETS[hud.planetId];
+  const currentSystem = STAR_SYSTEMS[planet.systemId];
+  const isInBlackHole = Boolean(currentSystem?.isBlackHole);
   const hotbarSlots = hud.inventorySlots.slice(0, HOTBAR_SIZE);
   const selectedSlotData = hotbarSlots[hud.selectedSlot] ?? null;
   const selectedMeta = selectedSlotData
@@ -425,7 +428,11 @@ export const GameHud: React.FC<GameHudProps> = ({
         <div className="pointer-events-auto bg-[#070b16]/88 border border-slate-700/75 rounded-xl px-3 py-2.5 w-60 sm:w-68">
           <div className="flex items-center justify-between text-xs text-slate-300 mb-1.5 gap-1.5">
             <span className="font-display font-semibold text-slate-100 truncate flex items-center gap-1.5">
-              {isOrbit && <Orbit className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+              {isInBlackHole ? (
+                <span className="w-2.5 h-2.5 rounded-full bg-[#02040a] ring-1 ring-orange-400 shrink-0" />
+              ) : (
+                isOrbit && <Orbit className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              )}
               {isOrbit ? `Órbita · ${planet.name}` : planet.name}
             </span>
             <span className="font-mono-num text-slate-300 flex items-center gap-1 shrink-0">
@@ -443,6 +450,25 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </span>
           </div>
+
+          {isInBlackHole && (
+            <button
+              type="button"
+              onClick={onOpenMap}
+              title="Abrir Mapa Galáctico (M) para usar o Túnel de Minhoca (1 Comb. Salto)"
+              className="w-full mb-1.5 px-2 py-1 rounded-md bg-purple-950/65 hover:bg-purple-900/65 border border-purple-500/55 text-left cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-1 text-[10px]">
+                <span className="font-bold text-orange-300 truncate">
+                  Buraco Negro · {currentSystem.name}
+                </span>
+                <span className="font-mono-num text-purple-200 shrink-0">Minhoca [M]</span>
+              </div>
+              <div className="text-[9px] font-mono-num text-purple-200/90 mt-0.5">
+                Solar 45% · Fusão +35% · Saque +25%
+              </div>
+            </button>
+          )}
 
           {!isOrbit && (
             <div className="space-y-1 mb-1.5">

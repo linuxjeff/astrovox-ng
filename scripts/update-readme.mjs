@@ -74,12 +74,21 @@ function extractMetrics() {
   const farmingSrc = readText('src/game/farming.ts');
   const weaponsSrc = readText('src/game/weapons.ts');
   const armorSrc = readText('src/game/armor.ts');
+  const synergiesSrc = readText('src/game/synergies.ts');
+  const blueprintsSrc = readText('src/game/blueprints.ts');
 
   const starMatch = galaxySrc.match(/export const GALAXY_STAR_COUNT\s*=\s*(\d+)/);
   const starCount = starMatch ? Number(starMatch[1]) : 1024;
 
   const maxPlanetsMatch = galaxySrc.match(/export const MAX_PLANETS_PER_STAR\s*=\s*(\d+)/);
   const maxPlanetsPerStar = maxPlanetsMatch ? Number(maxPlanetsMatch[1]) : 6;
+
+  const blueprintCount = countMatches(blueprintsSrc, /^\s*id:\s*'[a-z0-9_]+',\n\s*name:/gm) || 20;
+
+  const linksSectionMatch = synergiesSrc.match(/const links:\s*BubbleDependencyLink\[\]\s*=\s*\[([\s\S]*?)\n\s*\];/);
+  const synergyLinkCount = linksSectionMatch
+    ? countMatches(linksSectionMatch[1], /^\s*id:\s*'[a-z0-9_]+',/gm)
+    : 11;
 
   // Count blocks in BlockId enum object (excluding AIR: 0)
   const blockSectionMatch = typesSrc.match(/export const BlockId\s*=\s*\{([\s\S]*?)\}\s*as const/);
@@ -142,6 +151,8 @@ function extractMetrics() {
     weaponElements,
     armorSets,
     armorPieces,
+    synergyLinkCount,
+    blueprintCount,
     gameModules,
     uiComponents,
   };
@@ -201,7 +212,7 @@ function buildStatsBlock(m) {
     '',
     '| Sistema / Conteúdo | Quantidade Atual no Código |',
     '| :--- | :--- |',
-    `| **Estrelas Exploráveis** | **${m.starCount.toLocaleString('pt-BR')}** sistemas estelares (até ${m.maxPlanetsPerStar} planetas por estrela) |`,
+    `| **Estrelas Exploráveis** | **${m.starCount.toLocaleString('pt-BR')}** sistemas estelares (incluindo **Buracos Negros** com Túneis de Minhoca e até ${m.maxPlanetsPerStar} planetas por estrela) |`,
     `| **Facções & Diplomacia** | **${m.humanFactionCount}** facções humanas neutras + **1** facção Pirata hostil permanente |`,
     `| **Tipos de Missões** | **${m.missionCount}** contratos distintos (${Math.round(m.missionCount / Math.max(1, m.humanFactionCount))} por facção humana) |`,
     `| **Economia Galáctica (NMS)** | **${m.econCount}** economias em 2 ciclos fechados · **${m.commodityCount}** mercadorias comerciais |`,
@@ -210,8 +221,9 @@ function buildStatsBlock(m) {
     `| **Blocos & Estruturas Voxel** | **${m.blockCount}** tipos de blocos (incluindo água, energia e peças de nave) |`,
     `| **Fazendinha (Stardew)** | **${m.cropCount}** culturas (rebrota e estrelas) · **4** estações · **4** animais 3D · Barris Artesanais & Caixa de Expedição |`,
     `| **Receitas de Fabricação** | **${m.recipeCount}** receitas (essenciais + Bancada de Fabricação) |`,
+    `| **Blueprints de Fábrica** | **${m.blueprintCount}** projetos prontos (**5** por classe: Bases, HV, SV e CV) + Estúdio custom (\`N\`) |`,
     `| **Árvore de Progressão** | **${m.skillCount}** habilidades (3 ramos) · **${m.techCount}** nós de tecnologia |`,
-    `| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **10** conexões vivas de sinergia e balanceamento (\`Y\`) |`,
+    `| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **${m.synergyLinkCount}** conexões vivas de sinergia e balanceamento (\`Y\`) |`,
     `| **Tutoriais em Missões** | **15** missões guiadas (**3** por bolha) com passo a passo, rastreador no HUD e recompensas (\`F1\`) |`,
     `| **Arquitetura do Código** | **${m.gameModules.length}** módulos de motor (\`src/game/\`) · **${m.uiComponents.length}** componentes UI (\`src/components/\`) |`,
   ].join('\n');
@@ -221,16 +233,17 @@ function buildModulesBlock(m) {
   const moduleDescriptions = {
     'armor.ts': 'Sistema de armaduras em 4 slots (Capacete, Peitoral, Perneiras, Botas), 4 conjuntos, bônus 4/4 e durabilidade',
     'audio.ts': 'Síntese procedural de efeitos sonoros (Web Audio API)',
+    'blueprints.ts': `Catálogo de ${m.blueprintCount} Blueprints de fábrica (5 Bases, 5 HV, 5 SV e 5 CV) com metadados de classe`,
     'economy.ts': 'Economia galáctica estilo No Man’s Sky (7 economias, 2 ciclos, 21 mercadorias)',
     'engine.ts': 'Motor principal 3D Three.js, física, sobrevivência, combate, fazendinha, naves, energia e auto-save',
-    'entities.ts': 'Modelos 3D de unidades de facção, piratas, animais da fazenda, plantações, drones, mechs e avatares remotos',
+    'entities.ts': 'Modelos 3D de unidades de facção, piratas, animais da fazenda, céu com Buracos Negros relativísticos, drones, mechs e avatares remotos',
     'factions.ts': '4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões',
     'farming.ts': 'Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)',
-    'galaxy.ts': 'Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas',
+    'galaxy.ts': 'Gerador determinístico de 1.024 estrelas, Buracos Negros com Túneis de Minhoca, 7 setores, classes espectrais e planetas',
     'inventory.ts': 'Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots',
     'music.ts': 'Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)',
     'network.ts': 'Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)',
-    'synergies.ts': 'Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (10 conexões) e balanceamento centralizado',
+    'synergies.ts': `Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (${m.synergyLinkCount} conexões) e balanceamento centralizado`,
     'textures.ts': 'Geração procedural de texturas voxel e ícones 3D em canvas',
     'tutorials.ts': 'Jornada do Pioneiro: 15 missões tutoriais guiadas (3 por bolha), rastreio automático e recompensas iniciais',
     'types.ts': `Tipos centrais, ${m.blockCount} blocos, receitas, árvores de habilidades/tecnologias e presets`,

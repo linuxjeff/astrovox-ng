@@ -39,6 +39,9 @@ import { AudioMixerPanel } from './VolumeMenuModal';
 import {
   BLOCK_DEFS,
   BlockIdValue,
+  BLUEPRINT_CLASS_META,
+  BLUEPRINT_CLASS_ORDER,
+  BlueprintCategory,
   BLUEPRINTS,
   ChatMessage,
   CustomBlueprint,
@@ -46,6 +49,7 @@ import {
   DifficultyLevel,
   GameMode,
   GamePhase,
+  getBlueprintCategory,
   getTechForRecipe,
   isRecipeTechUnlocked,
   ModularDifficultyConfig,
@@ -129,10 +133,17 @@ export const CraftModal: React.FC<CraftModalProps> = ({
           : 'recipes',
   );
 
+  const [blueprintFilter, setBlueprintFilter] = useState<'all' | 'custom' | BlueprintCategory>('all');
+
   const ownedBlocks = Object.values(BLOCK_DEFS).filter(
     (b) => b.id !== 0 && (isCreative || (inventory[b.id] || 0) > 0),
   );
   const allBlueprints = [...customBlueprints, ...BLUEPRINTS];
+  const filteredBlueprints = allBlueprints.filter((bp) => {
+    if (blueprintFilter === 'all') return true;
+    if (blueprintFilter === 'custom') return Boolean(bp.isCustom);
+    return !bp.isCustom && getBlueprintCategory(bp) === blueprintFilter;
+  });
 
   const visibleRecipes =
     tab === 'gear'
@@ -600,7 +611,8 @@ export const CraftModal: React.FC<CraftModalProps> = ({
             <>
               <div className="p-3 rounded-lg bg-sky-950/35 border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-sky-100">
-                  Crie e salve suas próprias naves ou bases no <strong>Estúdio de Blueprints (N)</strong>.
+                  <strong>{BLUEPRINTS.length} projetos de fábrica</strong> (5 por classe: Bases, HV, SV e CV) + crie os seus no{' '}
+                  <strong>Estúdio (N)</strong>.
                 </span>
                 <button
                   type="button"
@@ -610,11 +622,64 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                   Abrir Estúdio (N)
                 </button>
               </div>
-              {allBlueprints.map((bp) => {
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBlueprintFilter('all')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer ${
+                    blueprintFilter === 'all'
+                      ? 'bg-slate-700 border-slate-500 text-white'
+                      : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Todos ({allBlueprints.length})
+                </button>
+                {BLUEPRINT_CLASS_ORDER.map((cat) => {
+                  const meta = BLUEPRINT_CLASS_META[cat];
+                  const count = BLUEPRINTS.filter((b) => getBlueprintCategory(b) === cat).length;
+                  const active = blueprintFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setBlueprintFilter(cat)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                        active
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                      style={active ? { borderColor: meta.accentColor } : undefined}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.accentColor }}
+                      />
+                      {meta.shortLabel} ({count})
+                    </button>
+                  );
+                })}
+                {customBlueprints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBlueprintFilter('custom')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer ${
+                      blueprintFilter === 'custom'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                        : 'bg-slate-900/80 border-slate-800 text-sky-300 hover:text-sky-100'
+                    }`}
+                  >
+                    Meus ({customBlueprints.length})
+                  </button>
+                )}
+              </div>
+
+              {filteredBlueprints.map((bp) => {
                 const canBuild =
                   isCreative || bp.cost.every((c) => (inventory[c.block] || 0) >= c.count);
                 const isShipBp = Boolean(bp.shipClass);
                 const isCustom = Boolean(bp.isCustom);
+                const catMeta = BLUEPRINT_CLASS_META[getBlueprintCategory(bp)];
                 return (
                   <div
                     key={bp.id}
@@ -630,14 +695,27 @@ export const CraftModal: React.FC<CraftModalProps> = ({
                       <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-100">
                         {isShipBp ? (
                           <Rocket
-                            className={`w-4 h-4 ${
-                              bp.shipClass === 'large' ? 'text-amber-400' : 'text-sky-400'
-                            }`}
+                            className="w-4 h-4 shrink-0"
+                            style={{ color: catMeta.accentColor }}
                           />
                         ) : (
-                          <Layers className="w-4 h-4 text-sky-400" />
+                          <Layers className="w-4 h-4 shrink-0" style={{ color: catMeta.accentColor }} />
                         )}
                         {bp.name}
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-slate-900 border text-[10px] font-bold"
+                          style={{ borderColor: `${catMeta.accentColor}66`, color: catMeta.accentColor }}
+                        >
+                          {catMeta.shortLabel}
+                        </span>
+                        {bp.roleTag && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-[10px] text-slate-300 font-medium">
+                            {bp.roleTag}
+                          </span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] font-mono-num text-slate-400">
+                          {bp.blocks.length} blocos
+                        </span>
                         {isCustom && (
                           <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] text-sky-200 font-bold">
                             Meu Blueprint

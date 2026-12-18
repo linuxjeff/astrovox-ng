@@ -44,7 +44,7 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 
 | Sistema / Conteúdo | Quantidade Atual no Código |
 | :--- | :--- |
-| **Estrelas Exploráveis** | **1.024** sistemas estelares (até 6 planetas por estrela) |
+| **Estrelas Exploráveis** | **1.024** sistemas estelares (incluindo **Buracos Negros** com Túneis de Minhoca e até 6 planetas por estrela) |
 | **Facções & Diplomacia** | **4** facções humanas neutras + **1** facção Pirata hostil permanente |
 | **Tipos de Missões** | **80** contratos distintos (20 por facção humana) |
 | **Economia Galáctica (NMS)** | **8** economias em 2 ciclos fechados · **21** mercadorias comerciais |
@@ -53,10 +53,11 @@ Este jogo foi feito com ajuda de Inteligência Artificial (IA).
 | **Blocos & Estruturas Voxel** | **38** tipos de blocos (incluindo água, energia e peças de nave) |
 | **Fazendinha (Stardew)** | **10** culturas (rebrota e estrelas) · **4** estações · **4** animais 3D · Barris Artesanais & Caixa de Expedição |
 | **Receitas de Fabricação** | **70** receitas (essenciais + Bancada de Fabricação) |
+| **Blueprints de Fábrica** | **20** projetos prontos (**5** por classe: Bases, HV, SV e CV) + Estúdio custom (`N`) |
 | **Árvore de Progressão** | **12** habilidades (3 ramos) · **13** nós de tecnologia |
-| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **10** conexões vivas de sinergia e balanceamento (`Y`) |
+| **Ecossistema de Bolhas** | **5** bolhas interdependentes · **11** conexões vivas de sinergia e balanceamento (`Y`) |
 | **Tutoriais em Missões** | **15** missões guiadas (**3** por bolha) com passo a passo, rastreador no HUD e recompensas (`F1`) |
-| **Arquitetura do Código** | **17** módulos de motor (`src/game/`) · **20** componentes UI (`src/components/`) |
+| **Arquitetura do Código** | **18** módulos de motor (`src/game/`) · **20** componentes UI (`src/components/`) |
 <!-- AUTO-STATS:END -->
 
 ---
@@ -153,11 +154,15 @@ Gerencie toda a geração, consumo, baterias (`kWh`) e abastecimento da sua base
 ### 4. Galáxia Procedural com 1.024 Estrelas e Exoplanetas
 
 - **1.024 Sistemas Estelares Exploráveis** distribuídos deterministicamente em **7 Setores Galácticos**: *Núcleo Polaris*, *Braço de Orion*, *Braço de Perseu*, *Braço de Carina*, *Braço de Sagitário*, *Nebulosa Draco* e *Fronteira Externa*.
-- **7 Classes Espectrais (`O`, `B`, `A`, `F`, `G`, `K`, `M`):** Supergigantes Azuis, Gigantes Azul-Brancas, Brancas, Amarelo-Brancas, Anãs Amarelas, Anãs Laranjas e Anãs Vermelhas.
+- **7 Classes Espectrais (`O`, `B`, `A`, `F`, `G`, `K`, `M`) + Buracos Negros (`BH`):** Supergigantes Azuis, Gigantes Azul-Brancas, Brancas, Amarelo-Brancas, Anãs Amarelas, Anãs Laranjas, Anãs Vermelhas e **Singularidades Galácticas** — incluindo o icônico Buraco Negro Supermassivo central **`Sagittarius-X*`** e dezenas de Buracos Negros estelares espalhados pelos 7 setores.
+- **Buracos Negros em 3D & Túneis de Minhoca Gravitacionais:**
+  - **Céu 3D Relativístico:** Na superfície dos planetas orbitando um Buraco Negro e na Órbita Real, o céu exibe um **Horizonte de Eventos 3D animado** com anel de fótons incandescente, discos de acreção duplos em rotação, arco de lente gravitacional e jatos polares astrofísicos.
+  - **Atalho por Buraco de Minhoca (`1 Comb. Salto`):** Cada Buraco Negro conecta deterministicamente a um sistema distante em outro setor galáctico (`≥ 110 AL`), permitindo atravessar metade da galáxia gastando apenas **1 Combustível de Salto** (com SV ou CV + Motor de Salto) em vez de 3.
+  - **Sinergia de Singularidade (Link #11 das Bolhas):** Sistemas de Buraco Negro reduzem **Painéis Solares para `45%`**, amplificam **Reatores de Fissão e Fusão em `+35% kW`**, concedem **`+25%` sorte extra de raridade em Armas Procedurais** e premiam a primeira descoberta com **`+1 Cristal de Angelita` e `+120 XP`**.
 - **Planetas & Biomas:** Cada estrela possui seus próprios planetas orbitais (até 6 por sistema, além dos 9 mundos clássicos nos sistemas iniciais *Kepler*, *Cygnus* e *Helios*), combinando **8 biomas** (*Planícies*, *Terras Altas*, *Cânions*, *Bosque de Cristal*, *Floresta de Esporos*, *Geleiras*, *Terras de Cinza* e *Dunas*).
 - **Exploração de Superfície e Órbita:**
   - Cavernas subterrâneas, **Masmorras com Cofres de Saque**, Pontos de Interesse (**POIs**), **Vilas Comerciais** em cada planeta e **Estações Orbitais** + campos de asteroides ao sair da atmosfera (`O`).
-  - **Mapa Planetário e Mapa Estelar 3D/2D (`M`)** com busca por nome, filtros por setor, classe espectral e economia, distância em anos-luz e salto interestelar direto.
+  - **Mapa Planetário e Mapa Estelar 3D/2D (`M`)** com busca por nome, filtros por setor, classe espectral (incluindo botão rápido **Buracos Negros / `BH`** com arco visual de **Túnel de Minhoca**) e economia, distância em anos-luz e salto interestelar direto.
 
 ---
 
@@ -258,7 +263,7 @@ Comercial ──▶ Materiais Avançados ──▶ Científica ──▶ Comerci
 - **Bancada de Leveis (`L`):** Converta **Cristais de Angelita** em XP para subir de patente (*Cadete Planetário* → *Explorador Orbital* → *Pioneiro Galáctico* → *Comandante de Frota* → *Arquiteto Estelar*) e ganhar vida, O₂, dano e velocidade de mineração.
 - **Árvore de Habilidades (12 nós em 3 ramos):** *Sobrevivência & Traje*, *Mineração & Engenharia* e *Combate & Tática*.
 - **Árvore de Tecnologias (13 nós):** Desbloqueie equipamentos avançados, estufas, energias renováveis, fissão, fusão, veículos HV, naves SV, motor de salto e nave capital CV.
-- **Estúdio de Blueprints (`N`):** Salve, importe, exporte e instancie projetos personalizados de bases e naves.
+- **Estúdio de Blueprints (`N` e aba `Projetos` em `C`):** Catálogo de fábrica com **20 Blueprints prontos (5 de cada classe — 5 Bases, 5 Planadores HV, 5 Naves Pequenas SV e 5 Naves Capitais CV)** com filtros por classe, além de captura e salvamento ilimitado de projetos personalizados de bases e naves.
 - **Armazenamento Persistente:** Inventário de 36 slots (`9` hotbar + `27` mochila) e **Baús de Base** de 27 slots individuais.
 
 ---
@@ -324,7 +329,7 @@ Em vez de misturar todas as mecânicas em um único bloco desordenado — ou dei
 | **2 · Mineração, Indústria & Energia** | `P` / `C` | **Sindicato Vespera (STV)** | Multiferramenta, 38 blocos, 70 receitas, Solar/Eólica/Hídrica/Carvão/Fissão/Fusão e Eletrólise | Energiza **B1** (`+30%`), dá `-25%` custo de reparo de Armas e Armaduras (**B3**) com `>=20 kW` líquidos, fabrica peças de nave (**B5**) | Água e velocidade do Fazendeiro (**B1**), Angelitas de Masmorras (**B3**) para Tecnologias (`L`), **STV** (**B4**: `+25%` kW total e `-20%` custo kWh na Eletrólise) |
 | **3 · Combate, Armas, Armaduras & Masmorras** | `K` | **Federação Solar (FED)** | Armas Procedurais (desgaste + 3 consertos), 4 conjuntos de Armadura, Masmorras, POIs, Piratas e Procurado | Angelitas & minérios raros p/ Tecnologias (**B2**), reputação ao derrotar Piratas (**B4**), segurança orbital/galáctica (**B5**) | Armaduras/Munição/Oficina Energizada `-25%` (**B2**), HP extra e rações (**B1**), **FED** (**B4**: `+20%` dano e `-20%` desgaste por tiro), distância galáctica (**B5**: até `+25%` sorte de raridade) |
 | **4 · Diplomacia, 80 Missões & Economia NMS** | `J` | **Consórcio Orion (CMO)** | 4 Facções Humanas neutras, Piratas, 80 tipos de missões e 2 ciclos econômicos (7 economias / 21 mercadorias) | Distribui bônus exclusivos 1-para-1 para **todas** as outras 4 bolhas (`OCL`→B1, `STV`→B2, `FED`→B3, `CMO`→B5) + Créditos | Naves CV com Motor de Salto (**B5**) para rodar os ciclos NMS, além das atividades de **B1–B3** para cumprir as 80 missões |
-| **5 · Naves Modulares, Órbita & 1.024 Estrelas** | `B` / `M` | **Consórcio Orion (CMO)** | Naves HV/SV/CV andáveis, Órbita, Estação Polaris, 1.024 estrelas em 7 setores e Tripulação Co-op | Multiplica lucros agrícolas em estrelas Comerciais (`+25%`) e Científicas (`+18%`) (**B1**), aumenta raridade de armas na fronteira (`+25%`) (**B3**), executa ciclos NMS (**B4**) | Blocos estruturais, reatores e combustíveis (**B2**), armas/armaduras contra Piratas espaciais (**B3**), **CMO** (**B4**: até `25%` chance de economizar Combustível Orbital/Salto) |
+| **5 · Naves Modulares, Órbita & 1.024 Estrelas** | `B` / `M` | **Consórcio Orion (CMO)** | Naves HV/SV/CV andáveis, Órbita, Estação Polaris, 1.024 estrelas em 7 setores, **Buracos Negros 3D com Túneis de Minhoca** e Tripulação Co-op | Multiplica lucros agrícolas em estrelas Comerciais (`+25%`) e Científicas (`+18%`) (**B1**), amplia Fissão/Fusão (`+35%`, Solar `45%`) em Buracos Negros (**B2**), aumenta raridade de armas na fronteira (`+25%`) e em Singularidades (`+25%`, até `+40%` total) (**B3**), executa ciclos NMS e atalhos de Minhoca por `1` Comb. Salto (**B4**) | Blocos estruturais, reatores nucleares e combustíveis (**B2**), armas/armaduras contra Piratas espaciais (**B3**), **CMO** (**B4**: até `25%` chance de economizar Combustível Orbital/Salto) |
 
 #### Jornada do Pioneiro · Tutoriais em Missões por Bolha (Tecla `F1`)
 Para que novos jogadores aprendam todas as mecânicas jogando, o jogo traz uma linha de **15 Missões Tutoriais Guiadas (3 por Bolha)** integrada diretamente ao HUD e ao auto-save:
@@ -383,16 +388,17 @@ Sempre que uma nova mecânica for adicionada ao **ASTROVOX NG**, a revisão do e
 
 - `src/game/armor.ts` — Sistema de armaduras em 4 slots (Capacete, Peitoral, Perneiras, Botas), 4 conjuntos, bônus 4/4 e durabilidade
 - `src/game/audio.ts` — Síntese procedural de efeitos sonoros (Web Audio API)
+- `src/game/blueprints.ts` — Catálogo de 20 Blueprints de fábrica (5 Bases, 5 HV, 5 SV e 5 CV) com metadados de classe
 - `src/game/economy.ts` — Economia galáctica estilo No Man’s Sky (7 economias, 2 ciclos, 21 mercadorias)
 - `src/game/engine.ts` — Motor principal 3D Three.js, física, sobrevivência, combate, fazendinha, naves, energia e auto-save
-- `src/game/entities.ts` — Modelos 3D de unidades de facção, piratas, animais da fazenda, plantações, drones, mechs e avatares remotos
+- `src/game/entities.ts` — Modelos 3D de unidades de facção, piratas, animais da fazenda, céu com Buracos Negros relativísticos, drones, mechs e avatares remotos
 - `src/game/factions.ts` — 4 facções humanas neutras, Piratas, tabela de reputação e 80 tipos de missões
 - `src/game/farming.ts` — Fazendinha completa estilo Stardew Valley (4 estações, clima, 10 culturas com rebrota e qualidade, 4 animais 3D, barris artesanais e caixa de expedição)
-- `src/game/galaxy.ts` — Gerador determinístico de 1.024 estrelas, 7 setores, classes espectrais e planetas
+- `src/game/galaxy.ts` — Gerador determinístico de 1.024 estrelas, Buracos Negros com Túneis de Minhoca, 7 setores, classes espectrais e planetas
 - `src/game/inventory.ts` — Inventário de 36 slots (hotbar + mochila), stacks e baús de 27 slots
 - `src/game/music.ts` — Trilha sonora sinfônica adaptativa inspirada em space opera (abertura, exploração, órbita e marcha de perigo)
 - `src/game/network.ts` — Cliente WebSocket multiplayer (salas, blocos, chat e tripulação de naves)
-- `src/game/synergies.ts` — Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (10 conexões) e balanceamento centralizado
+- `src/game/synergies.ts` — Arquitetura das 5 Bolhas Interdependentes, motor de sinergias ao vivo (11 conexões) e balanceamento centralizado
 - `src/game/textures.ts` — Geração procedural de texturas voxel e ícones 3D em canvas
 - `src/game/tutorials.ts` — Jornada do Pioneiro: 15 missões tutoriais guiadas (3 por bolha), rastreio automático e recompensas iniciais
 - `src/game/types.ts` — Tipos centrais, 38 blocos, receitas, árvores de habilidades/tecnologias e presets
@@ -473,11 +479,13 @@ Este repositório mantém **versão semântica (SemVer)**, **Releases** e o **`R
 
 <!-- AUTO-RELEASES:START -->
 ### v1.2.1 — 2026-12-18
+- **Catálogo de 20 Blueprints (5 por Classe — `N` e `C`):** 5 Bases/Estruturas, 5 Veículos Planadores (HV), 5 Naves Pequenas (SV) e 5 Naves Capitais (CV) com filtros por classe, funções dedicadas (Fazenda, Defesa, Usina Nuclear, Caça, Comércio NMS, Arca e Encouraçado de Buraco Negro) e posicionamento imediato.
+- **Buracos Negros & Túneis de Minhoca (`M`):** Singularidades galácticas distribuídas entre as 1.024 estrelas (incluindo o supermassivo `Sagittarius-X*`), renderização 3D relativística no céu/órbita (horizonte de eventos, anel de fótons, discos de acreção e jatos polares), filtro `BH` + arco de minhoca no Mapa Galáctico, salto interestelar por `1 Comb. Salto`, recompensa de primeira descoberta (`+1 Angelita` + `120 XP`) e conexão #11 das Bolhas (`Solar 45%`, `Fissão/Fusão +35% kW`, `Raridade de Armas +25%`).
 - **Jornada do Pioneiro (`F1`):** 15 missões tutoriais guiadas (3 por Bolha) com evolução item por item ao vivo no HUD (ex.: `Basalto 2/4`, `Regolito 4/4`, `Energia líquida 12/20 kW`), rastreador de contratos ativos de facções (`J`) e recompensas resgatáveis em 1 clique.
-- **Ecossistema das 5 Bolhas Interdependentes (`Y`):** 10 conexões de sinergia e balanceamento cruzado entre Sobrevivência/Fazendinha, Indústria/Energia, Combate/Armas, Diplomacia/Economia NMS e Naves/1.024 Estrelas.
+- **Ecossistema das 5 Bolhas Interdependentes (`Y`):** 11 conexões de sinergia e balanceamento cruzado entre Sobrevivência/Fazendinha, Indústria/Energia, Combate/Armas, Diplomacia/Economia NMS e Naves/1.024 Estrelas + Buracos Negros.
 - **Fazendinha Completa (Stardew Valley `U`):** 10 culturas com rebrota e estrelas, 4 estações, clima dinâmico, 4 animais 3D, Enxada/Regador, Aspersores 3×3 e 5×5, Espantalhos, Barris Artesanais e Caixa de Expedição.
 - **Água Física (Minecraft) & Menu de Volume:** Propagação de água com nascentes infinitas 2×2, baldes/garrafas e mixer independente de volume Master, Música e Efeitos.
-- **Sincronização GitHub sem Conflitos:** Pipeline ajustada para publicar tags e instaladores sem sobrescrever `README.md` em `main`.
+- **Licença MIT & Sincronização GitHub sem Conflitos:** Repositório licenciado sob MIT (`LICENSE`) e pipeline ajustada para publicar tags e instaladores sem sobrescrever `README.md` em `main`.
 - **Instaladores Desktop:** `ASTROVOX-v1.2.1-debian13-amd64.deb` · `ASTROVOX-v1.2.1-ubuntu26.04-amd64.deb` · `ASTROVOX-v1.2.1-windows-x64-setup.exe`
 
 ### v1.1.0 — 2026-12-17

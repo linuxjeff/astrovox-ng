@@ -721,12 +721,15 @@ export interface CelestialSky {
   group: THREE.Group;
   atmosphereMesh: THREE.Mesh;
   sunMesh: THREE.Mesh;
+  blackHoleGroup: THREE.Group | null;
+  isBlackHole: boolean;
   planetGroup: THREE.Group;
   planetMesh: THREE.Mesh;
   ringMesh: THREE.Mesh;
   stars: THREE.Points;
   starMat: THREE.PointsMaterial;
   updateAtmosphere: (horizonColor: THREE.Color, zenithColor: THREE.Color, orbitBlend: number) => void;
+  updateBlackHole: (dt: number) => void;
   dispose: () => void;
 }
 
@@ -782,8 +785,102 @@ function createSunCoronaTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createCelestialSky(starCount: number, planetColor: number, ringColor: number): CelestialSky {
+function createAccretionDiskTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const half = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Base glowing accretion disk radial plasma gradient
+  const grad = ctx.createRadialGradient(half, half, half * 0.24, half, half, half * 0.98);
+  grad.addColorStop(0.0, 'rgba(0, 0, 0, 0)');
+  grad.addColorStop(0.05, 'rgba(255, 250, 225, 0.98)');
+  grad.addColorStop(0.18, 'rgba(255, 196, 92, 0.92)');
+  grad.addColorStop(0.42, 'rgba(249, 115, 22, 0.74)');
+  grad.addColorStop(0.7, 'rgba(168, 85, 247, 0.42)');
+  grad.addColorStop(0.88, 'rgba(99, 102, 241, 0.16)');
+  grad.addColorStop(1.0, 'rgba(15, 23, 42, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.98, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Relativistic swirling spiral plasma filaments
+  ctx.save();
+  ctx.translate(half, half);
+  for (let i = 0; i < 42; i++) {
+    const startAng = (i / 42) * Math.PI * 2;
+    const innerR = half * (0.28 + (i % 5) * 0.08);
+    const outerR = Math.min(half * 0.93, innerR + half * (0.24 + (i % 3) * 0.1));
+    ctx.beginPath();
+    for (let s = 0; s <= 18; s++) {
+      const t = s / 18;
+      const r = innerR + (outerR - innerR) * t;
+      const a = startAng + t * 1.45;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (s === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle =
+      i % 3 === 0
+        ? 'rgba(255, 244, 214, 0.42)'
+        : i % 3 === 1
+          ? 'rgba(251, 146, 60, 0.34)'
+          : 'rgba(192, 132, 252, 0.28)';
+    ctx.lineWidth = i % 2 === 0 ? 3.2 : 1.8;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Punch crisp dark event-horizon cutout in center
+  ctx.globalCompositeOperation = 'destination-out';
+  const hole = ctx.createRadialGradient(half, half, half * 0.18, half, half, half * 0.28);
+  hole.addColorStop(0, 'rgba(0,0,0,1)');
+  hole.addColorStop(0.75, 'rgba(0,0,0,0.92)');
+  hole.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = hole;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createBlackHoleGlowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255, 232, 185, 0.52)');
+  grad.addColorStop(0.28, 'rgba(249, 115, 22, 0.45)');
+  grad.addColorStop(0.56, 'rgba(168, 85, 247, 0.28)');
+  grad.addColorStop(0.82, 'rgba(76, 29, 149, 0.1)');
+  grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createCelestialSky(
+  starCount: number,
+  planetColor: number,
+  ringColor: number,
+  isBlackHole = false,
+): CelestialSky {
   const group = new THREE.Group();
+  const extraDisposables: Array<{ dispose: () => void }> = [];
 
   // 1. Atmospheric Horizon-to-Zenith Scattering Sky Dome (zero shader overhead, crisp realistic gradients)
   const atmoGeo = new THREE.SphereGeometry(275, 24, 14);
@@ -801,7 +898,7 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
   group.add(atmosphereMesh);
 
   const tmpCol = new THREE.Color();
-  const deepSpaceCol = new THREE.Color(0x02040d);
+  const deepSpaceCol = new THREE.Color(isBlackHole ? 0x05020d : 0x02040d);
   const updateAtmosphere = (horizonColor: THREE.Color, zenithColor: THREE.Color, orbitBlend: number) => {
     const colAttr = atmoGeo.attributes.color as THREE.BufferAttribute;
     const arr = colAttr.array as Float32Array;
@@ -825,7 +922,7 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
     colAttr.needsUpdate = true;
   };
 
-  // 2. Luminous Sun + Additive Solar Corona
+  // 2. Luminous Sun + Additive Solar Corona (hidden when system hosts a Black Hole)
   const sunMat = new THREE.MeshBasicMaterial({ color: 0xfff8e1, fog: false });
   const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(8.5, 16, 16), sunMat);
   const coronaTex = createSunCoronaTexture();
@@ -839,7 +936,153 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
   const coronaSprite = new THREE.Sprite(coronaMat);
   coronaSprite.scale.set(44, 44, 1);
   sunMesh.add(coronaSprite);
+  sunMesh.visible = !isBlackHole;
   group.add(sunMesh);
+
+  // 2B. Composite 3D Black Hole Singularity (Event Horizon + Photon Ring + Dual Relativistic Accretion Disks + Lensed Arch + Twin Jets)
+  let blackHoleGroup: THREE.Group | null = null;
+  let primaryDiskMesh: THREE.Mesh | null = null;
+  let innerDiskMesh: THREE.Mesh | null = null;
+  let jetUpperMesh: THREE.Mesh | null = null;
+  let jetLowerMesh: THREE.Mesh | null = null;
+  let bhAnimTime = 0;
+
+  if (isBlackHole) {
+    blackHoleGroup = new THREE.Group();
+
+    // (1) Pure light-absorbing Event Horizon Sphere
+    const ehGeo = new THREE.SphereGeometry(12.2, 28, 20);
+    const ehMat = new THREE.MeshBasicMaterial({ color: 0x010104, fog: false });
+    const eventHorizon = new THREE.Mesh(ehGeo, ehMat);
+    eventHorizon.renderOrder = 2;
+    blackHoleGroup.add(eventHorizon);
+    extraDisposables.push(ehGeo, ehMat);
+
+    // (2) Incandescent Photon Sphere Rim
+    const photonGeo = new THREE.TorusGeometry(12.8, 0.55, 14, 64);
+    const photonMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3d1,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const photonRing = new THREE.Mesh(photonGeo, photonMat);
+    photonRing.renderOrder = 3;
+    blackHoleGroup.add(photonRing);
+    extraDisposables.push(photonGeo, photonMat);
+
+    // (3) Primary Relativistic Swirling Accretion Disk
+    const diskTex = createAccretionDiskTexture();
+    const primaryDiskGeo = new THREE.PlaneGeometry(86, 86);
+    const primaryDiskMat = new THREE.MeshBasicMaterial({
+      map: diskTex,
+      transparent: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    primaryDiskMesh = new THREE.Mesh(primaryDiskGeo, primaryDiskMat);
+    primaryDiskMesh.rotation.x = Math.PI * 0.43;
+    primaryDiskMesh.rotation.y = 0.16;
+    primaryDiskMesh.renderOrder = 4;
+    blackHoleGroup.add(primaryDiskMesh);
+    extraDisposables.push(diskTex, primaryDiskGeo, primaryDiskMat);
+
+    // (4) Secondary Hot Inner Plasma Disk (counter-rotating)
+    const innerDiskGeo = new THREE.PlaneGeometry(56, 56);
+    const innerDiskMat = new THREE.MeshBasicMaterial({
+      map: diskTex,
+      color: 0xffd28a,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    innerDiskMesh = new THREE.Mesh(innerDiskGeo, innerDiskMat);
+    innerDiskMesh.rotation.x = Math.PI * 0.43;
+    innerDiskMesh.rotation.y = 0.16;
+    innerDiskMesh.renderOrder = 5;
+    blackHoleGroup.add(innerDiskMesh);
+    extraDisposables.push(innerDiskGeo, innerDiskMat);
+
+    // (5) Gravitationally Lensed Halo Ring (bent light arching over poles like Gargantua)
+    const lensGeo = new THREE.TorusGeometry(15.4, 1.35, 14, 64);
+    const lensMat = new THREE.MeshBasicMaterial({
+      color: 0xfb923c,
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const lensArch = new THREE.Mesh(lensGeo, lensMat);
+    lensArch.rotation.y = 0.25;
+    lensArch.renderOrder = 4;
+    blackHoleGroup.add(lensArch);
+    extraDisposables.push(lensGeo, lensMat);
+
+    // (6 & 7) Twin Polar Astrophysical Relativistic Jets (+Y and -Y)
+    const jetGeo = new THREE.ConeGeometry(3.6, 68, 16, 1, true);
+    const jetMat = new THREE.MeshBasicMaterial({
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    jetUpperMesh = new THREE.Mesh(jetGeo, jetMat);
+    jetUpperMesh.position.y = 40;
+    jetUpperMesh.rotation.x = Math.PI;
+    jetUpperMesh.renderOrder = 3;
+    blackHoleGroup.add(jetUpperMesh);
+
+    jetLowerMesh = new THREE.Mesh(jetGeo, jetMat);
+    jetLowerMesh.position.y = -40;
+    jetLowerMesh.renderOrder = 3;
+    blackHoleGroup.add(jetLowerMesh);
+    extraDisposables.push(jetGeo, jetMat);
+
+    // (8) Outer Gravitational Lensing Corona Glow
+    const bhGlowTex = createBlackHoleGlowTexture();
+    const bhGlowMat = new THREE.SpriteMaterial({
+      map: bhGlowTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const bhGlowSprite = new THREE.Sprite(bhGlowMat);
+    bhGlowSprite.scale.set(104, 104, 1);
+    bhGlowSprite.renderOrder = 1;
+    blackHoleGroup.add(bhGlowSprite);
+    extraDisposables.push(bhGlowTex, bhGlowMat);
+
+    blackHoleGroup.rotation.z = 0.22;
+    group.add(blackHoleGroup);
+  }
+
+  const updateBlackHole = (dt: number) => {
+    if (!blackHoleGroup) return;
+    bhAnimTime += dt;
+    if (primaryDiskMesh) {
+      primaryDiskMesh.rotation.z -= dt * 0.42;
+    }
+    if (innerDiskMesh) {
+      innerDiskMesh.rotation.z += dt * 0.78;
+    }
+    if (jetUpperMesh && jetLowerMesh) {
+      const shimmer = 0.92 + Math.sin(bhAnimTime * 3.1) * 0.1;
+      jetUpperMesh.scale.set(shimmer, 1, shimmer);
+      jetLowerMesh.scale.set(shimmer, 1, shimmer);
+    }
+  };
 
   // 3. Realistic Banded Ringed Gas Giant hanging on the distant planetary horizon
   const planetGroup = new THREE.Group();
@@ -882,7 +1125,7 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
   const starMat = new THREE.PointsMaterial({
-    color: 0xe0f2fe,
+    color: isBlackHole ? 0xe9d5ff : 0xe0f2fe,
     size: 1.4,
     sizeAttenuation: true,
     transparent: true,
@@ -896,12 +1139,15 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
     group,
     atmosphereMesh,
     sunMesh,
+    blackHoleGroup,
+    isBlackHole,
     planetGroup,
     planetMesh,
     ringMesh,
     stars,
     starMat,
     updateAtmosphere,
+    updateBlackHole,
     dispose: () => {
       atmoGeo.dispose();
       atmoMat.dispose();
@@ -909,6 +1155,7 @@ export function createCelestialSky(starCount: number, planetColor: number, ringC
       sunMat.dispose();
       coronaTex.dispose();
       coronaMat.dispose();
+      for (const d of extraDisposables) d.dispose();
       gasTex.dispose();
       planetMesh.geometry.dispose();
       planetMat.dispose();

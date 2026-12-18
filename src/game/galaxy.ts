@@ -4,7 +4,7 @@ import type { BiomeId, PlanetConfig, PlanetId, StarSystemConfig, StarSystemId } 
 export const GALAXY_STAR_COUNT = 1024;
 export const MAX_PLANETS_PER_STAR = 6;
 
-export type SpectralClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
+export type SpectralClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M' | 'BH';
 
 export interface SpectralInfo {
   code: SpectralClass;
@@ -72,7 +72,50 @@ export const SPECTRAL_CLASSES: Record<SpectralClass, SpectralInfo> = {
     tempLabel: '3.100 K',
     radiusPx: 2.0,
   },
+  BH: {
+    code: 'BH',
+    label: 'Buraco Negro (Singularidade)',
+    color: '#c084fc',
+    glowColor: 'rgba(249, 115, 22, 0.78)',
+    tempLabel: 'Disco 120.000 K · Horizonte 0 K',
+    radiusPx: 4.9,
+  },
 };
+
+const BLACK_HOLE_NAMES = [
+  'Sagittarius-X*',
+  'Gargantua Prime',
+  'Cygnus X-1',
+  'Erebus Singularis',
+  'Abismo de Carina',
+  'Horizonte de Orion',
+  'Vórtice de Draco',
+  'Nadir Absoluto',
+  'Kael Evento',
+  'Lira Negra',
+  'Quasar Umbra',
+  'Tiamat Vazio',
+  'Nyx Singularis',
+  'Corvus Colapso',
+  'Draconis X-9',
+  'Aethel Abismo',
+  'Vespera Evento',
+  'Oberon Negro',
+  'Hydra Singularis',
+  'Thalassa Vórtice',
+  'Zenith Horizonte',
+  'Scorpionis X-4',
+  'Cetus Colapso',
+  'Persei Abismo',
+  'Valkyr Singularis',
+  'Vela X-7',
+  'Pyxis Evento',
+  'Rigel Sombra',
+  'Antares Colapso',
+  'Mizar Abismo',
+  'Lyra Horizonte',
+  'Spica Singularis',
+];
 
 export const GALAXY_SECTORS = [
   'Núcleo Polaris',
@@ -471,14 +514,17 @@ function pick<T>(arr: readonly T[], rng: () => number): T {
 
 function pickSpectralClass(rng: () => number, radiusNorm: number): SpectralClass {
   const r = rng();
+  // Rare Stellar Black Holes (~2.6% of stars, slightly richer near deep core & outer frontier)
+  const bhChance = radiusNorm < 0.16 || radiusNorm > 0.72 ? 0.032 : 0.022;
+  if (r < bhChance) return 'BH';
   // Core has slightly more luminous O/B/A stars; rim has slightly more K/M stars
   const coreBias = (1 - radiusNorm) * 0.05;
-  if (r < 0.03 + coreBias * 0.5) return 'O';
-  if (r < 0.11 + coreBias) return 'B';
-  if (r < 0.23 + coreBias) return 'A';
-  if (r < 0.39) return 'F';
-  if (r < 0.61) return 'G';
-  if (r < 0.82) return 'K';
+  if (r < 0.055 + coreBias * 0.5) return 'O';
+  if (r < 0.13 + coreBias) return 'B';
+  if (r < 0.25 + coreBias) return 'A';
+  if (r < 0.41) return 'F';
+  if (r < 0.62) return 'G';
+  if (r < 0.83) return 'K';
   return 'M';
 }
 
@@ -488,6 +534,15 @@ function pickArchetypeForSlot(
   totalPlanets: number,
   rng: () => number,
 ): PlanetArchetype {
+  // Planets outside the Roche limit of a Black Hole are exotic tidal/crystalline/volcanic/cryogenic worlds
+  if (spectral === 'BH') {
+    if (slotIdx === 0) return rng() < 0.55 ? 'volcanic' : 'crystalline';
+    const r = rng();
+    if (r < 0.42) return 'crystalline';
+    if (r < 0.68) return 'cryogenic';
+    if (r < 0.86) return 'frontier';
+    return 'barren_moon';
+  }
   const orbitRatio = totalPlanets <= 1 ? 0.5 : slotIdx / (totalPlanets - 1);
   // Hot inner orbit
   if (orbitRatio < 0.24) {
@@ -588,10 +643,12 @@ export function generateProceduralStarSystems(
   systems: StarSystemConfig[];
   systemMap: Map<StarSystemId, StarSystemConfig>;
   totalPlanets: number;
+  blackHoleCount: number;
 } {
   const systems: StarSystemConfig[] = [];
   const systemMap = new Map<StarSystemId, StarSystemConfig>();
   let totalPlanets = 0;
+  let blackHoleCount = 0;
 
   // Indices 0, 1, 2 are the curated starter/core systems
   const coreOrder = ['kepler_sys', 'cygnus_sys', 'helios_sys'];
@@ -625,7 +682,14 @@ export function generateProceduralStarSystems(
     let gy = 0;
     let sector: GalaxySector = 'Núcleo Polaris';
 
-    if (radiusNorm < 0.14) {
+    // Index 3 is the guaranteed iconic Supermassive Central Black Hole near the Galactic Core
+    const isCentralBlackHole = i === 3;
+
+    if (isCentralBlackHole) {
+      gx = -8.4;
+      gy = -10.8;
+      sector = 'Núcleo Polaris';
+    } else if (radiusNorm < 0.14) {
       // Barred galactic core cluster
       const theta = rng() * Math.PI * 2;
       const barStretch = 1.35;
@@ -655,13 +719,18 @@ export function generateProceduralStarSystems(
     gy = Math.round(gy * 10) / 10;
     const realDist = Math.round(Math.hypot(gx, gy) * 10) / 10;
 
-    const spectralClass = pickSpectralClass(rng, radiusNorm);
+    const spectralClass: SpectralClass = isCentralBlackHole
+      ? 'BH'
+      : pickSpectralClass(rng, radiusNorm);
+    const isBlackHole = spectralClass === 'BH';
     const specInfo = SPECTRAL_CLASSES[spectralClass];
 
-    // Planet count: 2 to 6 planets per star (average ~4.0 -> ~4,100+ explorable planets!)
+    // Planet count: Black Holes host 2..4 exotic tidal worlds; regular stars host 2..6
     const pRoll = rng();
     let planetCount = 3;
-    if (pRoll < 0.14) planetCount = 2;
+    if (isBlackHole) {
+      planetCount = isCentralBlackHole ? 3 : pRoll < 0.35 ? 2 : pRoll < 0.78 ? 3 : 4;
+    } else if (pRoll < 0.14) planetCount = 2;
     else if (pRoll < 0.42) planetCount = 3;
     else if (pRoll < 0.72) planetCount = 4;
     else if (pRoll < 0.91) planetCount = 5;
@@ -672,13 +741,20 @@ export function generateProceduralStarSystems(
       planets.push(`g_${i}_${p}`);
     }
 
-    // Generate distinctive star name
-    const prefix = STAR_PREFIXES[(i * 17 + Math.floor(rng() * STAR_PREFIXES.length)) % STAR_PREFIXES.length];
-    const suffix = STAR_SUFFIXES[Math.floor(rng() * STAR_SUFFIXES.length)];
-    const greek = GREEK_DESIGNATIONS[Math.floor(rng() * GREEK_DESIGNATIONS.length)];
-    let starName = `${prefix}${suffix} ${greek}`;
-    if (usedNames.has(starName)) {
-      starName = `${prefix}${suffix}-${i + 1}`;
+    // Generate distinctive star / singularity name
+    let starName: string;
+    if (isBlackHole) {
+      const bhTemplate = BLACK_HOLE_NAMES[blackHoleCount % BLACK_HOLE_NAMES.length];
+      starName = usedNames.has(bhTemplate) ? `${bhTemplate} X-${blackHoleCount + 1}` : bhTemplate;
+      blackHoleCount++;
+    } else {
+      const prefix = STAR_PREFIXES[(i * 17 + Math.floor(rng() * STAR_PREFIXES.length)) % STAR_PREFIXES.length];
+      const suffix = STAR_SUFFIXES[Math.floor(rng() * STAR_SUFFIXES.length)];
+      const greek = GREEK_DESIGNATIONS[Math.floor(rng() * GREEK_DESIGNATIONS.length)];
+      starName = `${prefix}${suffix} ${greek}`;
+      if (usedNames.has(starName)) {
+        starName = `${prefix}${suffix}-${i + 1}`;
+      }
     }
     usedNames.add(starName);
 
@@ -687,18 +763,23 @@ export function generateProceduralStarSystems(
     const sys: StarSystemConfig = {
       id: sysId,
       index: i,
-      catalogCode,
+      catalogCode: isBlackHole ? `BH-${String(blackHoleCount).padStart(3, '0')}` : catalogCode,
       name: starName,
-      subtitle: `${specInfo.label} · ${sector} · ${planetCount} planetas exploráveis`,
+      subtitle: isBlackHole
+        ? isCentralBlackHole
+          ? `Buraco Negro Supermassivo Central · ${planetCount} mundos exóticos · Túnel de Minhoca ativo (+25% raridade, +35% Fusão)`
+          : `Singularidade Gravitacional · ${sector} · ${planetCount} mundos exóticos · Salto de Minhoca (1 Comb. Salto)`
+        : `${specInfo.label} · ${sector} · ${planetCount} planetas exploráveis`,
       distanceLabel: `${realDist.toFixed(1).replace('.', ',')} Anos-Luz`,
       starColor: specInfo.color,
       spectralClass,
+      isBlackHole,
       sector,
       gx,
       gy,
       planets,
-      economyId: econProfile.economyId,
-      economyTier: econProfile.economyTier,
+      economyId: isBlackHole ? 'scientific' : econProfile.economyId,
+      economyTier: isBlackHole ? 3 : econProfile.economyTier,
       controllingFaction: econProfile.controllingFaction,
     };
 
@@ -707,7 +788,31 @@ export function generateProceduralStarSystems(
     totalPlanets += planetCount;
   }
 
-  return { systems, systemMap, totalPlanets };
+  // Deterministically link each Black Hole to a distant destination system (Gravitational Wormhole Tunnel)
+  for (let i = 0; i < systems.length; i++) {
+    const sys = systems[i];
+    if (!sys.isBlackHole) continue;
+    const wRng = mulberry32(hashInt(sys.index * 54321 + 9973));
+    let bestTarget: StarSystemConfig | null = null;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const candIdx = 4 + Math.floor(wRng() * (systems.length - 4));
+      const cand = systems[candIdx];
+      if (!cand || cand.id === sys.id || cand.isBlackHole) continue;
+      const dist = Math.hypot(cand.gx - sys.gx, cand.gy - sys.gy);
+      if (dist >= 110 && cand.sector !== sys.sector) {
+        bestTarget = cand;
+        break;
+      }
+      if (!bestTarget && dist >= 70) {
+        bestTarget = cand;
+      }
+    }
+    if (bestTarget) {
+      sys.wormholeTargetSystemId = bestTarget.id;
+    }
+  }
+
+  return { systems, systemMap, totalPlanets, blackHoleCount };
 }
 
 export function buildProceduralPlanetConfig(
@@ -722,8 +827,9 @@ export function buildProceduralPlanetConfig(
   const archetypeKind = pickArchetypeForSlot(starSystem.spectralClass, planetIdx, totalPlanets, rng);
   const tpl = ARCHETYPES[archetypeKind];
 
-  const gravity =
-    Math.round((tpl.gravityRange[0] + rng() * (tpl.gravityRange[1] - tpl.gravityRange[0])) * 10) / 10;
+  const isBh = Boolean(starSystem.isBlackHole);
+  const rawGravity = tpl.gravityRange[0] + rng() * (tpl.gravityRange[1] - tpl.gravityRange[0]);
+  const gravity = Math.round((isBh ? rawGravity * 1.14 : rawGravity) * 10) / 10;
   const gRatio = (gravity / 22.8).toFixed(2);
   const o2DrainRate =
     Math.round((tpl.o2DrainRange[0] + rng() * (tpl.o2DrainRange[1] - tpl.o2DrainRange[0])) * 100) / 100;
@@ -740,7 +846,7 @@ export function buildProceduralPlanetConfig(
     }
   }
 
-  const baseStarWord = starSystem.name.split(' ')[0];
+  const baseStarWord = starSystem.name.split(' ')[0].replace(/[^a-zA-ZÀ-ÿ0-9-]/g, '');
   const roman = ROMAN_NUMERALS[planetIdx] ?? String(planetIdx + 1);
   const planetName = `${baseStarWord}-${roman}`;
 
@@ -766,27 +872,31 @@ export function buildProceduralPlanetConfig(
     id: planetId,
     systemId: starSystem.id,
     name: planetName,
-    subtitle: `${pick(tpl.subtitlePool, rng)} · ${starSystem.sector}`,
+    subtitle: isBh
+      ? `Mundo de Maré da Singularidade · ${starSystem.sector}`
+      : `${pick(tpl.subtitlePool, rng)} · ${starSystem.sector}`,
     gravity,
     gravityLabel: `${gRatio}g`,
     atmosphere: pick(tpl.atmospherePool, rng),
     o2DrainRate,
-    daySkyHex: pick(tpl.daySky, rng),
-    sunsetSkyHex: pick(tpl.sunsetSky, rng),
-    nightSkyHex: pick(tpl.nightSky, rng),
+    daySkyHex: isBh ? 0x160d29 : pick(tpl.daySky, rng),
+    sunsetSkyHex: isBh ? 0x451a12 : pick(tpl.sunsetSky, rng),
+    nightSkyHex: isBh ? 0x05020d : pick(tpl.nightSky, rng),
     fogDensity,
-    sunColorHex: pick(tpl.sunHex, rng),
-    hemiSkyHex: pick(tpl.hemiSky, rng),
-    hemiGroundHex: pick(tpl.hemiGround, rng),
+    sunColorHex: isBh ? 0xfb923c : pick(tpl.sunHex, rng),
+    hemiSkyHex: isBh ? 0xa855f7 : pick(tpl.hemiSky, rng),
+    hemiGroundHex: isBh ? 0x2a1428 : pick(tpl.hemiGround, rng),
     surfaceTint,
     rockTint,
     seaLevel,
     waterTint: pick(tpl.waterTints, rng),
     biomes: [...pick(tpl.biomes, rng)],
     seed: worldSeed,
-    ringPlanetColor: pick(tpl.ringPlanetColors, rng),
-    ringColor: pick(tpl.ringColors, rng),
-    hazardNote: pick(tpl.hazardPool, rng),
+    ringPlanetColor: isBh ? 0x4c1d95 : pick(tpl.ringPlanetColors, rng),
+    ringColor: isBh ? 0xf97316 : pick(tpl.ringColors, rng),
+    hazardNote: isBh
+      ? 'Órbita de Buraco Negro: Painéis Solares operam a 45%, mas Fissão/Fusão ganham +35% kW e saques +25% chance Lendária!'
+      : pick(tpl.hazardPool, rng),
   };
 }
 
