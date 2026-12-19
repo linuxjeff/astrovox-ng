@@ -46,7 +46,7 @@ export const ARMOR_SETS: Record<ArmorTier, ArmorSetMeta> = {
     name: 'Exoesqueleto de Plasma',
     color: '#c084fc',
     setBonusDefensePct: 7,
-    setBonusLabel: 'Conjunto (4/4): +7% Defesa · +25 Vida · -10% Jetpack',
+    setBonusLabel: 'Conjunto (4/4): +7% Defesa · +25 Vida · +0.9s Jetpack',
   },
   4: {
     tier: 4,
@@ -54,7 +54,7 @@ export const ARMOR_SETS: Record<ArmorTier, ArmorSetMeta> = {
     name: 'Quântica Estelar',
     color: '#f59e0b',
     setBonusDefensePct: 8,
-    setBonusLabel: 'Conjunto (4/4): +8% Defesa · +40 Vida · +25 O₂',
+    setBonusLabel: 'Conjunto (4/4): +8% Defesa · +40 Vida · +25 O₂ · +1.5s Jetpack',
   },
 };
 
@@ -69,7 +69,9 @@ export interface ArmorDef {
   defensePct: number;
   bonusHealth: number;
   bonusOxygen: number;
-  /** Percentage reduction to jetpack energy drain (0..0.35) */
+  /** Extra seconds added to planetary jetpack duration and orbital EVA booster */
+  bonusJetpackSec: number;
+  /** Percentage reduction to jetpack energy drain (legacy compatibility) */
   jetpackDrainReduction: number;
   /** Percentage bonus to movement speed (0..0.2) */
   moveSpeedBonus: number;
@@ -91,6 +93,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 4,
     bonusHealth: 0,
     bonusOxygen: 15,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 90,
@@ -108,6 +111,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 7,
     bonusHealth: 15,
     bonusOxygen: 0,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 110,
@@ -125,12 +129,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 5,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 0.4,
     jetpackDrainReduction: 0.08,
     moveSpeedBonus: 0,
     maxDurability: 100,
     repairTitanium: 1,
     repairCrystal: 0,
-    description: 'Proteção articular leve. +5% Defesa e -8% gasto de energia do Jetpack.',
+    description: 'Proteção articular leve. +5% Defesa e +0.4s de Jetpack/Booster.',
   },
   {
     id: 'armor_boots_1',
@@ -142,12 +147,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 4,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 0.3,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0.06,
     maxDurability: 95,
     repairTitanium: 1,
     repairCrystal: 0,
-    description: 'Botas magnéticas leves. +4% Defesa e +6% velocidade de caminhada.',
+    description: 'Botas magnéticas leves. +4% Defesa, +6% velocidade e +0.3s Jetpack.',
   },
 
   // === TIER 2: TÁTICA DE TITÂNIO ===
@@ -161,6 +167,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 7,
     bonusHealth: 0,
     bonusOxygen: 28,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 145,
@@ -178,6 +185,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 12,
     bonusHealth: 30,
     bonusOxygen: 0,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 175,
@@ -195,12 +203,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 9,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 0.8,
     jetpackDrainReduction: 0.14,
     moveSpeedBonus: 0,
     maxDurability: 160,
     repairTitanium: 2,
     repairCrystal: 0,
-    description: 'Estabilizadores hidráulicos de Titânio. +9% Defesa e -14% gasto do Jetpack.',
+    description: 'Estabilizadores hidráulicos de Titânio. +9% Defesa e +0.8s de Jetpack/Booster.',
   },
   {
     id: 'armor_boots_2',
@@ -212,12 +221,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 8,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 0.5,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0.1,
     maxDurability: 150,
     repairTitanium: 2,
     repairCrystal: 0,
-    description: 'Amortecedores de impacto de combate. +8% Defesa e +10% velocidade.',
+    description: 'Amortecedores de impacto de combate. +8% Defesa, +10% vel. e +0.5s Jetpack.',
   },
 
   // === TIER 3: EXOESQUELETO DE PLASMA ===
@@ -231,6 +241,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 11,
     bonusHealth: 0,
     bonusOxygen: 48,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 210,
@@ -248,6 +259,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 18,
     bonusHealth: 50,
     bonusOxygen: 0,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 250,
@@ -265,12 +277,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 14,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 1.3,
     jetpackDrainReduction: 0.22,
     moveSpeedBonus: 0,
     maxDurability: 225,
     repairTitanium: 3,
     repairCrystal: 1,
-    description: 'Servomotores de plasma de alta eficiência. +14% Defesa e -22% gasto Jetpack.',
+    description: 'Servomotores de plasma de alta eficiência. +14% Defesa e +1.3s de Jetpack/Booster.',
   },
   {
     id: 'armor_boots_3',
@@ -282,12 +295,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 11,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 0.8,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0.14,
     maxDurability: 215,
     repairTitanium: 3,
     repairCrystal: 1,
-    description: 'Micro-jatos estabilizados. +11% Defesa e +14% velocidade de movimento.',
+    description: 'Micro-jatos estabilizados. +11% Defesa, +14% vel. e +0.8s Jetpack/Booster.',
   },
 
   // === TIER 4: QUÂNTICA ESTELAR ===
@@ -301,6 +315,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 15,
     bonusHealth: 0,
     bonusOxygen: 75,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 290,
@@ -318,6 +333,7 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 23,
     bonusHealth: 85,
     bonusOxygen: 0,
+    bonusJetpackSec: 0,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0,
     maxDurability: 340,
@@ -335,12 +351,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 18,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 1.8,
     jetpackDrainReduction: 0.32,
     moveSpeedBonus: 0,
     maxDurability: 310,
     repairTitanium: 5,
     repairCrystal: 2,
-    description: 'Estrutura de liga estelar supercondutora. +18% Defesa e -32% gasto Jetpack.',
+    description: 'Estrutura de liga estelar supercondutora. +18% Defesa e +1.8s de Jetpack/Booster.',
   },
   {
     id: 'armor_boots_4',
@@ -352,12 +369,13 @@ export const ARMOR_DEF_LIST: ArmorDef[] = [
     defensePct: 14,
     bonusHealth: 0,
     bonusOxygen: 0,
+    bonusJetpackSec: 1.2,
     jetpackDrainReduction: 0,
     moveSpeedBonus: 0.18,
     maxDurability: 295,
     repairTitanium: 5,
     repairCrystal: 2,
-    description: 'Botas antigravidade de última geração. +14% Defesa e +18% velocidade.',
+    description: 'Botas antigravidade de última geração. +14% Defesa, +18% vel. e +1.2s Jetpack/Booster.',
   },
 ];
 
@@ -415,6 +433,7 @@ export interface ArmorBonuses {
   damageTakenMult: number; // 1 - defensePct/100
   bonusHealth: number;
   bonusOxygen: number;
+  bonusJetpackSec: number;
   jetpackDrainMult: number;
   moveSpeedMult: number;
   equippedCount: number;
@@ -427,6 +446,7 @@ export function computeArmorBonuses(loadout: ArmorLoadout): ArmorBonuses {
   let defensePct = 0;
   let bonusHealth = 0;
   let bonusOxygen = 0;
+  let bonusJetpackSec = 0;
   let jetpackReduction = 0;
   let moveSpeedBonus = 0;
   let equippedCount = 0;
@@ -449,6 +469,7 @@ export function computeArmorBonuses(loadout: ArmorLoadout): ArmorBonuses {
     defensePct += def.defensePct * effectiveness;
     bonusHealth += Math.round(def.bonusHealth * effectiveness);
     bonusOxygen += Math.round(def.bonusOxygen * effectiveness);
+    bonusJetpackSec += def.bonusJetpackSec * effectiveness;
     jetpackReduction += def.jetpackDrainReduction * effectiveness;
     moveSpeedBonus += def.moveSpeedBonus * effectiveness;
     if (piece.durability > 0) {
@@ -466,10 +487,12 @@ export function computeArmorBonuses(loadout: ArmorLoadout): ArmorBonuses {
       if (t === 2) bonusHealth += 15;
       else if (t === 3) {
         bonusHealth += 25;
+        bonusJetpackSec += 0.9;
         jetpackReduction += 0.1;
       } else if (t === 4) {
         bonusHealth += 40;
         bonusOxygen += 25;
+        bonusJetpackSec += 1.5;
       }
       break;
     }
@@ -481,6 +504,7 @@ export function computeArmorBonuses(loadout: ArmorLoadout): ArmorBonuses {
     damageTakenMult: Number((1 - clampedDefense / 100).toFixed(3)),
     bonusHealth,
     bonusOxygen,
+    bonusJetpackSec: Number(bonusJetpackSec.toFixed(1)),
     jetpackDrainMult: Math.max(0.45, Number((1 - jetpackReduction).toFixed(3))),
     moveSpeedMult: Number((1 + moveSpeedBonus).toFixed(3)),
     equippedCount,

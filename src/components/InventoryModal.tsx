@@ -440,9 +440,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 {armorBonuses.bonusOxygen > 0 && (
                   <span className="text-sky-300">+{armorBonuses.bonusOxygen} O₂</span>
                 )}
-                {armorBonuses.jetpackDrainMult < 1 && (
+                {armorBonuses.bonusJetpackSec > 0 && (
                   <span className="text-amber-300">
-                    -{Math.round((1 - armorBonuses.jetpackDrainMult) * 100)}% Jet
+                    +{armorBonuses.bonusJetpackSec.toFixed(1)}s Jet
                   </span>
                 )}
                 {armorBonuses.moveSpeedMult > 1 && (

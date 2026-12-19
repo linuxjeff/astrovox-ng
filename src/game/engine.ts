@@ -140,6 +140,7 @@ import {
   ANGELITA_XP_VALUE,
   armorToItemId,
   AutoSaveSummary,
+  BASE_JETPACK_DURATION_SEC,
   BLOCK_DEFS,
   BlockId,
   BlockIdValue,
@@ -512,6 +513,9 @@ export class AstroVoxEngine {
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private jetpackActive = false;
+  private energyDraining = false;
+  private spaceBoosterActive = false;
+  private jetpackBurnout = false;
 
   // Crash-landing intro cutscene state
   private introTime = 0;
@@ -1234,6 +1238,141 @@ export class AstroVoxEngine {
     return false;
   }
 
+  /** Completely wipe saved expedition world, exploration, ship, storages, tombs, missions, and progression for a fresh New Game */
+  private resetWorldAndPersistenceForNewGame() {
+    // 1. Remove all per-planet voxel edits and saved expedition keys from localStorage
+    //    (preserves user audio/graphics settings and saved Blueprint Studio templates)
+    try {
+      const planetEditKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(STORAGE_PREFIX)) {
+          planetEditKeys.push(key);
+        }
+      }
+      for (const key of planetEditKeys) {
+        localStorage.removeItem(key);
+      }
+      localStorage.removeItem(AUTOSAVE_STORAGE_KEY);
+      localStorage.removeItem(PROGRESSION_STORAGE_KEY);
+      localStorage.removeItem(MARKERS_STORAGE_KEY);
+      localStorage.removeItem(LOOTED_POIS_STORAGE_KEY);
+      localStorage.removeItem(CLEARED_DUNGEONS_STORAGE_KEY);
+      localStorage.removeItem(EXPLORED_ORBITAL_SITES_KEY);
+      localStorage.removeItem(SHIP_STORAGE_KEY);
+      localStorage.removeItem(TOMBS_STORAGE_KEY);
+      localStorage.removeItem(BASE_STORAGES_KEY);
+      localStorage.removeItem(CROPS_STORAGE_KEY);
+      localStorage.removeItem(FARM_STATE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    // 2. Reset active combat, world props, exploration, storages, tombs, and modular ship
+    this.clearDrones();
+    this.clearProjectiles();
+    this.wantedSuppressedTimer = 0;
+    this.resetWantedLevel();
+
+    for (const prop of this.windTurbineProps.values()) {
+      this.scene.remove(prop.root);
+      prop.dispose();
+    }
+    this.windTurbineProps.clear();
+
+    this.activeShip = null;
+    this.dismantledStash = null;
+    this.nearbyBuildableShip = null;
+    this.inShip = false;
+    this.inShipInterior = false;
+    this.boardedRemoteShipId = null;
+    this.pilotingRemoteShipId = null;
+    this.shipPos.set(4.5, 12.0, 4.5);
+    this.shipYaw = Math.PI * 0.25;
+    this.shipPitch = 0;
+    this.shipRoll = 0;
+    this.shipVel.set(0, 0, 0);
+    this.rebuildActiveShipVisual();
+    this.saveModularShipPersistence();
+
+    this.markers = [];
+    this.trackedMarkerId = null;
+    this.lootedPoiIds.clear();
+    this.spawnedPoiGuards.clear();
+    this.nearLootPoi = null;
+    this.clearedDungeonIds.clear();
+    this.spawnedDungeonGuards.clear();
+    this.activeDungeonId = null;
+    this.nearDungeonVault = null;
+    this.exploredOrbitalSiteIds.clear();
+    this.saveExplorationPersistence();
+
+    this.storages.clear();
+    this.openStorageKey = null;
+    this.saveStoragesPersistence();
+
+    this.techTombs = [];
+    this.saveTombsPersistence();
+
+    // 3. Reset factions, missions, trade cargo, tutorials, power grid, jetpack, and character progression
+    this.planetId = 'kepler';
+    this.playfield = 'planet';
+    this.factionStandings = createInitialStandings();
+    this.activeMissions = [];
+    this.completedMissionsCount = 0;
+    this.visitedSystemIds = new Set<string>([PLANETS[this.planetId].systemId]);
+    this.tradeCargo = {};
+    this.tutorialFlags = createEmptyTutorialFlags();
+    this.tutorialClaimedIds.clear();
+    this.pinnedTutorialQuestId = null;
+
+    this.jetpackActive = false;
+    this.energyDraining = false;
+    this.spaceBoosterActive = false;
+    this.jetpackBurnout = false;
+    this.coalFuelSec = 0;
+    this.uraniumFuelSec = 0;
+    this.deuteriumWaterSec = 0;
+    this.gridBatteryKwh = 0;
+    this.fissionTempC = 28;
+    this.lastAutoSaveAt = null;
+
+    this.playerLevel = 1;
+    this.playerXp = 0;
+    this.credits = this.gameMode === 'creative' ? 9999 : 50;
+    this.unlockedSkills.clear();
+    this.unlockedTechs.clear();
+    this.saveProgressionPersistence();
+
+    // 4. Rebuild a pristine starter planet (Kepler) without any previously saved voxel edits
+    const cfg = PLANETS[this.planetId];
+    this.scene.remove(this.world.group);
+    this.world.dispose();
+    this.world = new VoxelWorld(
+      this.planetId,
+      this.atlas.opaqueMaterial,
+      this.atlas.transparentMaterial,
+      this.atlas.waterMaterial,
+      !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
+    );
+    this.world.buildInitialChunks(0, 0, QUALITY_SETTINGS[this.quality].renderRadius);
+    this.scene.add(this.world.group);
+
+    this.scene.remove(this.sky.group);
+    this.sky.dispose();
+    this.sky = createCelestialSky(
+      QUALITY_SETTINGS[this.quality].starCount,
+      cfg.ringPlanetColor,
+      cfg.ringColor,
+      Boolean(STAR_SYSTEMS[cfg.systemId]?.isBlackHole),
+    );
+    this.scene.add(this.sky.group);
+
+    this.syncRegionalPois(true);
+    this.rebuildWorldHubsAndTombs();
+    this.applyPlayfieldVisibility();
+  }
+
   /** Start expedition in Survival (with crash-landing cutscene) or Creative Blueprint Mode */
   public startGame(options: {
     playerName: string;
@@ -1263,23 +1402,13 @@ export class AstroVoxEngine {
     }
     if (typeof options.dayCycleMinutes === 'number') {
       this.dayCycleMinutes = Math.max(2, Math.min(60, Math.round(options.dayCycleMinutes)));
-      // Start fresh expedition in morning daylight (~08:10)
-      this.worldEpochMs = Date.now() + this.serverOffsetMs;
     }
+    // Start fresh expedition in morning daylight (~08:10)
+    this.worldEpochMs = Date.now() + this.serverOffsetMs;
     this.saveSettingsPersistence();
-    this.inShip = false;
-    this.playfield = 'planet';
-    this.wantedSuppressedTimer = 0;
-    this.resetWantedLevel();
-    this.factionStandings = createInitialStandings();
-    this.activeMissions = [];
-    this.completedMissionsCount = 0;
-    this.visitedSystemIds = new Set<string>([PLANETS[this.planetId].systemId]);
-    this.tradeCargo = {};
-    this.tutorialFlags = createEmptyTutorialFlags();
-    this.tutorialClaimedIds.clear();
-    this.pinnedTutorialQuestId = null;
-    this.applyPlayfieldVisibility();
+
+    // Completely reset world, exploration, ship, storages, tombs, missions, tutorials, and progression
+    this.resetWorldAndPersistenceForNewGame();
 
     if (this.isOnlineRoom) {
       this.coop.connect(this.roomCode, this.playerName, this.planetId);
@@ -1290,11 +1419,10 @@ export class AstroVoxEngine {
       this.emitNetworkUpdate();
     }
 
-    this.openStorageKey = null;
-
     if (this.gameMode === 'creative') {
       // Creative Blueprint Studio Mode: instant start, free flight, unlimited blocks & tools
       this.creativeFly = true;
+      this.armorLoadout = createEmptyArmorLoadout();
       this.health = this.getMaxHealth();
       this.o2TankTier = 3;
       this.oxygen = this.getMaxOxygen();
@@ -1304,7 +1432,6 @@ export class AstroVoxEngine {
       this.miningTier = 4;
       this.miningCharge = 100;
       this.weaponTier = 2;
-      this.armorLoadout = createEmptyArmorLoadout();
       this.slots = createEmptySlots(INVENTORY_SIZE);
       const cStarter1 = generateProceduralWeapon({ planetId: this.planetId, source: 'starter', playerLevel: 1, seed: 10101 });
       const cStarter2 = generateProceduralWeapon({ planetId: this.planetId, source: 'dungeon', playerLevel: 3, seed: 20202, rarityBoost: 0.25 });
@@ -2185,6 +2312,17 @@ export class AstroVoxEngine {
     );
   }
 
+  private getMaxJetpackDurationSec(): number {
+    return Number(
+      (
+        BASE_JETPACK_DURATION_SEC +
+        getLevelBonuses(this.playerLevel).bonusJetpackSec +
+        this.getActiveSkillBonuses().bonusJetpackSec +
+        this.getArmorBonuses().bonusJetpackSec
+      ).toFixed(1),
+    );
+  }
+
   /** Ensures every crafted multitool and owned procedural weapon exists as an inventory item */
   private ensureToolAndWeaponItemsInSlots() {
     const validWeaponIds = new Set(this.weaponsArsenal.map((w) => w.id));
@@ -2559,7 +2697,7 @@ export class AstroVoxEngine {
       this.particles.burst(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, '#e879f9', 26);
       this.particles.burst(this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z, '#facc15', 18);
       this.showBanner(
-        `SUBIU PARA O NÍVEL ${this.playerLevel} (${getLevelRankTitle(this.playerLevel)})! Vida Máx ${this.getMaxHealth()} · O₂ Máx ${this.getMaxOxygen()}!`,
+        `SUBIU PARA O NÍVEL ${this.playerLevel} (${getLevelRankTitle(this.playerLevel)})! Vida Máx ${this.getMaxHealth()} · O₂ Máx ${this.getMaxOxygen()} · Jetpack ${this.getMaxJetpackDurationSec().toFixed(1)}s!`,
       );
     } else {
       this.audio.playLootOpen();
@@ -5603,7 +5741,7 @@ export class AstroVoxEngine {
       this.saveModularShipPersistence();
       this.showBanner(
         this.playfield === 'orbit'
-          ? 'Modo EVA Zero-G ativo na Órbita! Use WASD + Espaço/Shift para flutuar ou apertar X p/ andar na nave.'
+          ? `Modo EVA Zero-G: Jetpack Infinito (WASD + Espaço/Shift) · Ctrl/LT: Booster de Velocidade (${this.getMaxJetpackDurationSec().toFixed(1)}s)!`
           : 'Você desembarcou do veículo. Pressione X perto da nave para andar dentro ou B para gerenciar Carga/Combustível.',
       );
       this.emitHud();
@@ -8884,10 +9022,15 @@ export class AstroVoxEngine {
     _vec3A.addScaledVector(_right, moveS);
     if (_vec3A.lengthSq() > 1) _vec3A.normalize();
 
-    // True Orbital Space: Zero-G EVA Jetpack + Magnetic Deck Walking on Polaris Station
+    // True Orbital Space: Infinite Zero-G EVA Jetpack + Speed Booster (Ctrl / LT) + Magnetic Deck Walking
     if (this.playfield === 'orbit') {
+      const sbOrbit = this.getActiveSkillBonuses();
+      const armorOrbit = this.getArmorBonuses();
+      const orbitMoveMult = sbOrbit.moveSpeedMult * armorOrbit.moveSpeedMult;
       const spaceHeld = this.keys.has('Space') || this.touchJumpHeld || gp.jumpHeld;
       const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.crouchHeld;
+      const boostHeld =
+        this.keys.has('ControlLeft') || this.keys.has('ControlRight') || gp.boostHeld;
       const moveU = THREE.MathUtils.clamp((spaceHeld ? 1 : 0) - (shiftHeld ? 1 : 0) + gp.vertical, -1, 1);
 
       let standingOnDeck = false;
@@ -8910,18 +9053,63 @@ export class AstroVoxEngine {
         }
       }
 
-      const evaSpeed = standingOnDeck ? 6.2 : 9.6;
-      const verticalVel = standingOnDeck ? 0 : moveU * 7.5 + moveF * Math.sin(this.pitch) * 4.5;
-      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * evaSpeed, standingOnDeck ? 11 : 4.5, dt);
-      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * evaSpeed, standingOnDeck ? 11 : 4.5, dt);
+      const evaThrusting =
+        !standingOnDeck && (Math.abs(moveF) > 0.05 || Math.abs(moveS) > 0.05 || Math.abs(moveU) > 0.05);
+      const maxBoostSec = this.getMaxJetpackDurationSec();
+      if (this.jetpackBurnout && (standingOnDeck || this.energy >= 20)) {
+        this.jetpackBurnout = false;
+      }
+      const canSpaceBoost =
+        evaThrusting &&
+        boostHeld &&
+        (this.gameMode === 'creative' || (!this.jetpackBurnout && this.energy > 0.2));
+
+      this.spaceBoosterActive = canSpaceBoost;
+      this.energyDraining = canSpaceBoost && this.gameMode !== 'creative';
+      if (canSpaceBoost && this.gameMode !== 'creative') {
+        this.energy = Math.max(0, this.energy - (100 / maxBoostSec) * dt);
+        if (this.energy <= 0.05) {
+          this.energy = 0;
+          this.jetpackBurnout = true;
+        }
+      }
+
+      const evaSpeed = standingOnDeck
+        ? 6.2 * orbitMoveMult
+        : (canSpaceBoost ? 21.5 : 9.6) * orbitMoveMult;
+      const verticalVel = standingOnDeck
+        ? 0
+        : canSpaceBoost
+          ? moveU * 15.0 + moveF * Math.sin(this.pitch) * 9.5
+          : moveU * 7.5 + moveF * Math.sin(this.pitch) * 4.5;
+      this.playerVel.x = THREE.MathUtils.damp(
+        this.playerVel.x,
+        _vec3A.x * evaSpeed,
+        standingOnDeck ? 11 : canSpaceBoost ? 6.5 : 4.5,
+        dt,
+      );
+      this.playerVel.z = THREE.MathUtils.damp(
+        this.playerVel.z,
+        _vec3A.z * evaSpeed,
+        standingOnDeck ? 11 : canSpaceBoost ? 6.5 : 4.5,
+        dt,
+      );
       if (!standingOnDeck) {
-        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, verticalVel, 4.5, dt);
+        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, verticalVel, canSpaceBoost ? 6.5 : 4.5, dt);
         this.onGround = false;
       }
 
-      const evaThrusting = !standingOnDeck && (Math.abs(moveF) > 0.05 || Math.abs(moveS) > 0.05 || Math.abs(moveU) > 0.05);
       this.jetpackActive = evaThrusting;
-      this.audio.setThrustIntensity(evaThrusting ? 0.35 : 0, false);
+      this.audio.setThrustIntensity(canSpaceBoost ? 0.92 : evaThrusting ? 0.35 : 0, canSpaceBoost);
+      if (canSpaceBoost && Math.random() < dt * 24) {
+        this.particles.burst(
+          this.playerPos.x - _forward.x * 0.55,
+          this.playerPos.y + 0.9,
+          this.playerPos.z - _forward.z * 0.55,
+          '#38bdf8',
+          2,
+        );
+      }
 
       this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x + this.playerVel.x * dt, -175, 175);
       this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z + this.playerVel.z * dt, -175, 175);
@@ -8945,6 +9133,8 @@ export class AstroVoxEngine {
 
     // Smooth 3D Creative Free-Flight mode for effortless ship & base architecture
     if (this.gameMode === 'creative' && this.creativeFly) {
+      this.spaceBoosterActive = false;
+      this.energyDraining = false;
       const flySpeed = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || gp.boostHeld ? 21 : 13.5;
       const moveU = THREE.MathUtils.clamp(
         (this.keys.has('Space') || this.touchJumpHeld ? 1 : 0) -
@@ -9005,7 +9195,8 @@ export class AstroVoxEngine {
     const sbMove = this.getActiveSkillBonuses();
     const armorMove = this.getArmorBonuses();
     const totalMoveMult = sbMove.moveSpeedMult * armorMove.moveSpeedMult;
-    const totalJetpackMult = sbMove.jetpackDrainMult * armorMove.jetpackDrainMult;
+    const maxJetpackSec = this.getMaxJetpackDurationSec();
+    this.spaceBoosterActive = false;
     const sprint =
       (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || gp.boostHeld) &&
       (this.gameMode === 'creative' || (this.thirst > 10 && this.hunger > 10));
@@ -9042,6 +9233,8 @@ export class AstroVoxEngine {
       }
       this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, targetVy, 6.2, dt);
       this.jetpackActive = false;
+      this.energyDraining = false;
+      this.jetpackBurnout = false;
       this.coyoteTimer = 0.1;
       this.jumpBufferTimer = 0;
       this.audio.setThrustIntensity(0);
@@ -9052,8 +9245,12 @@ export class AstroVoxEngine {
       this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _vec3A.x * speed, accel, dt);
       this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _vec3A.z * speed, accel, dt);
 
-      if (this.onGround) this.coyoteTimer = 0.13;
-      else this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+      if (this.onGround) {
+        this.coyoteTimer = 0.13;
+        this.jetpackBurnout = false;
+      } else {
+        this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+      }
 
       if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
 
@@ -9064,17 +9261,25 @@ export class AstroVoxEngine {
         this.jumpBufferTimer = 0;
       }
 
-      const canJetpack = !this.onGround && spaceHeld && this.energy > 1 && this.playerVel.y < 8.5;
-      if (canJetpack && this.playerVel.y < 3.5) {
+      const canJetpack =
+        !this.onGround &&
+        spaceHeld &&
+        (this.gameMode === 'creative' || (!this.jetpackBurnout && this.energy > 0.2));
+      if (canJetpack) {
         this.jetpackActive = true;
-        this.playerVel.y += (planet.gravity + 14.5) * dt;
-        this.playerVel.y = Math.min(this.playerVel.y, 8.2);
+        this.energyDraining = this.gameMode !== 'creative';
+        this.playerVel.y = Math.min(6.4, this.playerVel.y + (planet.gravity + 15.5) * dt);
         if (this.gameMode !== 'creative') {
-          this.energy = Math.max(0, this.energy - 14 * totalJetpackMult * dt);
+          this.energy = Math.max(0, this.energy - (100 / maxJetpackSec) * dt);
+          if (this.energy <= 0.05) {
+            this.energy = 0;
+            this.jetpackBurnout = true;
+          }
         }
         this.audio.setThrustIntensity(0.75, false);
       } else {
         this.jetpackActive = false;
+        this.energyDraining = false;
         this.playerVel.y -= planet.gravity * dt;
         this.playerVel.y = Math.max(this.playerVel.y, -26);
         this.audio.setThrustIntensity(0);
@@ -11025,10 +11230,26 @@ export class AstroVoxEngine {
         this.health = Math.min(maxHp, this.health + regenHp * dt);
       }
 
-      // 3. Suit Energy, Power Grid Extractor Recharge & Ship Reactor/Solar Fuel Regeneration
-      if (!this.jetpackActive) {
-        const recharge = gridPowered ? 26 : nearSolar ? 22 : this.inShip || this.inShipInterior ? 18 : 4.2;
+      // 3. Suit Energy (Jetpack on planets / Speed Booster in space), Power Grid Extractor Recharge & Ship Fuel
+      // On planets, jetpack NEVER recharges while airborne — player must land (or enter water/ship) first!
+      const activelyDrainingSuit = !this.inShip && !this.inShipInterior && this.energyDraining;
+      const canRechargeSuit =
+        !activelyDrainingSuit &&
+        (isOrbit || this.onGround || this.inWater || this.inShip || this.inShipInterior);
+      if (canRechargeSuit) {
+        const recharge = gridPowered
+          ? 44
+          : nearSolar
+            ? 36
+            : this.inShip || this.inShipInterior
+              ? 30
+              : isOrbit
+                ? 24
+                : 28;
         this.energy = Math.min(100, this.energy + recharge * dt);
+        if (isOrbit && this.energy >= 20) {
+          this.jetpackBurnout = false;
+        }
       }
       if ((gridPowered || nearSolar || (isOrbit && nearHubO2)) && this.miningCharge < 100) {
         this.miningCharge = Math.min(100, this.miningCharge + (gridPowered ? 18 : 14) * dt);
@@ -12203,6 +12424,9 @@ export class AstroVoxEngine {
       markers: this.markers.filter((m) => m.planetId === this.planetId),
       trackedMarkerId: this.trackedMarkerId,
       jetpackActive: this.jetpackActive,
+      jetpackMaxDurationSec: this.getMaxJetpackDurationSec(),
+      jetpackRemainingSec: Number(((this.energy / 100) * this.getMaxJetpackDurationSec()).toFixed(1)),
+      spaceBoosterActive: !this.inShip && !this.inShipInterior && this.spaceBoosterActive,
       inShip: this.inShip,
       inShipInterior: this.inShipInterior,
       shipInteriorPrompt: this.inShipInterior ? this.shipInteriorPrompt : null,

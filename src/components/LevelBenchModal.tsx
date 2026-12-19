@@ -14,9 +14,11 @@ import {
   Sparkles,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ANGELITA_XP_VALUE,
+  BASE_JETPACK_DURATION_SEC,
   GameMode,
   getLevelBonuses,
   getLevelRankTitle,
@@ -606,6 +608,34 @@ export const LevelBenchModal: React.FC<LevelBenchModalProps> = ({
                         {Math.round(levelBonuses.weaponDamageMult * skillBonuses.weaponDamageMult * 100)}% →{' '}
                         <span className="text-emerald-400">
                           {Math.round(nextBonuses.weaponDamageMult * skillBonuses.weaponDamageMult * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-[#0f172a] border border-slate-800 flex items-center gap-2.5 sm:col-span-2">
+                    <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div>
+                      <div className="text-slate-400 text-[11px]">
+                        Jetpack Planetário / Booster Espacial (+0.4s/nível · +Armaduras)
+                      </div>
+                      <div className="font-mono-num font-bold text-slate-100">
+                        {(
+                          BASE_JETPACK_DURATION_SEC +
+                          levelBonuses.bonusJetpackSec +
+                          skillBonuses.bonusJetpackSec
+                        ).toFixed(1)}
+                        s →{' '}
+                        <span className="text-emerald-400">
+                          {(
+                            BASE_JETPACK_DURATION_SEC +
+                            nextBonuses.bonusJetpackSec +
+                            skillBonuses.bonusJetpackSec
+                          ).toFixed(1)}
+                          s
+                        </span>
+                        <span className="text-[10px] font-normal text-sky-300 ml-2">
+                          (Infinito no espaço · Ctrl/LT ativa Booster)
                         </span>
                       </div>
                     </div>

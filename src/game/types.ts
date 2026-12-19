@@ -260,9 +260,12 @@ export function getLevelRankTitle(level: number): string {
   return 'Cadete Planetário';
 }
 
+export const BASE_JETPACK_DURATION_SEC = 1.5;
+
 export function getLevelBonuses(level: number): {
   maxHealth: number;
   bonusOxygen: number;
+  bonusJetpackSec: number;
   miningSpeedMult: number;
   weaponDamageMult: number;
 } {
@@ -270,6 +273,7 @@ export function getLevelBonuses(level: number): {
   return {
     maxHealth: 100 + (lvl - 1) * 10,
     bonusOxygen: (lvl - 1) * 8,
+    bonusJetpackSec: Number(((lvl - 1) * 0.4).toFixed(1)),
     miningSpeedMult: 1 + (lvl - 1) * 0.05,
     weaponDamageMult: 1 + (lvl - 1) * 0.08,
   };
@@ -352,8 +356,8 @@ export const SKILL_TREE: SkillNodeDef[] = [
     branch: 'survival',
     tier: 4,
     name: 'Propulsor Iônico',
-    description: 'Servomotores leves ampliam agilidade e autonomia do jetpack.',
-    effectSummary: '+18% velocidade · -30% gasto do Jetpack',
+    description: 'Servomotores leves ampliam agilidade, tempo de voo do jetpack e booster espacial.',
+    effectSummary: '+18% velocidade · +1.5s Jetpack / Booster',
     requiresSkillId: 'surv_exosuit',
     minLevel: 5,
     pointCost: 1,
@@ -453,6 +457,7 @@ export const SKILL_TREE: SkillNodeDef[] = [
 export interface SkillBonuses {
   bonusHealth: number;
   bonusOxygen: number;
+  bonusJetpackSec: number;
   o2DrainMult: number;
   hungerThirstDrainMult: number;
   damageTakenMult: number;
@@ -475,6 +480,7 @@ export function getSkillBonuses(unlockedSkills: string[]): SkillBonuses {
   return {
     bonusHealth: has('surv_exosuit') ? 35 : 0,
     bonusOxygen: has('surv_lungs') ? 20 : 0,
+    bonusJetpackSec: has('surv_jetpack') ? 1.5 : 0,
     o2DrainMult: has('surv_lungs') ? 0.8 : 1.0,
     hungerThirstDrainMult: has('surv_metabolism') ? 0.75 : 1.0,
     damageTakenMult: has('surv_exosuit') ? 0.85 : 1.0,
@@ -5765,6 +5771,9 @@ export interface HudSnapshot {
   trackedMarkerId: string | null;
   // Environment, Movement, Walkable Ship Interior & Power Grid
   jetpackActive: boolean;
+  jetpackMaxDurationSec: number;
+  jetpackRemainingSec: number;
+  spaceBoosterActive: boolean;
   inShip: boolean;
   inShipInterior: boolean;
   shipInteriorPrompt: ShipInteriorPrompt | null;

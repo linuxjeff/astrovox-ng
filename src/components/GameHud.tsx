@@ -2717,20 +2717,55 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
 
-            {/* Jetpack Energy */}
-            <div className="flex items-center gap-2 pt-0.5">
-              <span className="w-12 shrink-0 flex items-center gap-1 text-[10.5px] font-semibold text-amber-400">
+            {/* Jetpack (Planets: 3s+ duration) / Space EVA Speed Booster (Infinite EVA + Ctrl/LT Turbo) */}
+            <div
+              className="flex items-center gap-2 pt-0.5"
+              title={
+                isOrbit
+                  ? `Jetpack EVA Infinito no Espaço · Segure Ctrl ou LT para Booster de Velocidade (${hud.jetpackRemainingSec.toFixed(1)}s / ${hud.jetpackMaxDurationSec.toFixed(1)}s)`
+                  : `Jetpack: ${hud.jetpackRemainingSec.toFixed(1)}s / ${hud.jetpackMaxDurationSec.toFixed(1)}s (Níveis e Armaduras aumentam a duração)`
+              }
+            >
+              <span
+                className={`w-12 shrink-0 flex items-center gap-1 text-[10.5px] font-semibold ${
+                  isOrbit
+                    ? hud.spaceBoosterActive
+                      ? 'text-cyan-300'
+                      : 'text-sky-400'
+                    : 'text-amber-400'
+                }`}
+              >
                 <Zap className="w-3 h-3 shrink-0" />
-                Jet
+                {isOrbit ? 'Boost' : 'Jet'}
               </span>
               <div className="flex-1 h-1.5 bg-slate-900/95 rounded-full overflow-hidden border border-slate-800/70">
                 <div
-                  className="h-full rounded-full bg-amber-400 transition-[width] duration-150"
+                  className={`h-full rounded-full transition-[width] duration-100 ${
+                    isOrbit
+                      ? hud.spaceBoosterActive
+                        ? 'bg-cyan-300'
+                        : 'bg-sky-400'
+                      : hud.energy < 20
+                        ? 'bg-rose-400'
+                        : 'bg-amber-400'
+                  }`}
                   style={{ width: `${hud.energy}%` }}
                 />
               </div>
-              <span className="font-mono-num text-[10.5px] text-slate-300 w-14 text-right tabular-nums">
-                {hud.energy}%
+              <span
+                className={`font-mono-num text-[10.5px] w-16 text-right tabular-nums whitespace-nowrap ${
+                  isOrbit
+                    ? hud.spaceBoosterActive
+                      ? 'text-cyan-200 font-bold'
+                      : 'text-sky-200'
+                    : hud.energy < 20
+                      ? 'text-rose-300 font-semibold'
+                      : 'text-slate-300'
+                }`}
+              >
+                {isOrbit
+                  ? `∞ ${hud.jetpackRemainingSec.toFixed(1)}s`
+                  : `${hud.jetpackRemainingSec.toFixed(1)}/${hud.jetpackMaxDurationSec.toFixed(1)}s`}
               </span>
             </div>
           </div>
