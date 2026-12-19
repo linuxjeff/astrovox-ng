@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -14,6 +18,18 @@
     touch-action: none;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  /* Hide native browser scrollbars globally to preserve the sci-fi UI design while keeping wheel/touch/keyboard scrolling */
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 }
 

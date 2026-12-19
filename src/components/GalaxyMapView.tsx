@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   Compass,
+  Copy,
   Crosshair,
   Droplets,
   LocateFixed,
@@ -40,6 +42,7 @@ import {
 import { HUMAN_FACTIONS } from '../game/factions';
 
 interface GalaxyMapViewProps {
+  galaxySeed: string;
   currentPlanet: PlanetId;
   gameMode: GameMode;
   activeShip: ShipSummaryHud | null;
@@ -52,6 +55,7 @@ interface GalaxyMapViewProps {
 const SPECTRAL_ORDER: SpectralClass[] = ['O', 'B', 'A', 'F', 'G', 'K', 'M', 'BH'];
 
 export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
+  galaxySeed,
   currentPlanet,
   gameMode,
   activeShip,
@@ -60,6 +64,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   onOpenCraft,
   onClose,
 }) => {
+  const [copiedSeed, setCopiedSeed] = useState(false);
   const isCreative = gameMode === 'creative';
   const currentPlanetCfg = PLANETS[currentPlanet];
   const currentSystemId: StarSystemId = currentPlanetCfg.systemId;
@@ -130,7 +135,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
       out.push(sys);
     }
     return out;
-  }, [sectorFilter, economyFilter, spectralFilter, trimmedQuery]);
+  }, [galaxySeed, sectorFilter, economyFilter, spectralFilter, trimmedQuery]);
 
   const matchingIdSet = useMemo(() => {
     const s = new Set<string>();
@@ -157,7 +162,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
 
   const blackHoleSystems = useMemo(
     () => ALL_STAR_SYSTEMS.filter((s) => Boolean(s.isBlackHole)),
-    [],
+    [galaxySeed],
   );
 
   const centralBlackHole = useMemo(
@@ -851,6 +856,23 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
                   : `${GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} estrelas · ${GALAXY_TOTAL_BLACK_HOLES} buracos negros`}
               </span>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(galaxySeed).catch(() => {});
+                setCopiedSeed(true);
+                window.setTimeout(() => setCopiedSeed(false), 1800);
+              }}
+              title="Copiar seed da galáxia"
+              className="pointer-events-auto px-2 py-1 rounded-md bg-slate-950/85 hover:bg-slate-900 border border-sky-500/40 text-[10px] font-mono-num text-sky-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>Seed: {galaxySeed}</span>
+              {copiedSeed ? (
+                <Check className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3 text-sky-400" />
+              )}
+            </button>
             <div className="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-800 text-[10px] font-mono-num text-slate-400">
               Zoom {zoom.toFixed(1)}x · Arraste para navegar
             </div>

@@ -148,6 +148,7 @@ import {
   BLUEPRINTS,
   BoardedShipHud,
   ChatMessage,
+  CLASSIC_GALAXY_SEED,
   computeStarDistanceLy,
   CustomBlueprint,
   DEFAULT_DAY_CYCLE_MINUTES,
@@ -160,6 +161,7 @@ import {
   EnemyArchetype,
   GameMode,
   GamePhase,
+  getActiveGalaxySeed,
   getAvailableSkillPoints,
   getInventoryItemMeta,
   getLevelBonuses,
@@ -186,6 +188,7 @@ import {
   ModularDifficultyConfig,
   ModularShipData,
   NearbyBuildableShip,
+  normalizeGalaxySeedLabel,
   normalizeModularDifficulty,
   O2_TANK_TIERS,
   ORBITAL_STATION_POS,
@@ -203,6 +206,7 @@ import {
   RAW_SELL_PRICES,
   RECIPES,
   RemotePlayerInfo,
+  setActiveGalaxySeed,
   SharedShipInfo,
   SHIP_CLASS_SPECS,
   SHIP_PART_BLOCKS,
@@ -280,6 +284,7 @@ interface AutoSavePayload {
   playerName: string;
   roomCode: string;
   isOnlineRoom: boolean;
+  galaxySeed?: string;
   planetId: PlanetId;
   playfield: PlayfieldType;
   gameMode: GameMode;
@@ -339,12 +344,17 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
     const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AutoSavePayload>;
-    if (
-      !parsed ||
-      typeof parsed.savedAt !== 'number' ||
-      !parsed.planetId ||
-      !isValidPlanetId(parsed.planetId)
-    ) {
+    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.planetId) {
+      return null;
+    }
+    const savedSeed =
+      typeof parsed.galaxySeed === 'string' && parsed.galaxySeed.trim()
+        ? parsed.galaxySeed.trim()
+        : CLASSIC_GALAXY_SEED;
+    if (getActiveGalaxySeed().label !== savedSeed) {
+      setActiveGalaxySeed(savedSeed);
+    }
+    if (!isValidPlanetId(parsed.planetId)) {
       return null;
     }
     const diffLevel: DifficultyLevel =
@@ -363,6 +373,7 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
       modularDifficulty,
       playerLevel: typeof parsed.playerLevel === 'number' && parsed.playerLevel >= 1 ? parsed.playerLevel : 1,
       credits: typeof parsed.credits === 'number' && parsed.credits >= 0 ? parsed.credits : 50,
+      galaxySeed: savedSeed,
     };
   } catch {
     return null;
@@ -487,6 +498,7 @@ export class AstroVoxEngine {
   private wantedSuppressedTimer = 0;
   // 4 Human Factions (start neutral), Pirates, 80 Mission Types & NMS Galactic Trade Cargo
   private factionStandings: StandingMap = createInitialStandings();
+  private galaxySeed: string = CLASSIC_GALAXY_SEED;
   private activeMissions: ActiveMission[] = [];
   private completedMissionsCount = 0;
   private visitedSystemIds = new Set<string>(['kepler_sys']);
@@ -792,6 +804,14 @@ export class AstroVoxEngine {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
+
+    const existingSave = getAutoSaveSummary();
+    if (existingSave?.galaxySeed) {
+      this.galaxySeed = existingSave.galaxySeed;
+      setActiveGalaxySeed(this.galaxySeed);
+    } else {
+      setActiveGalaxySeed(this.galaxySeed);
+    }
 
     const pCfg = PLANETS[this.planetId];
     this.scene.background = new THREE.Color(pCfg.daySkyHex);
@@ -1382,6 +1402,7 @@ export class AstroVoxEngine {
     difficulty?: DifficultyLevel;
     modularDifficulty?: Partial<ModularDifficultyConfig>;
     dayCycleMinutes?: number;
+    galaxySeed?: string;
   }) {
     this.audio.unlock();
     this.playerName = options.playerName.trim() || 'Explorador';
@@ -1403,6 +1424,10 @@ export class AstroVoxEngine {
     if (typeof options.dayCycleMinutes === 'number') {
       this.dayCycleMinutes = Math.max(2, Math.min(60, Math.round(options.dayCycleMinutes)));
     }
+    // Apply chosen (or freshly rolled) galaxy-wide seed before rebuilding the starter planet & galaxy
+    this.galaxySeed = normalizeGalaxySeedLabel(options.galaxySeed);
+    setActiveGalaxySeed(this.galaxySeed);
+
     // Start fresh expedition in morning daylight (~08:10)
     this.worldEpochMs = Date.now() + this.serverOffsetMs;
     this.saveSettingsPersistence();
@@ -1530,6 +1555,7 @@ export class AstroVoxEngine {
         playerName: this.playerName,
         roomCode: this.roomCode,
         isOnlineRoom: this.isOnlineRoom,
+        galaxySeed: this.galaxySeed,
         planetId: this.planetId,
         playfield: this.playfield,
         gameMode: this.gameMode,
@@ -1610,7 +1636,15 @@ export class AstroVoxEngine {
       const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
       if (!raw) return false;
       const saved = JSON.parse(raw) as Partial<AutoSavePayload>;
-      if (!saved || !saved.planetId || !isValidPlanetId(saved.planetId)) return false;
+      if (!saved || !saved.planetId) return false;
+      const savedSeed =
+        typeof saved.galaxySeed === 'string' && saved.galaxySeed.trim()
+          ? saved.galaxySeed.trim()
+          : CLASSIC_GALAXY_SEED;
+      const seedChanged = savedSeed !== this.galaxySeed || getActiveGalaxySeed().label !== savedSeed;
+      this.galaxySeed = savedSeed;
+      setActiveGalaxySeed(this.galaxySeed);
+      if (!isValidPlanetId(saved.planetId)) return false;
 
       this.audio.unlock();
       this.playerName =
@@ -1772,7 +1806,7 @@ export class AstroVoxEngine {
       const savedPy = Array.isArray(saved.playerPos) && Number.isFinite(saved.playerPos[1]) ? saved.playerPos[1] : 13.0;
       const savedPz = Array.isArray(saved.playerPos) && Number.isFinite(saved.playerPos[2]) ? saved.playerPos[2] : 6.2;
 
-      if (targetPlanet !== this.planetId) {
+      if (seedChanged || targetPlanet !== this.planetId) {
         this.planetId = targetPlanet;
         const cfg = PLANETS[targetPlanet];
         this.scene.remove(this.world.group);
@@ -10070,9 +10104,11 @@ export class AstroVoxEngine {
 
       const tierCfg = MINING_TIERS[effectiveMiningTier] || MINING_TIERS[0];
       const levelMineMult =
-        getLevelBonuses(this.playerLevel).miningSpeedMult *
-        this.getActiveSkillBonuses().miningSpeedMult *
-        this.getCrossBubbleBonuses().farmToMiningSpeedMult;
+        effectiveMiningTier === 0
+          ? 1
+          : getLevelBonuses(this.playerLevel).miningSpeedMult *
+            this.getActiveSkillBonuses().miningSpeedMult *
+            this.getCrossBubbleBonuses().farmToMiningSpeedMult;
       const effectiveHardness =
         this.gameMode === 'creative'
           ? 0.06
@@ -11981,14 +12017,19 @@ export class AstroVoxEngine {
     const timeOfDay = this.getTimeOfDay();
     const isNight = Math.sin((timeOfDay - 0.25) * Math.PI * 2) < -0.05;
     const hitDef = this.currentTarget ? BLOCK_DEFS[this.currentTarget.blockId] : null;
-    const tierCfg = MINING_TIERS[this.miningTier] || MINING_TIERS[0];
+    const effectiveMiningTier = this.getEffectiveMiningTier();
+    const tierCfg = MINING_TIERS[effectiveMiningTier] || MINING_TIERS[0];
     const levelMineMult =
-      getLevelBonuses(this.playerLevel).miningSpeedMult *
-      this.getActiveSkillBonuses().miningSpeedMult *
-      this.getCrossBubbleBonuses().farmToMiningSpeedMult;
+      effectiveMiningTier === 0
+        ? 1
+        : getLevelBonuses(this.playerLevel).miningSpeedMult *
+          this.getActiveSkillBonuses().miningSpeedMult *
+          this.getCrossBubbleBonuses().farmToMiningSpeedMult;
     const effectiveHardness =
       hitDef && hitDef.hardness > 0
-        ? hitDef.hardness / (tierCfg.speedMult * levelMineMult * this.modularDifficulty.miningSpeedMult)
+        ? this.gameMode === 'creative'
+          ? 0.06
+          : hitDef.hardness / (tierCfg.speedMult * levelMineMult * this.modularDifficulty.miningSpeedMult)
         : 0;
 
     const pois: PoiStatusInfo[] = getPlanetPoisAround(this.planetId, this.playerPos.x, this.playerPos.z).map((p) => ({
@@ -12440,6 +12481,7 @@ export class AstroVoxEngine {
         !isNight &&
         this.world.isNearBlockSet(this.world.solarPanels, this.playerPos.x, this.playerPos.y, this.playerPos.z, 10.5),
       powerGrid: { ...this.powerGridSnapshot },
+      galaxySeed: this.galaxySeed,
       planetId: this.planetId,
       currentBiomeName: isOrbit
         ? 'Espaço Orbital'

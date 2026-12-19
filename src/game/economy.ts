@@ -395,7 +395,17 @@ export function getEconomyTierLabel(tier: EconomyTier): string {
   return 'Em Desenvolvimento ★';
 }
 
-export function getStarEconomyProfile(starIndex: number, systemId: string): StarEconomyProfile {
+let activeEconomyGalaxySeed = 0;
+
+export function setEconomyGalaxySeed(seedNum: number): void {
+  activeEconomyGalaxySeed = seedNum >>> 0;
+}
+
+export function getStarEconomyProfile(
+  starIndex: number,
+  systemId: string,
+  galaxySeedNum = activeEconomyGalaxySeed,
+): StarEconomyProfile {
   // Starter & core classic systems form an immediate, easy-to-follow NMS loop!
   if (systemId === 'kepler_sys' || starIndex === 0) {
     return {
@@ -425,9 +435,10 @@ export function getStarEconomyProfile(starIndex: number, systemId: string): Star
     };
   }
 
-  const h1 = hashEconomyInt(starIndex * 7919 + 137);
-  const h2 = hashEconomyInt(starIndex * 6151 + 911);
-  const h3 = hashEconomyInt(starIndex * 3571 + 409);
+  const seedMix = galaxySeedNum >>> 0;
+  const h1 = hashEconomyInt(((starIndex * 7919 + 137) ^ Math.imul(seedMix, 2654435761)) >>> 0);
+  const h2 = hashEconomyInt(((starIndex * 6151 + 911) ^ Math.imul(seedMix, 2246822519)) >>> 0);
+  const h3 = hashEconomyInt(((starIndex * 3571 + 409) ^ Math.imul(seedMix, 1597334677)) >>> 0);
 
   const economyId = STAR_ECONOMY_IDS[h1 % STAR_ECONOMY_IDS.length];
   const tierRoll = h2 % 100;

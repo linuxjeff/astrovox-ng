@@ -10,6 +10,7 @@ import {
   RotateCcw,
   X,
   Keyboard,
+  Dices,
 } from 'lucide-react';
 import pkg from '../../package.json';
 import { getAutoSaveSummary } from '../game/engine';
@@ -20,6 +21,7 @@ import {
   detectDifficultyPreset,
   DifficultyLevel,
   GameMode,
+  generateRandomGalaxySeed,
   ModularDifficultyConfig,
   normalizeModularDifficulty,
   PLANETS,
@@ -52,6 +54,7 @@ interface TitleScreenProps {
     difficulty: DifficultyLevel;
     modularDifficulty?: ModularDifficultyConfig;
     dayCycleMinutes: number;
+    galaxySeed?: string;
   }) => void;
   onContinue: (opts: { online: boolean; roomCode: string }) => void;
 }
@@ -188,6 +191,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     initialSettings.modularDifficulty,
   );
   const [dayCycleMinutes, setDayCycleMinutes] = useState<number>(initialSettings.dayCycleMinutes);
+  const [galaxySeed, setGalaxySeed] = useState<string>(() => generateRandomGalaxySeed());
 
   const [selectedMenu, setSelectedMenu] = useState<MenuItemId>(savedExpedition ? 'load' : 'new');
   const [activePanel, setActivePanel] = useState<MenuPanel>('none');
@@ -215,6 +219,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       difficulty,
       modularDifficulty,
       dayCycleMinutes,
+      galaxySeed: galaxySeed.trim() || undefined,
     });
   };
 
@@ -602,6 +607,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="font-mono-num text-[10px] text-sky-300 truncate">
               {PLANETS[savedExpedition.planetId]?.name} · Nv.{savedExpedition.playerLevel} · {savedExpedition.credits} CR
             </div>
+            {savedExpedition.galaxySeed && (
+              <div className="font-mono-num text-[10px] text-slate-400 truncate">
+                Seed: {savedExpedition.galaxySeed}
+              </div>
+            )}
           </div>
         )}
       </nav>
@@ -645,6 +655,38 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     placeholder="Ex: Comandante Luna"
                     className="w-full px-3 py-2 text-sm bg-[#0d1424] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
                   />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
+                      <Dices className="w-3.5 h-3.5 text-sky-400" />
+                      Seed da Galáxia
+                    </label>
+                    <span className="text-[10px] text-slate-500">vazio = aleatória</span>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={galaxySeed}
+                      onChange={(e) => setGalaxySeed(e.target.value.toUpperCase())}
+                      placeholder="Ex: ORION-4821 ou qualquer texto"
+                      className="flex-1 min-w-0 px-3 py-2 text-xs font-mono-num uppercase bg-[#0d1424] border border-slate-700 text-sky-200 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setGalaxySeed(generateRandomGalaxySeed())}
+                      title="Gerar nova seed aleatória"
+                      className="px-3 py-2 text-xs font-semibold bg-[#0d1424] hover:bg-[#162238] border border-slate-700 hover:border-sky-400/70 text-sky-300 flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <Dices className="w-3.5 h-3.5" />
+                      Aleatória
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[10.5px] text-slate-400 leading-snug">
+                    Define toda a galáxia: 1.024 estrelas, planetas, terreno, vilas e masmorras. Use a mesma seed para repetir o universo.
+                  </p>
                 </div>
 
                 <div>
@@ -941,7 +983,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* BOTTOM-RIGHT VERSION & QUIET KEY HINT */}
       <div className="absolute bottom-5 right-6 sm:bottom-7 sm:right-10 z-20 pointer-events-none flex items-center gap-3 text-[11px] font-mono-num text-slate-400/80">
         <span className="hidden sm:inline">↑↓ Navegar · Enter Confirmar</span>
-        <span>v{pkg.version}</span>
+        <span>
+          v
+          {(
+            window.ASTROVOX_DESKTOP?.version ||
+            (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '') ||
+            pkg.version
+          )
+            .trim()
+            .replace(/^v/i, '')}
+        </span>
       </div>
     </div>
   );

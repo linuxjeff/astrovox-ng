@@ -26,6 +26,7 @@ import { createDefaultEcosystemSnapshot, type BubbleId } from './game/synergies'
 import { createDefaultTutorialSnapshot, type TutorialActionTarget } from './game/tutorials';
 import {
   ChatMessage,
+  CLASSIC_GALAXY_SEED,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_HOTBAR,
   DEFAULT_MODULAR_DIFFICULTY,
@@ -208,6 +209,7 @@ const INITIAL_HUD: HudSnapshot = {
     windSpeedPct: 0,
     sunEfficiencyPct: 0,
   },
+  galaxySeed: CLASSIC_GALAXY_SEED,
   planetId: 'kepler',
   currentBiomeName: 'Planícies Minerais',
   currentBiomeColor: '#38bdf8',
@@ -869,6 +871,7 @@ export default function App() {
           playfield={hud.playfield}
           orbitalWaypoints={hud.orbitalWaypoints}
           orbitalSites={hud.orbitalSites}
+          galaxySeed={hud.galaxySeed}
           currentPlanet={hud.planetId}
           playerCoords={hud.coords}
           playerYaw={hud.yaw}

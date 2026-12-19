@@ -147,6 +147,80 @@ function hashInt(n: number): number {
   return (x ^ (x >>> 16)) >>> 0;
 }
 
+export const CLASSIC_GALAXY_SEED = 'CLASSIC';
+
+const RANDOM_SEED_PREFIXES = [
+  'NOVA',
+  'ORION',
+  'VEGA',
+  'LYRA',
+  'DRACO',
+  'PULSAR',
+  'QUASAR',
+  'SOLAR',
+  'CYGNUS',
+  'KEPLER',
+  'AETHER',
+  'ZENITH',
+  'TITAN',
+  'HELIOS',
+  'ATLAS',
+  'SIRIUS',
+];
+
+export function generateRandomGalaxySeed(): string {
+  const prefix = RANDOM_SEED_PREFIXES[Math.floor(Math.random() * RANDOM_SEED_PREFIXES.length)];
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${num}`;
+}
+
+export function normalizeGalaxySeedLabel(raw?: string | null): string {
+  const cleaned = typeof raw === 'string' ? raw.trim().replace(/\s+/g, '-').slice(0, 24) : '';
+  return cleaned || generateRandomGalaxySeed();
+}
+
+/** Deterministically hash any user-entered galaxy seed string into a 32-bit unsigned integer (0 reserved for CLASSIC) */
+export function hashGalaxySeed(label: string): number {
+  const trimmed = label.trim().toUpperCase();
+  if (!trimmed || trimmed === CLASSIC_GALAXY_SEED) return 0;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    h ^= trimmed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const mixed = hashInt(h);
+  return mixed === 0 ? 1 : mixed;
+}
+
+export function deriveSeededPlanetSeed(baseSeed: number, galaxySeedNum: number): number {
+  if (galaxySeedNum === 0) return baseSeed;
+  const mixed = hashInt((baseSeed ^ Math.imul(galaxySeedNum, 2654435761)) >>> 0);
+  return 1000 + (mixed % 990000);
+}
+
+export function rotateCoordForGalaxySeed(
+  x: number,
+  z: number,
+  salt: number,
+  galaxySeedNum: number,
+): { x: number; z: number } {
+  if (galaxySeedNum === 0) return { x, z };
+  const h = hashInt((salt * 31337) ^ Math.imul(galaxySeedNum, 2246822519));
+  const angle = ((h & 0xffff) / 65536) * Math.PI * 2;
+  const distScale = 0.88 + (((h >>> 16) & 0xff) / 255) * 0.24;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  let rx = Math.round((x * cos - z * sin) * distScale);
+  let rz = Math.round((x * sin + z * cos) * distScale);
+  // Keep clear of the starter crash crater around (4.5, 4.5)
+  if (Math.hypot(rx - 4.5, rz - 4.5) < 22) {
+    const dir = Math.atan2(rz - 4.5, rx - 4.5);
+    rx = Math.round(4.5 + Math.cos(dir) * 26);
+    rz = Math.round(4.5 + Math.sin(dir) * 26);
+  }
+  return { x: rx, z: rz };
+}
+
 const STAR_PREFIXES = [
   'Aethel', 'Alder', 'Altar', 'Antar', 'Aquil', 'Arctur', 'Aurel', 'Boreas',
   'Caelum', 'Calix', 'Canop', 'Carin', 'Cassio', 'Centaur', 'Cephei', 'Cetus',
@@ -639,6 +713,7 @@ export function isValidGalaxyPlanetId(planetId: unknown, systemLookup?: (id: Sta
 
 export function generateProceduralStarSystems(
   classicSystems: Record<string, StarSystemConfig>,
+  galaxySeedNum = 0,
 ): {
   systems: StarSystemConfig[];
   systemMap: Map<StarSystemId, StarSystemConfig>;
@@ -650,10 +725,24 @@ export function generateProceduralStarSystems(
   let totalPlanets = 0;
   let blackHoleCount = 0;
 
-  // Indices 0, 1, 2 are the curated starter/core systems
+  // Global spiral galaxy twist & rotation offset derived from galaxySeedNum
+  const galaxyRotation = galaxySeedNum === 0 ? 0 : (((galaxySeedNum % 3600) / 3600) * Math.PI * 2);
+
+  // Indices 0, 1, 2 are the curated starter/core systems (rotate outer core stars on custom seeds)
   const coreOrder = ['kepler_sys', 'cygnus_sys', 'helios_sys'];
   for (const id of coreOrder) {
-    const sys = classicSystems[id];
+    const baseSys = classicSystems[id];
+    let sys = baseSys;
+    if (galaxySeedNum !== 0 && id !== 'kepler_sys') {
+      const rot = rotateCoordForGalaxySeed(baseSys.gx, baseSys.gy, baseSys.index + 17, galaxySeedNum);
+      const realDist = Math.round(Math.hypot(rot.x, rot.z) * 10) / 10;
+      sys = {
+        ...baseSys,
+        gx: rot.x,
+        gy: rot.z,
+        distanceLabel: `${realDist.toFixed(1).replace('.', ',')} Anos-Luz`,
+      };
+    }
     systems.push(sys);
     systemMap.set(id, sys);
     totalPlanets += sys.planets.length;
@@ -669,7 +758,9 @@ export function generateProceduralStarSystems(
 
   // Generate stars 3..1023 in a lush 4-arm barred spiral galaxy
   for (let i = 3; i < GALAXY_STAR_COUNT; i++) {
-    const rng = mulberry32(hashInt(i * 7919 + 42013));
+    const rng = mulberry32(
+      hashInt(((i * 7919 + 42013) ^ Math.imul(galaxySeedNum, 2654435761)) >>> 0),
+    );
     const sysId = formatStarId(i);
     const catalogCode = `AV-${String(i + 1).padStart(4, '0')}`;
 
@@ -686,12 +777,14 @@ export function generateProceduralStarSystems(
     const isCentralBlackHole = i === 3;
 
     if (isCentralBlackHole) {
-      gx = -8.4;
-      gy = -10.8;
+      const baseAngle = Math.atan2(-10.8, -8.4) + galaxyRotation;
+      const baseR = Math.hypot(-8.4, -10.8);
+      gx = Math.cos(baseAngle) * baseR;
+      gy = Math.sin(baseAngle) * baseR;
       sector = 'Núcleo Polaris';
     } else if (radiusNorm < 0.14) {
       // Barred galactic core cluster
-      const theta = rng() * Math.PI * 2;
+      const theta = rng() * Math.PI * 2 + galaxyRotation;
       const barStretch = 1.35;
       gx = Math.cos(theta) * distLy * barStretch;
       gy = Math.sin(theta) * distLy * 0.72;
@@ -699,7 +792,7 @@ export function generateProceduralStarSystems(
     } else {
       // 4 logarithmic-style spiral arms
       const armIndex = i % 4;
-      const baseArmAngle = (armIndex * Math.PI) / 2;
+      const baseArmAngle = (armIndex * Math.PI) / 2 + galaxyRotation;
       const spiralTwist = radiusNorm * 3.15;
       const scatter = (rng() + rng() - 1) * (0.28 + radiusNorm * 0.24);
       const angle = baseArmAngle + spiralTwist + scatter;
@@ -758,7 +851,7 @@ export function generateProceduralStarSystems(
     }
     usedNames.add(starName);
 
-    const econProfile = getStarEconomyProfile(i, sysId);
+    const econProfile = getStarEconomyProfile(i, sysId, galaxySeedNum);
 
     const sys: StarSystemConfig = {
       id: sysId,
@@ -792,7 +885,9 @@ export function generateProceduralStarSystems(
   for (let i = 0; i < systems.length; i++) {
     const sys = systems[i];
     if (!sys.isBlackHole) continue;
-    const wRng = mulberry32(hashInt(sys.index * 54321 + 9973));
+    const wRng = mulberry32(
+      hashInt(((sys.index * 54321 + 9973) ^ Math.imul(galaxySeedNum, 2246822519)) >>> 0),
+    );
     let bestTarget: StarSystemConfig | null = null;
     for (let attempt = 0; attempt < 30; attempt++) {
       const candIdx = 4 + Math.floor(wRng() * (systems.length - 4));
@@ -820,8 +915,11 @@ export function buildProceduralPlanetConfig(
   starSystem: StarSystemConfig,
   starIdx: number,
   planetIdx: number,
+  galaxySeedNum = 0,
 ): PlanetConfig {
-  const seedBase = hashInt(starIdx * 104729 + planetIdx * 15485863 + 9001);
+  const seedBase = hashInt(
+    ((starIdx * 104729 + planetIdx * 15485863 + 9001) ^ Math.imul(galaxySeedNum, 2246822519)) >>> 0,
+  );
   const rng = mulberry32(seedBase);
   const totalPlanets = starSystem.planets.length;
   const archetypeKind = pickArchetypeForSlot(starSystem.spectralClass, planetIdx, totalPlanets, rng);
@@ -903,9 +1001,12 @@ export function buildProceduralPlanetConfig(
 export function buildProceduralPlanetVillage(
   planetId: PlanetId,
   planetName: string,
+  galaxySeedNum = 0,
 ): { name: string; x: number; z: number } {
   const parsed = parseProceduralPlanetId(planetId);
-  const seed = parsed ? hashInt(parsed.starIdx * 31337 + parsed.planetIdx * 8191 + 77) : 12345;
+  const seed = parsed
+    ? hashInt(((parsed.starIdx * 31337 + parsed.planetIdx * 8191 + 77) ^ Math.imul(galaxySeedNum, 1597334677)) >>> 0)
+    : hashInt((12345 ^ galaxySeedNum) >>> 0);
   const rng = mulberry32(seed);
   const angle = rng() * Math.PI * 2;
   const dist = 34 + rng() * 14;

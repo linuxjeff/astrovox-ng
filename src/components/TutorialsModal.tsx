@@ -115,19 +115,19 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({
         </div>
 
         {/* Chapter Tabs: Guided Linear Flow + 5 Bubbles */}
-        <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/55 flex items-center gap-2 overflow-x-auto">
+        <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-900/55 flex flex-wrap items-center gap-1.5 shrink-0">
           <button
             onClick={() => setFilter('guided')}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition cursor-pointer ${
               filter === 'guided'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                 : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             Jornada Guiada (1–15)
             {tut.claimableCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold font-mono-num">
                 {tut.claimableCount}!
               </span>
             )}
@@ -142,14 +142,14 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({
               <button
                 key={bId}
                 onClick={() => setFilter(bId)}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition cursor-pointer ${
                   isSelected
                     ? 'bg-slate-800 text-white'
                     : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-600'
                 }`}
                 style={isSelected ? { borderColor: def.color } : undefined}
               >
-                <span style={{ color: def.color }}>
+                <span style={{ color: def.color }} className="shrink-0">
                   <Icon className="w-3.5 h-3.5" />
                 </span>
                 <span>
@@ -159,7 +159,9 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({
                   {prog.claimedCount}/{prog.totalCount}
                 </span>
                 {prog.claimableCount > 0 && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="px-1 py-0.5 leading-none rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-[9px] font-bold font-mono-num">
+                    +{prog.claimableCount}
+                  </span>
                 )}
               </button>
             );
@@ -167,7 +169,8 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({
         </div>
 
         {/* Mission List */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-3.5">
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 overflow-y-auto overscroll-contain p-5 pb-8 space-y-3.5">
           {tut.allCompleted && (
             <div className="rounded-xl border border-emerald-400/50 bg-emerald-950/35 p-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -396,6 +399,8 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({
               </div>
             );
           })}
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-slate-950/95 via-slate-950/45 to-transparent" />
         </div>
       </div>
     </div>

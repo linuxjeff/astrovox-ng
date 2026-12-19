@@ -1,13 +1,19 @@
 import {
   buildProceduralPlanetConfig,
   buildProceduralPlanetVillage,
+  CLASSIC_GALAXY_SEED,
   computeStarDistanceLy,
+  deriveSeededPlanetSeed,
   formatStarId,
   GALAXY_SECTORS,
   GALAXY_STAR_COUNT,
   generateProceduralStarSystems,
+  generateRandomGalaxySeed,
+  hashGalaxySeed,
   isValidGalaxyPlanetId,
+  normalizeGalaxySeedLabel,
   parseProceduralPlanetId,
+  rotateCoordForGalaxySeed,
   SPECTRAL_CLASSES,
   type GalaxySector,
   type SpectralClass,
@@ -16,7 +22,7 @@ import {
 import type { ProceduralWeapon } from './weapons';
 import type { FarmHudSnapshot, TargetedCropHud } from './farming';
 import type { ActiveMission, FactionId, HumanFactionId, StandingMap } from './factions';
-import type { EconomyTier, StarEconomyId, TradeCargoMap } from './economy';
+import { setEconomyGalaxySeed, type EconomyTier, type StarEconomyId, type TradeCargoMap } from './economy';
 import { ARMOR_DEFS, ARMOR_SLOT_LABELS, type ArmorBonuses, type ArmorLoadout } from './armor';
 import type { EcosystemSnapshot } from './synergies';
 import type { TutorialSnapshot } from './tutorials';
@@ -32,10 +38,14 @@ import {
 export {
   BLUEPRINT_CLASS_META,
   BLUEPRINT_CLASS_ORDER,
+  CLASSIC_GALAXY_SEED,
   computeStarDistanceLy,
   GALAXY_SECTORS,
   GALAXY_STAR_COUNT,
+  generateRandomGalaxySeed,
   getBlueprintCategory,
+  hashGalaxySeed,
+  normalizeGalaxySeedLabel,
   SPECTRAL_CLASSES,
   type BlueprintCategory,
   type BlueprintClassMeta,
@@ -711,17 +721,30 @@ const CLASSIC_PLANET_VILLAGES: Record<string, { name: string; x: number; z: numb
 };
 
 const PROCEDURAL_VILLAGE_CACHE = new Map<string, { name: string; x: number; z: number }>();
+const CLASSIC_VILLAGE_SEEDED_CACHE = new Map<string, { name: string; x: number; z: number }>();
 
 export const PLANET_VILLAGES: Record<PlanetId, { name: string; x: number; z: number }> = new Proxy(
   CLASSIC_PLANET_VILLAGES,
   {
     get(target, prop) {
       if (typeof prop !== 'string') return Reflect.get(target, prop);
-      if (prop in target) return target[prop];
+      if (prop in target) {
+        if (activeGalaxySeedNum === 0) return target[prop];
+        let cachedClassic = CLASSIC_VILLAGE_SEEDED_CACHE.get(prop);
+        if (!cachedClassic) {
+          const base = target[prop];
+          let salt = 101;
+          for (let i = 0; i < prop.length; i++) salt = (salt * 31 + prop.charCodeAt(i)) | 0;
+          const rot = rotateCoordForGalaxySeed(base.x, base.z, salt, activeGalaxySeedNum);
+          cachedClassic = { name: base.name, x: rot.x, z: rot.z };
+          CLASSIC_VILLAGE_SEEDED_CACHE.set(prop, cachedClassic);
+        }
+        return cachedClassic;
+      }
       let cached = PROCEDURAL_VILLAGE_CACHE.get(prop);
       if (!cached) {
         const pCfg = PLANETS[prop];
-        cached = buildProceduralPlanetVillage(prop, pCfg?.name ?? prop);
+        cached = buildProceduralPlanetVillage(prop, pCfg?.name ?? prop, activeGalaxySeedNum);
         PROCEDURAL_VILLAGE_CACHE.set(prop, cached);
       }
       return cached;
@@ -1403,10 +1426,10 @@ export const MINING_TIERS: Record<
   0: {
     tier: 0,
     name: 'Mãos (Coleta Manual)',
-    speedMult: 0.48,
+    speedMult: 0.14,
     energyCost: 0,
     color: '#94a3b8',
-    unlocks: 'Coleta lenta de superfície — fabrique a Multiferramenta em (C)',
+    unlocks: 'Força mínima (apenas Regolito, Basalto e Fungos) — fabrique a Multiferramenta em (C)',
   },
   1: {
     tier: 1,
@@ -1555,13 +1578,13 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     solid: true,
     transparent: true,
     hardness: 0.48,
-    minMiningTier: 0,
+    minMiningTier: 1,
     dropId: BlockId.OXYGEN_ICE,
     dropCount: 2,
     category: 'ore',
     tiles: [5, 5, 5],
     accentColor: '#7dd3fc',
-    description: 'Coletável à mão. Gera Água Purificada, Tanques de O₂ e Combustível Orbital.',
+    description: 'Requer Multiferramenta Nv. 1. Gera Água Purificada, Tanques de O₂ e Combustível Orbital.',
   },
   [BlockId.BASE_HULL]: {
     id: BlockId.BASE_HULL,
@@ -2302,12 +2325,15 @@ const CLASSIC_STAR_SYSTEMS: Record<ClassicStarSystemId, StarSystemConfig> = {
   },
 };
 
-const GENERATED_GALAXY = generateProceduralStarSystems(CLASSIC_STAR_SYSTEMS);
+let activeGalaxySeedLabel: string = CLASSIC_GALAXY_SEED;
+let activeGalaxySeedNum = 0;
 
-export const ALL_STAR_SYSTEMS: StarSystemConfig[] = GENERATED_GALAXY.systems;
+let GENERATED_GALAXY = generateProceduralStarSystems(CLASSIC_STAR_SYSTEMS, activeGalaxySeedNum);
+
+export const ALL_STAR_SYSTEMS: StarSystemConfig[] = [...GENERATED_GALAXY.systems];
 export const GALAXY_TOTAL_STARS = ALL_STAR_SYSTEMS.length; // 1024
-export const GALAXY_TOTAL_PLANETS = GENERATED_GALAXY.totalPlanets;
-export const GALAXY_TOTAL_BLACK_HOLES = GENERATED_GALAXY.blackHoleCount;
+export let GALAXY_TOTAL_PLANETS = GENERATED_GALAXY.totalPlanets;
+export let GALAXY_TOTAL_BLACK_HOLES = GENERATED_GALAXY.blackHoleCount;
 
 export const STAR_SYSTEM_ORDER: StarSystemId[] = ALL_STAR_SYSTEMS.map((s) => s.id);
 
@@ -2602,6 +2628,34 @@ const CLASSIC_PLANETS: Record<ClassicPlanetId, PlanetConfig> = {
 };
 
 const PROCEDURAL_PLANET_CACHE = new Map<string, PlanetConfig>();
+const CLASSIC_PLANET_SEEDED_CACHE = new Map<string, PlanetConfig>();
+
+export function getActiveGalaxySeed(): { label: string; numeric: number } {
+  return { label: activeGalaxySeedLabel, numeric: activeGalaxySeedNum };
+}
+
+/** Re-seed the entire 1,024-star galaxy, all classic & procedural planets, economies, villages, POIs, and dungeons */
+export function setActiveGalaxySeed(seedLabel: string): { label: string; numeric: number } {
+  const cleanLabel = seedLabel.trim() ? seedLabel.trim().slice(0, 24) : CLASSIC_GALAXY_SEED;
+  const nextNum = hashGalaxySeed(cleanLabel);
+  activeGalaxySeedLabel = cleanLabel;
+  activeGalaxySeedNum = nextNum;
+
+  setEconomyGalaxySeed(nextNum);
+  GENERATED_GALAXY = generateProceduralStarSystems(CLASSIC_STAR_SYSTEMS, nextNum);
+
+  ALL_STAR_SYSTEMS.splice(0, ALL_STAR_SYSTEMS.length, ...GENERATED_GALAXY.systems);
+  STAR_SYSTEM_ORDER.splice(0, STAR_SYSTEM_ORDER.length, ...ALL_STAR_SYSTEMS.map((s) => s.id));
+  GALAXY_TOTAL_PLANETS = GENERATED_GALAXY.totalPlanets;
+  GALAXY_TOTAL_BLACK_HOLES = GENERATED_GALAXY.blackHoleCount;
+
+  PROCEDURAL_PLANET_CACHE.clear();
+  CLASSIC_PLANET_SEEDED_CACHE.clear();
+  PROCEDURAL_VILLAGE_CACHE.clear();
+  CLASSIC_VILLAGE_SEEDED_CACHE.clear();
+
+  return { label: activeGalaxySeedLabel, numeric: activeGalaxySeedNum };
+}
 
 export function isValidPlanetId(id: unknown): id is PlanetId {
   return isValidGalaxyPlanetId(id, (sysId) => GENERATED_GALAXY.systemMap.get(sysId));
@@ -2612,14 +2666,32 @@ export const PLANETS: Record<PlanetId, PlanetConfig> = new Proxy(
   {
     get(target, prop) {
       if (typeof prop !== 'string') return Reflect.get(target, prop);
-      if (prop in target) return target[prop];
+      if (prop in target) {
+        if (activeGalaxySeedNum === 0) return target[prop];
+        let cachedClassic = CLASSIC_PLANET_SEEDED_CACHE.get(prop);
+        if (!cachedClassic) {
+          const base = target[prop];
+          cachedClassic = {
+            ...base,
+            seed: deriveSeededPlanetSeed(base.seed, activeGalaxySeedNum),
+          };
+          CLASSIC_PLANET_SEEDED_CACHE.set(prop, cachedClassic);
+        }
+        return cachedClassic;
+      }
       let cached = PROCEDURAL_PLANET_CACHE.get(prop);
       if (cached) return cached;
       const parsed = parseProceduralPlanetId(prop);
       if (parsed) {
         const sys = GENERATED_GALAXY.systemMap.get(formatStarId(parsed.starIdx));
         if (sys && parsed.planetIdx < sys.planets.length) {
-          cached = buildProceduralPlanetConfig(prop, sys, parsed.starIdx, parsed.planetIdx);
+          cached = buildProceduralPlanetConfig(
+            prop,
+            sys,
+            parsed.starIdx,
+            parsed.planetIdx,
+            activeGalaxySeedNum,
+          );
           PROCEDURAL_PLANET_CACHE.set(prop, cached);
           return cached;
         }
@@ -3181,7 +3253,12 @@ const PROCEDURAL_POI_ARCHETYPES: Array<{
  * Returns starter handcrafted POIs near origin + procedural regional POIs around (px, pz).
  */
 export function getPlanetPoisAround(planetId: PlanetId, px: number, pz: number): PoiDefinition[] {
-  const result: PoiDefinition[] = [...(PLANET_POIS[planetId] || [])];
+  const starterPois = (PLANET_POIS[planetId] || []).map((poi, idx) => {
+    if (activeGalaxySeedNum === 0) return poi;
+    const rot = rotateCoordForGalaxySeed(poi.x, poi.z, 307 + idx * 53 + PLANETS[planetId].seed, activeGalaxySeedNum);
+    return { ...poi, x: rot.x, z: rot.z };
+  });
+  const result: PoiDefinition[] = [...starterPois];
   const sectorSize = 180;
   const seed = PLANETS[planetId].seed + 7711;
   const baseSx = Math.floor(px / sectorSize);
@@ -3853,7 +3930,17 @@ export function getPlanetDungeonsAround(
   pz: number,
   sectorRadius = 2
 ): DungeonDefinition[] {
-  const result: DungeonDefinition[] = [...(PLANET_DUNGEONS[planetId] || [])];
+  const starterVillage = PLANET_VILLAGES[planetId];
+  const starterDungeons = (PLANET_DUNGEONS[planetId] || []).map((dng, idx) => {
+    if (activeGalaxySeedNum === 0) return dng;
+    let rot = rotateCoordForGalaxySeed(dng.x, dng.z, 619 + idx * 89 + PLANETS[planetId].seed, activeGalaxySeedNum);
+    // Keep starter dungeons clear of the starter village plaza
+    if (Math.hypot(rot.x - starterVillage.x, rot.z - starterVillage.z) < 28) {
+      rot = { x: -rot.x, z: -rot.z };
+    }
+    return { ...dng, x: rot.x, z: rot.z };
+  });
+  const result: DungeonDefinition[] = [...starterDungeons];
   const sectorSize = 160;
   const seed = PLANETS[planetId].seed + 31337;
   const baseSx = Math.floor(px / sectorSize);
@@ -4163,6 +4250,7 @@ export interface AutoSaveSummary {
   modularDifficulty?: ModularDifficultyConfig;
   playerLevel: number;
   credits: number;
+  galaxySeed?: string;
 }
 
 export interface MapMarker {
@@ -5784,6 +5872,7 @@ export interface HudSnapshot {
   nearHydroponics: boolean;
   nearSolar: boolean;
   powerGrid: PowerGridHud;
+  galaxySeed: string;
   planetId: PlanetId;
   currentBiomeName: string;
   currentBiomeColor: string;

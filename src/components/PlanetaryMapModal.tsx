@@ -46,6 +46,7 @@ interface PlanetaryMapModalProps {
   playfield: PlayfieldType;
   orbitalWaypoints: HudSnapshot['orbitalWaypoints'];
   orbitalSites: OrbitalSiteStatusInfo[];
+  galaxySeed: string;
   currentPlanet: PlanetId;
   playerCoords: [number, number, number];
   playerYaw: number;
@@ -109,6 +110,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   playfield,
   orbitalWaypoints,
   orbitalSites,
+  galaxySeed,
   currentPlanet,
   playerCoords,
   playerYaw,
@@ -1276,6 +1278,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
           /* Galaxy Tab: Interactive 1,024-Star Spiral Galaxy Map */
           <div className="flex-1 overflow-y-auto p-5">
             <GalaxyMapView
+              galaxySeed={galaxySeed}
               currentPlanet={currentPlanet}
               gameMode={gameMode}
               activeShip={activeShip}
