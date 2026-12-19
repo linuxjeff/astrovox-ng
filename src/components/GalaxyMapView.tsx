@@ -47,6 +47,7 @@ interface GalaxyMapViewProps {
   gameMode: GameMode;
   activeShip: ShipSummaryHud | null;
   onTravelPlanet: (planetId: PlanetId) => void;
+  onOpenSystemMap?: (systemId: StarSystemId) => void;
   onOpenShipPanel: () => void;
   onOpenCraft: () => void;
   onClose: () => void;
@@ -60,6 +61,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   gameMode,
   activeShip,
   onTravelPlanet,
+  onOpenSystemMap,
   onOpenShipPanel,
   onOpenCraft,
   onClose,
@@ -83,6 +85,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   const [zoom, setZoom] = useState<number>(1.15);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const camRef = useRef({ camX, camY, zoom });
+  camRef.current = { camX, camY, zoom };
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -627,10 +631,53 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.24 : 0.81;
-    setZoom((prev) => Math.max(0.65, Math.min(14, Number((prev * factor).toFixed(3)))));
+  // Native non-passive scroll-wheel zoom centered on mouse cursor (never scrolls outer modal)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const { camX: curX, camY: curY, zoom: curZoom } = camRef.current;
+
+      const baseScale = Math.min(rect.width, rect.height) / 620;
+      const oldPxPerLy = baseScale * curZoom;
+      const worldX = curX + (mx - rect.width * 0.5) / oldPxPerLy;
+      const worldY = curY + (my - rect.height * 0.5) / oldPxPerLy;
+
+      const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22;
+      const nextZoom = Math.max(0.65, Math.min(14, Number((curZoom * factor).toFixed(3))));
+      const newPxPerLy = baseScale * nextZoom;
+
+      const nextCamX = Math.max(-340, Math.min(340, worldX - (mx - rect.width * 0.5) / newPxPerLy));
+      const nextCamY = Math.max(-340, Math.min(340, worldY - (my - rect.height * 0.5) / newPxPerLy));
+
+      setCamX(nextCamX);
+      setCamY(nextCamY);
+      setZoom(nextZoom);
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+    };
+  }, []);
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hit = findStarAtCanvasPos(e.clientX, e.clientY);
+    if (hit) {
+      setSelectedSystemId(hit.id);
+      if (onOpenSystemMap) {
+        onOpenSystemMap(hit.id);
+      } else {
+        focusSystem(hit, Math.max(zoom, 3.0));
+      }
+    }
   };
 
   const isSelectedCurrentSystem = selectedSystem.id === currentSystem.id;
@@ -839,80 +886,84 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerLeave={() => {
-              dragRef.current.active = false;
-              setHoveredSystemId(null);
+              if (!dragRef.current.active) {
+                setHoveredSystemId(null);
+              }
             }}
-            onWheel={handleWheel}
+            onDoubleClick={handleDoubleClick}
             className="w-full h-[360px] sm:h-[420px] block cursor-grab active:cursor-grabbing touch-none select-none"
           />
 
-          {/* Top-Left HUD Overlay */}
-          <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
-            <div className="px-2.5 py-1 rounded-md bg-slate-950/85 border border-slate-700/80 text-[11px] font-mono-num text-slate-200 flex items-center gap-1.5">
-              <Orbit className="w-3.5 h-3.5 text-sky-400" />
-              <span>
-                {isFiltered
-                  ? `${matchingSystems.length} / ${GALAXY_TOTAL_STARS} estrelas`
-                  : `${GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} estrelas · ${GALAXY_TOTAL_BLACK_HOLES} buracos negros`}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(galaxySeed).catch(() => {});
-                setCopiedSeed(true);
-                window.setTimeout(() => setCopiedSeed(false), 1800);
-              }}
-              title="Copiar seed da galáxia"
-              className="pointer-events-auto px-2 py-1 rounded-md bg-slate-950/85 hover:bg-slate-900 border border-sky-500/40 text-[10px] font-mono-num text-sky-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <span>Seed: {galaxySeed}</span>
-              {copiedSeed ? (
-                <Check className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <Copy className="w-3 h-3 text-sky-400" />
-              )}
-            </button>
-            <div className="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-800 text-[10px] font-mono-num text-slate-400">
-              Zoom {zoom.toFixed(1)}x · Arraste para navegar
-            </div>
-          </div>
-
-          {/* Top-Right Quick Classic Core + Supermassive Black Hole Jump */}
-          <div className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1">
-            {(['kepler_sys', 'cygnus_sys', 'helios_sys'] as const).map((cid) => {
-              const cSys = STAR_SYSTEMS[cid];
-              const active = selectedSystem.id === cid;
-              return (
-                <button
-                  key={cid}
-                  type="button"
-                  onClick={() => focusSystem(cSys, 2.2)}
-                  className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer flex items-center gap-1 ${
-                    active
-                      ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                      : 'bg-slate-950/85 border-slate-700/80 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: cSys.starColor }} />
-                  {cSys.name.replace('Sistema ', '')}
-                </button>
-              );
-            })}
-            {centralBlackHole && (
+          {/* Top HUD Row (flex-wrap prevents any left/right collision across all widths) */}
+          <div className="pointer-events-none absolute top-2.5 inset-x-2.5 flex flex-wrap items-start justify-between gap-2">
+            {/* Left Info Badges */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="px-2.5 py-1 rounded-md bg-slate-950/88 border border-slate-700/80 text-[11px] font-mono-num text-slate-200 flex items-center gap-1.5">
+                <Orbit className="w-3.5 h-3.5 text-sky-400" />
+                <span>
+                  {isFiltered
+                    ? `${matchingSystems.length} / ${GALAXY_TOTAL_STARS} estrelas`
+                    : `${GALAXY_TOTAL_STARS.toLocaleString('pt-BR')} estrelas · ${GALAXY_TOTAL_BLACK_HOLES} BH`}
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => focusSystem(centralBlackHole, 2.4)}
-                className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer flex items-center gap-1 ${
-                  selectedSystem.id === centralBlackHole.id
-                    ? 'bg-purple-600/35 border-orange-400 text-orange-100'
-                    : 'bg-slate-950/85 border-purple-500/60 text-purple-200 hover:border-orange-400/80'
-                }`}
+                onClick={() => {
+                  navigator.clipboard?.writeText(galaxySeed).catch(() => {});
+                  setCopiedSeed(true);
+                  window.setTimeout(() => setCopiedSeed(false), 1800);
+                }}
+                title="Copiar seed da galáxia"
+                className="pointer-events-auto px-2 py-1 rounded-md bg-slate-950/88 hover:bg-slate-900 border border-sky-500/40 text-[10px] font-mono-num text-sky-200 flex items-center gap-1.5 cursor-pointer"
               >
-                <span className="w-2 h-2 rounded-full bg-[#02040a] ring-1 ring-orange-400" />
-                {centralBlackHole.name}
+                <span>Seed: {galaxySeed}</span>
+                {copiedSeed ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3 text-sky-400" />
+                )}
               </button>
-            )}
+              <div className="px-2 py-1 rounded-md bg-slate-950/85 border border-slate-800 text-[10px] font-mono-num text-slate-400">
+                {zoom.toFixed(1)}x · Arraste / Scroll
+              </div>
+            </div>
+
+            {/* Right Quick Classic Core + Supermassive Black Hole Jump */}
+            <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
+              {(['kepler_sys', 'cygnus_sys', 'helios_sys'] as const).map((cid) => {
+                const cSys = STAR_SYSTEMS[cid];
+                const active = selectedSystem.id === cid;
+                return (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => focusSystem(cSys, 2.2)}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer flex items-center gap-1 ${
+                      active
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                        : 'bg-slate-950/88 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: cSys.starColor }} />
+                    {cSys.name.replace('Sistema ', '')}
+                  </button>
+                );
+              })}
+              {centralBlackHole && (
+                <button
+                  type="button"
+                  onClick={() => focusSystem(centralBlackHole, 2.4)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer flex items-center gap-1 ${
+                    selectedSystem.id === centralBlackHole.id
+                      ? 'bg-purple-600/35 border-orange-400 text-orange-100'
+                      : 'bg-slate-950/88 border-purple-500/60 text-purple-200 hover:border-orange-400/80'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#02040a] ring-1 ring-orange-400" />
+                  {centralBlackHole.name}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Bottom-Left Hovered Star Tooltip */}
@@ -1146,6 +1197,17 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
             )}
 
             <p className="text-[11px] text-slate-400 leading-relaxed">{selectedSystem.subtitle}</p>
+
+            {onOpenSystemMap && (
+              <button
+                type="button"
+                onClick={() => onOpenSystemMap(selectedSystem.id)}
+                className="w-full py-2 px-3 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/60 text-indigo-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Orbit className="w-3.5 h-3.5" />
+                Abrir Mapa do Sistema Estelar
+              </button>
+            )}
           </div>
 
           {/* Search / Filtered Star Directory (Compact Scrollable List) */}

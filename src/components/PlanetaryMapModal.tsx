@@ -18,6 +18,8 @@ import {
   Store,
   Orbit,
   Swords,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   DungeonStatusInfo,
@@ -36,10 +38,12 @@ import {
   PoiStatusInfo,
   RemotePlayerInfo,
   ShipSummaryHud,
+  StarSystemId,
   TechTombHud,
   VillageStatusInfo,
 } from '../game/types';
 import { GalaxyMapView } from './GalaxyMapView';
+import { StarSystemMapView } from './StarSystemMapView';
 
 interface PlanetaryMapModalProps {
   gameMode: GameMode;
@@ -84,11 +88,27 @@ function formatRemainingMs(ms: number): string {
 }
 
 const MAP_SIZE = 380;
+const MIN_HALF_EXTENT = 50;
+const MAX_HALF_EXTENT = 1200;
 const ZOOM_SCALES = [
-  { half: 120, label: '240m', grid: 40 },
-  { half: 320, label: '640m', grid: 100 },
-  { half: 800, label: '1.6km', grid: 250 },
+  { half: 120, label: '240m' },
+  { half: 320, label: '640m' },
+  { half: 800, label: '1.6km' },
 ] as const;
+
+function getGridStepForHalfExtent(half: number): number {
+  if (half <= 90) return 25;
+  if (half <= 190) return 40;
+  if (half <= 440) return 100;
+  if (half <= 900) return 250;
+  return 400;
+}
+
+function formatMapSpan(half: number): string {
+  const span = Math.round(half * 2);
+  if (span >= 1000) return `${(span / 1000).toFixed(1)}km`;
+  return `${span}m`;
+}
 
 const MARKER_COLORS = [
   { hex: '#38bdf8', label: 'Ciano' },
@@ -139,9 +159,15 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
 }) => {
   const isCreative = gameMode === 'creative';
   const isOrbit = playfield === 'orbit';
-  const [tab, setTab] = useState<'surface' | 'galaxy'>('surface');
-  const [zoomIdx, setZoomIdx] = useState<number>(0);
+  const planet = PLANETS[currentPlanet];
+  const [tab, setTab] = useState<'surface' | 'system' | 'galaxy'>('surface');
+  const [inspectedSystemId, setInspectedSystemId] = useState<StarSystemId>(planet.systemId);
+  const [halfExtent, setHalfExtent] = useState<number>(120);
   const [mapCenter, setMapCenter] = useState<[number, number]>([playerCoords[0], playerCoords[2]]);
+  const [orbitCenter, setOrbitCenter] = useState<[number, number]>([0, 0]);
+  const [orbitZoom, setOrbitZoom] = useState<number>(1);
+  const [dragOffsetPx, setDragOffsetPx] = useState<[number, number]>([0, 0]);
+  const [isDraggingMap, setIsDraggingMap] = useState(false);
   const [selectedCoords, setSelectedCoords] = useState<[number, number]>([
     playerCoords[0],
     playerCoords[2],
@@ -151,13 +177,46 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   const [icon, setIcon] = useState<MarkerIconType>('base');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const planet = PLANETS[currentPlanet];
-  const zoomCfg = ZOOM_SCALES[zoomIdx];
-  const halfExtent = zoomCfg.half;
+  const viewStateRef = useRef({
+    isOrbit,
+    halfExtent,
+    mapCenter,
+    orbitCenter,
+    orbitZoom,
+  });
+  viewStateRef.current = {
+    isOrbit,
+    halfExtent,
+    mapCenter,
+    orbitCenter,
+    orbitZoom,
+  };
+
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    scaleX: number;
+    scaleY: number;
+  }>({
+    active: false,
+    moved: false,
+    startClientX: 0,
+    startClientY: 0,
+    scaleX: 1,
+    scaleY: 1,
+  });
+
+  useEffect(() => {
+    setInspectedSystemId(planet.systemId);
+  }, [planet.systemId]);
+
+  const gridStep = getGridStepForHalfExtent(halfExtent);
 
   // Dynamically compute procedural cities & dungeons across whatever infinite sector the map is viewing
   const mapVillages = useMemo<VillageStatusInfo[]>(() => {
-    const sectorRadius = zoomIdx === 2 ? 4 : zoomIdx === 1 ? 3 : 2;
+    const sectorRadius = halfExtent >= 600 ? 4 : halfExtent >= 240 ? 3 : 2;
     const defs = getPlanetVillagesAround(currentPlanet, mapCenter[0], mapCenter[1], sectorRadius);
     const merged = new Map<string, VillageStatusInfo>();
     for (const v of villages) merged.set(v.id, v);
@@ -173,10 +232,10 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       });
     }
     return Array.from(merged.values()).sort((a, b) => a.distance - b.distance);
-  }, [currentPlanet, mapCenter, zoomIdx, villages, playerCoords]);
+  }, [currentPlanet, mapCenter, halfExtent, villages, playerCoords]);
 
   const mapDungeons = useMemo<DungeonStatusInfo[]>(() => {
-    const sectorRadius = zoomIdx === 2 ? 5 : zoomIdx === 1 ? 3 : 2;
+    const sectorRadius = halfExtent >= 600 ? 5 : halfExtent >= 240 ? 3 : 2;
     const clearedSet = new Set<string>();
     for (const d of dungeons) {
       if (d.cleared) clearedSet.add(d.id);
@@ -209,19 +268,72 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       });
     }
     return Array.from(merged.values()).sort((a, b) => a.distance - b.distance);
-  }, [currentPlanet, mapCenter, zoomIdx, dungeons, playerCoords]);
+  }, [currentPlanet, mapCenter, halfExtent, dungeons, playerCoords]);
 
   const worldToCanvas = (wx: number, wz: number): [number, number] => {
-    const cx = ((wx - mapCenter[0] + halfExtent) / (halfExtent * 2)) * MAP_SIZE;
-    const cy = ((wz - mapCenter[1] + halfExtent) / (halfExtent * 2)) * MAP_SIZE;
+    const cx = ((wx - mapCenter[0] + halfExtent) / (halfExtent * 2)) * MAP_SIZE + dragOffsetPx[0];
+    const cy = ((wz - mapCenter[1] + halfExtent) / (halfExtent * 2)) * MAP_SIZE + dragOffsetPx[1];
     return [cx, cy];
   };
 
   const canvasToWorld = (cx: number, cy: number): [number, number] => {
-    const wx = Math.round((cx / MAP_SIZE) * (halfExtent * 2) - halfExtent + mapCenter[0]);
-    const wz = Math.round((cy / MAP_SIZE) * (halfExtent * 2) - halfExtent + mapCenter[1]);
+    const wx = Math.round(((cx - dragOffsetPx[0]) / MAP_SIZE) * (halfExtent * 2) - halfExtent + mapCenter[0]);
+    const wz = Math.round(((cy - dragOffsetPx[1]) / MAP_SIZE) * (halfExtent * 2) - halfExtent + mapCenter[1]);
     return [wx, wz];
   };
+
+  // Native non-passive scroll-wheel zoom centered on mouse cursor (surface & orbital radar)
+  useEffect(() => {
+    if (tab !== 'surface') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = canvas.getBoundingClientRect();
+      const cx = ((e.clientX - rect.left) / rect.width) * MAP_SIZE;
+      const cy = ((e.clientY - rect.top) / rect.height) * MAP_SIZE;
+      const st = viewStateRef.current;
+
+      if (st.isOrbit) {
+        const oldScale = (MAP_SIZE / 340) * st.orbitZoom;
+        const worldX = st.orbitCenter[0] + (cx - MAP_SIZE * 0.5) / oldScale;
+        const worldZ = st.orbitCenter[1] + (cy - MAP_SIZE * 0.5) / oldScale;
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        const nextZoom = Math.max(0.5, Math.min(4.5, Number((st.orbitZoom * factor).toFixed(3))));
+        const newScale = (MAP_SIZE / 340) * nextZoom;
+        const nextCX = Math.max(-220, Math.min(220, worldX - (cx - MAP_SIZE * 0.5) / newScale));
+        const nextCZ = Math.max(-220, Math.min(220, worldZ - (cy - MAP_SIZE * 0.5) / newScale));
+        setOrbitZoom(nextZoom);
+        setOrbitCenter([nextCX, nextCZ]);
+        return;
+      }
+
+      const oldHalf = st.halfExtent;
+      const worldX = st.mapCenter[0] + ((cx - MAP_SIZE * 0.5) / MAP_SIZE) * (oldHalf * 2);
+      const worldZ = st.mapCenter[1] + ((cy - MAP_SIZE * 0.5) / MAP_SIZE) * (oldHalf * 2);
+
+      // Scroll up = zoom in (smaller halfExtent), scroll down = zoom out (larger halfExtent)
+      const factor = e.deltaY < 0 ? 0.84 : 1.19;
+      const nextHalf = Math.max(
+        MIN_HALF_EXTENT,
+        Math.min(MAX_HALF_EXTENT, Math.round(oldHalf * factor)),
+      );
+      if (nextHalf === oldHalf) return;
+
+      const nextCX = Math.round(worldX - ((cx - MAP_SIZE * 0.5) / MAP_SIZE) * (nextHalf * 2));
+      const nextCZ = Math.round(worldZ - ((cy - MAP_SIZE * 0.5) / MAP_SIZE) * (nextHalf * 2));
+      setHalfExtent(nextHalf);
+      setMapCenter([nextCX, nextCZ]);
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+    };
+  }, [tab]);
 
   // Render dynamic topographic sector centered on mapCenter for immense procedural worlds
   const terrainImage = useMemo(() => {
@@ -265,7 +377,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     }
 
     // Dynamic world-aligned coordinate grid
-    const grid = zoomCfg.grid;
+    const grid = gridStep;
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.17)';
     ctx.lineWidth = 1;
     const startX = Math.floor((cX - halfExtent) / grid) * grid;
@@ -285,19 +397,8 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.stroke();
     }
 
-    // Cardinal direction labels
-    ctx.font = 'bold 11px "JetBrains Mono", monospace';
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
-    ctx.textAlign = 'center';
-    ctx.fillText('N', MAP_SIZE / 2, 14);
-    ctx.fillText('S', MAP_SIZE / 2, MAP_SIZE - 6);
-    ctx.textAlign = 'left';
-    ctx.fillText('O', 7, MAP_SIZE / 2 + 4);
-    ctx.textAlign = 'right';
-    ctx.fillText('L', MAP_SIZE - 7, MAP_SIZE / 2 + 4);
-
     return off;
-  }, [currentPlanet, planet.surfaceTint, planet.seaLevel, planet.waterTint, sampleTerrainHeight, sampleBiomeTint, mapCenter, halfExtent, zoomCfg.grid]);
+  }, [currentPlanet, planet.surfaceTint, planet.seaLevel, planet.waterTint, sampleTerrainHeight, sampleBiomeTint, mapCenter, halfExtent, gridStep]);
 
   // Draw live overlay (POIs, custom markers, tracked guide line, co-op teammates, player arrow)
   useEffect(() => {
@@ -314,16 +415,19 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.fillStyle = '#020510';
       ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
 
-      const cx0 = MAP_SIZE / 2;
-      const cy0 = MAP_SIZE / 2;
-      const orbScale = MAP_SIZE / 340; // covers [-170, 170] orbital sector
+      const orbScale = (MAP_SIZE / 340) * orbitZoom; // covers [-170, 170] orbital sector at 1x
+      const toOrbScreen = (ox: number, oz: number): [number, number] => [
+        MAP_SIZE / 2 + (ox - orbitCenter[0]) * orbScale + dragOffsetPx[0],
+        MAP_SIZE / 2 + (oz - orbitCenter[1]) * orbScale + dragOffsetPx[1],
+      ];
+      const [cx0, cy0] = toOrbScreen(0, 0);
 
       // Radar rings
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
       ctx.lineWidth = 1;
       for (const r of [55, 110, 165]) {
         ctx.beginPath();
-        ctx.arc(cx0, cy0, r, 0, Math.PI * 2);
+        ctx.arc(cx0, cy0, r * orbitZoom, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.beginPath();
@@ -334,21 +438,21 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.stroke();
 
       // Planet silhouette below center
-      const pGrad = ctx.createRadialGradient(cx0 - 8, cy0 - 8, 6, cx0, cy0, 38);
+      const pR = 38 * orbitZoom;
+      const pGrad = ctx.createRadialGradient(cx0 - pR * 0.2, cy0 - pR * 0.2, pR * 0.15, cx0, cy0, pR);
       pGrad.addColorStop(0, `#${planet.ringColor.toString(16).padStart(6, '0')}`);
       pGrad.addColorStop(1, `#${planet.ringPlanetColor.toString(16).padStart(6, '0')}`);
       ctx.fillStyle = pGrad;
       ctx.globalAlpha = 0.28;
       ctx.beginPath();
-      ctx.arc(cx0, cy0, 38, 0, Math.PI * 2);
+      ctx.arc(cx0, cy0, pR, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
 
       // Orbital waypoints (Polaris Station, Explorable Orbital Sites & Space Asteroids)
       for (const wp of orbitalWaypoints) {
         if (wp.kind === 'planet') continue;
-        const wx = cx0 + wp.x * orbScale;
-        const wy = cy0 + wp.z * orbScale;
+        const [wx, wy] = toOrbScreen(wp.x, wp.z);
         if (wp.kind === 'station') {
           ctx.strokeStyle = '#22d3ee';
           ctx.lineWidth = 2;
@@ -394,8 +498,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       }
 
       // Ship / Astronaut arrow in orbit
-      const ox = cx0 + playerCoords[0] * orbScale;
-      const oy = cy0 + playerCoords[2] * orbScale;
+      const [ox, oy] = toOrbScreen(playerCoords[0], playerCoords[2]);
       ctx.save();
       ctx.translate(ox, oy);
       ctx.rotate(-playerYaw);
@@ -414,7 +517,9 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       return;
     }
 
-    ctx.drawImage(terrainImage, 0, 0);
+    ctx.fillStyle = '#050811';
+    ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+    ctx.drawImage(terrainImage, dragOffsetPx[0], dragOffsetPx[1]);
 
     const [px, py] = worldToCanvas(playerCoords[0], playerCoords[2]);
 
@@ -640,6 +745,17 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    // Cardinal direction labels pinned to viewport edges
+    ctx.font = 'bold 11px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+    ctx.textAlign = 'center';
+    ctx.fillText('N', MAP_SIZE / 2, 14);
+    ctx.fillText('S', MAP_SIZE / 2, MAP_SIZE - 6);
+    ctx.textAlign = 'left';
+    ctx.fillText('O', 7, MAP_SIZE / 2 + 4);
+    ctx.textAlign = 'right';
+    ctx.fillText('L', MAP_SIZE - 7, MAP_SIZE / 2 + 4);
   }, [
     tab,
     isOrbit,
@@ -665,16 +781,77 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     selectedCoords,
     mapCenter,
     halfExtent,
+    orbitCenter,
+    orbitZoom,
+    dragOffsetPx,
   ]);
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const scaleX = MAP_SIZE / rect.width;
-    const scaleY = MAP_SIZE / rect.height;
-    const cx = (e.clientX - rect.left) * scaleX;
-    const cy = (e.clientY - rect.top) * scaleY;
-    const [wx, wz] = canvasToWorld(cx, cy);
-    setSelectedCoords([wx, wz]);
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      scaleX: MAP_SIZE / rect.width,
+      scaleY: MAP_SIZE / rect.height,
+    };
+    setDragOffsetPx([0, 0]);
+    setIsDraggingMap(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragRef.current.active) return;
+    const dxClient = e.clientX - dragRef.current.startClientX;
+    const dyClient = e.clientY - dragRef.current.startClientY;
+    if (Math.hypot(dxClient, dyClient) > 4) {
+      dragRef.current.moved = true;
+    }
+    if (dragRef.current.moved) {
+      setDragOffsetPx([dxClient * dragRef.current.scaleX, dyClient * dragRef.current.scaleY]);
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragRef.current.active) return;
+    const wasMoved = dragRef.current.moved;
+    const dxPx = (e.clientX - dragRef.current.startClientX) * dragRef.current.scaleX;
+    const dyPx = (e.clientY - dragRef.current.startClientY) * dragRef.current.scaleY;
+    dragRef.current.active = false;
+    setIsDraggingMap(false);
+    setDragOffsetPx([0, 0]);
+
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+
+    if (wasMoved) {
+      if (isOrbit) {
+        const orbScale = (MAP_SIZE / 340) * orbitZoom;
+        setOrbitCenter(([cx, cz]) => [
+          Math.max(-220, Math.min(220, cx - dxPx / orbScale)),
+          Math.max(-220, Math.min(220, cz - dyPx / orbScale)),
+        ]);
+      } else {
+        const worldPerPx = (halfExtent * 2) / MAP_SIZE;
+        setMapCenter(([cx, cz]) => [
+          Math.round(cx - dxPx * worldPerPx),
+          Math.round(cz - dyPx * worldPerPx),
+        ]);
+      }
+      return;
+    }
+
+    if (!isOrbit) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const cx = (e.clientX - rect.left) * (MAP_SIZE / rect.width);
+      const cy = (e.clientY - rect.top) * (MAP_SIZE / rect.height);
+      const [wx, wz] = canvasToWorld(cx, cy);
+      setSelectedCoords([wx, wz]);
+    }
   };
 
   const handleCreateMarker = (e: React.FormEvent) => {
@@ -706,8 +883,8 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
         </div>
 
         {/* Mode Tabs */}
-        <div className="flex items-center justify-between gap-2 px-5 pt-3">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setTab('surface')}
@@ -719,6 +896,18 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
             >
               {isOrbit ? <Orbit className="w-3.5 h-3.5" /> : <Compass className="w-3.5 h-3.5" />}
               {isOrbit ? 'Radar Orbital' : 'Mapa do Planeta'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('system')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                tab === 'system'
+                  ? 'bg-indigo-400 text-slate-950'
+                  : 'bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              <Orbit className="w-3.5 h-3.5" />
+              Mapa do Sistema
             </button>
             <button
               type="button"
@@ -743,60 +932,126 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
             {/* Left: Infinite Pan/Zoom Topographic Planetary Map */}
             <div className="flex flex-col items-center">
               <div className="mb-2 w-full max-w-[380px] flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1">
-                  {ZOOM_SCALES.map((z, idx) => (
+                {isOrbit ? (
+                  <div className="flex items-center gap-1">
                     <button
-                      key={z.label}
                       type="button"
-                      onClick={() => setZoomIdx(idx)}
-                      className={`px-2 py-1 rounded text-[11px] font-mono-num font-semibold cursor-pointer ${
-                        zoomIdx === idx
-                          ? 'bg-sky-500 text-slate-950'
-                          : 'bg-slate-900 text-slate-400 hover:text-white'
-                      }`}
+                      title="Aumentar zoom"
+                      onClick={() => setOrbitZoom((z) => Math.min(4.5, Number((z * 1.25).toFixed(3))))}
+                      className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 cursor-pointer"
                     >
-                      {z.label}
+                      <ZoomIn className="w-3.5 h-3.5" />
                     </button>
-                  ))}
-                </div>
+                    <button
+                      type="button"
+                      title="Diminuir zoom"
+                      onClick={() => setOrbitZoom((z) => Math.max(0.5, Number((z / 1.25).toFixed(3))))}
+                      className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[10px] font-mono-num text-sky-300">
+                      {orbitZoom.toFixed(1)}x
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    {ZOOM_SCALES.map((z) => {
+                      const active = Math.abs(halfExtent - z.half) <= Math.max(10, z.half * 0.12);
+                      return (
+                        <button
+                          key={z.label}
+                          type="button"
+                          onClick={() => setHalfExtent(z.half)}
+                          className={`px-2 py-1 rounded text-[11px] font-mono-num font-semibold cursor-pointer ${
+                            active
+                              ? 'bg-sky-500 text-slate-950'
+                              : 'bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {z.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      title="Aproximar (Scroll para cima)"
+                      onClick={() => setHalfExtent((h) => Math.max(MIN_HALF_EXTENT, Math.round(h * 0.78)))}
+                      className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Afastar (Scroll para baixo)"
+                      onClick={() => setHalfExtent((h) => Math.min(MAX_HALF_EXTENT, Math.round(h * 1.28)))}
+                      className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center gap-1 text-[11px]">
                   <button
                     type="button"
                     title="Mover Norte"
-                    onClick={() => setMapCenter(([x, z]) => [x, z - Math.round(halfExtent * 0.55)])}
-                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    onClick={() =>
+                      isOrbit
+                        ? setOrbitCenter(([x, z]) => [x, Math.max(-220, z - 40 / orbitZoom)])
+                        : setMapCenter(([x, z]) => [x, z - Math.round(halfExtent * 0.55)])
+                    }
+                    className="px-1.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
                   >
                     N
                   </button>
                   <button
                     type="button"
                     title="Mover Sul"
-                    onClick={() => setMapCenter(([x, z]) => [x, z + Math.round(halfExtent * 0.55)])}
-                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    onClick={() =>
+                      isOrbit
+                        ? setOrbitCenter(([x, z]) => [x, Math.min(220, z + 40 / orbitZoom)])
+                        : setMapCenter(([x, z]) => [x, z + Math.round(halfExtent * 0.55)])
+                    }
+                    className="px-1.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
                   >
                     S
                   </button>
                   <button
                     type="button"
                     title="Mover Oeste"
-                    onClick={() => setMapCenter(([x, z]) => [x - Math.round(halfExtent * 0.55), z])}
-                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    onClick={() =>
+                      isOrbit
+                        ? setOrbitCenter(([x, z]) => [Math.max(-220, x - 40 / orbitZoom), z])
+                        : setMapCenter(([x, z]) => [x - Math.round(halfExtent * 0.55), z])
+                    }
+                    className="px-1.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
                   >
                     O
                   </button>
                   <button
                     type="button"
                     title="Mover Leste"
-                    onClick={() => setMapCenter(([x, z]) => [x + Math.round(halfExtent * 0.55), z])}
-                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                    onClick={() =>
+                      isOrbit
+                        ? setOrbitCenter(([x, z]) => [Math.min(220, x + 40 / orbitZoom), z])
+                        : setMapCenter(([x, z]) => [x + Math.round(halfExtent * 0.55), z])
+                    }
+                    className="px-1.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
                   >
                     L
                   </button>
                   <button
                     type="button"
-                    title="Centralizar no jogador"
-                    onClick={() => setMapCenter([playerCoords[0], playerCoords[2]])}
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                    title={isOrbit ? 'Centralizar radar orbital' : 'Centralizar no jogador'}
+                    onClick={() => {
+                      if (isOrbit) {
+                        setOrbitCenter([0, 0]);
+                        setOrbitZoom(1);
+                      } else {
+                        setMapCenter([playerCoords[0], playerCoords[2]]);
+                      }
+                    }}
+                    className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
                   >
                     <Crosshair className="w-3.5 h-3.5" />
                   </button>
@@ -808,15 +1063,30 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                   ref={canvasRef}
                   width={MAP_SIZE}
                   height={MAP_SIZE}
-                  onClick={handleCanvasClick}
-                  className="w-full h-full cursor-crosshair block"
+                  onPointerDown={handleCanvasPointerDown}
+                  onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp}
+                  className={`w-full h-full block touch-none select-none ${
+                    isDraggingMap ? 'cursor-grabbing' : 'cursor-grab'
+                  }`}
                 />
+                {!isOrbit && (
+                  <div className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-950/85 border border-slate-700/80 text-[10px] font-mono-num text-slate-300">
+                    Área: {formatMapSpan(halfExtent)}
+                  </div>
+                )}
               </div>
               <div className="mt-2.5 w-full max-w-[380px] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                <span>Mapa procedural infinito · Clique para marcar</span>
-                <span className="font-mono-num text-sky-300">
-                  Alvo: X {selectedCoords[0]} · Z {selectedCoords[1]}
+                <span>
+                  {isOrbit
+                    ? 'Arraste para mover · Scroll para zoom'
+                    : 'Arraste para mover · Scroll zoom · Clique marca'}
                 </span>
+                {!isOrbit && (
+                  <span className="font-mono-num text-sky-300">
+                    Alvo: X {selectedCoords[0]} · Z {selectedCoords[1]}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1274,6 +1544,23 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
               </div>
             </div>
           </div>
+        ) : tab === 'system' ? (
+          /* Star System Tab: Interactive Orbital Map of the Inspected Star System */
+          <div className="flex-1 overflow-y-auto p-5">
+            <StarSystemMapView
+              systemId={inspectedSystemId}
+              currentPlanet={currentPlanet}
+              playfield={playfield}
+              gameMode={gameMode}
+              activeShip={activeShip}
+              onTravelPlanet={onTravelPlanet}
+              onSelectSystemId={(sysId) => setInspectedSystemId(sysId)}
+              onOpenGalaxyMap={() => setTab('galaxy')}
+              onOpenShipPanel={onOpenShipPanel}
+              onOpenCraft={onOpenCraft}
+              onClose={onClose}
+            />
+          </div>
         ) : (
           /* Galaxy Tab: Interactive 1,024-Star Spiral Galaxy Map */
           <div className="flex-1 overflow-y-auto p-5">
@@ -1283,6 +1570,10 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
               gameMode={gameMode}
               activeShip={activeShip}
               onTravelPlanet={onTravelPlanet}
+              onOpenSystemMap={(sysId) => {
+                setInspectedSystemId(sysId);
+                setTab('system');
+              }}
               onOpenShipPanel={onOpenShipPanel}
               onOpenCraft={onOpenCraft}
               onClose={onClose}
