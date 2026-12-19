@@ -151,6 +151,8 @@ import {
   CLASSIC_GALAXY_SEED,
   computeStarDistanceLy,
   CustomBlueprint,
+  DamageIndicatorHud,
+  DamageIndicatorKind,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_HOTBAR,
   DEFAULT_MODULAR_DIFFICULTY,
@@ -260,6 +262,19 @@ import {
   type TutorialSnapshot,
 } from './tutorials';
 import { VoxelHit, VoxelWorld } from './world';
+import {
+  deleteSaveSlot,
+  duplicateSaveSlot,
+  generateSaveId,
+  listSaveSummaries,
+  loadSlotRecord,
+  renameSaveSlot,
+  SaveSlotRecord,
+  saveSlotRecord,
+  SAVES_INDEX_STORAGE_KEY,
+} from './saveStore';
+
+export { deleteSaveSlot, duplicateSaveSlot, renameSaveSlot };
 
 const STORAGE_PREFIX = 'astrovox_save_v3_';
 const MARKERS_STORAGE_KEY = 'astrovox_markers_v1';
@@ -339,24 +354,32 @@ interface AutoSavePayload {
   pinnedTutorialQuestId?: string | null;
 }
 
-export function getAutoSaveSummary(): AutoSaveSummary | null {
+let legacyMigrationChecked = false;
+
+/** One-time automatic migration of a pre-existing single save into the unlimited multi-save store */
+export function ensureLegacySaveMigrated(): void {
+  if (legacyMigrationChecked) return;
+  legacyMigrationChecked = true;
   try {
+    if (localStorage.getItem(SAVES_INDEX_STORAGE_KEY) !== null) return;
     const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<AutoSavePayload>;
-    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.planetId) {
-      return null;
-    }
+    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.planetId) return;
+
     const savedSeed =
       typeof parsed.galaxySeed === 'string' && parsed.galaxySeed.trim()
         ? parsed.galaxySeed.trim()
         : CLASSIC_GALAXY_SEED;
-    if (getActiveGalaxySeed().label !== savedSeed) {
-      setActiveGalaxySeed(savedSeed);
-    }
+    const prevSeed = getActiveGalaxySeed().label;
+    if (prevSeed !== savedSeed) setActiveGalaxySeed(savedSeed);
     if (!isValidPlanetId(parsed.planetId)) {
-      return null;
+      if (prevSeed !== savedSeed) setActiveGalaxySeed(prevSeed);
+      return;
     }
+    const planetName = PLANETS[parsed.planetId]?.name ?? parsed.planetId;
+    if (prevSeed !== savedSeed) setActiveGalaxySeed(prevSeed);
+
     const diffLevel: DifficultyLevel =
       parsed.difficulty === 'light' ||
       parsed.difficulty === 'hard' ||
@@ -364,10 +387,62 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
         ? parsed.difficulty
         : 'balanced';
     const modularDifficulty = normalizeModularDifficulty(parsed.modularDifficulty, diffLevel);
-    return {
+    const playerName =
+      typeof parsed.playerName === 'string' && parsed.playerName.trim() ? parsed.playerName : 'Explorador';
+
+    // Gather legacy per-planet voxel edits
+    const planetEdits: Record<string, Array<[string, number]>> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(STORAGE_PREFIX)) {
+        const pid = key.slice(STORAGE_PREFIX.length);
+        try {
+          const arr = JSON.parse(localStorage.getItem(key) || '[]');
+          if (Array.isArray(arr) && arr.length > 0) planetEdits[pid] = arr;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    let modularShip: SaveSlotRecord<AutoSavePayload>['modularShip'] = null;
+    try {
+      const rawShip = localStorage.getItem(SHIP_STORAGE_KEY);
+      if (rawShip) {
+        const s = JSON.parse(rawShip);
+        if (s?.ship && Array.isArray(s.ship.blocks) && s.ship.blocks.length > 0) {
+          modularShip = {
+            ship: s.ship as ModularShipData,
+            pos: [Number(s.pos?.[0]) || 4.5, Number(s.pos?.[1]) || 12, Number(s.pos?.[2]) || 4.5],
+            yaw: typeof s.yaw === 'number' ? s.yaw : Math.PI * 0.25,
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const parseArray = <T,>(key: string): T[] => {
+      try {
+        const r = localStorage.getItem(key);
+        if (!r) return [];
+        const p = JSON.parse(r);
+        return Array.isArray(p) ? (p as T[]) : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const id = 'save_legacy_1';
+    const name = `${playerName} — ${parsed.gameMode === 'creative' ? 'Criativo' : 'Sobrevivência'}`.slice(0, 36);
+    const summary: AutoSaveSummary = {
+      id,
+      name,
+      createdAt: parsed.savedAt,
       savedAt: parsed.savedAt,
       planetId: parsed.planetId,
-      playerName: typeof parsed.playerName === 'string' && parsed.playerName.trim() ? parsed.playerName : 'Explorador',
+      planetName,
+      playerName,
       gameMode: parsed.gameMode === 'creative' ? 'creative' : 'survival',
       difficulty: detectDifficultyPreset(modularDifficulty),
       modularDifficulty,
@@ -375,9 +450,36 @@ export function getAutoSaveSummary(): AutoSaveSummary | null {
       credits: typeof parsed.credits === 'number' && parsed.credits >= 0 ? parsed.credits : 50,
       galaxySeed: savedSeed,
     };
+
+    const record: SaveSlotRecord<AutoSavePayload> = {
+      id,
+      name,
+      createdAt: parsed.savedAt,
+      savedAt: parsed.savedAt,
+      autosave: parsed as AutoSavePayload,
+      planetEdits,
+      modularShip,
+      storages: parseArray<StorageContainerData>(BASE_STORAGES_KEY),
+      techTombs: parseArray<TechTombData>(TOMBS_STORAGE_KEY),
+      markers: parseArray<MapMarker>(MARKERS_STORAGE_KEY),
+      lootedPoiIds: parseArray<string>(LOOTED_POIS_STORAGE_KEY),
+      clearedDungeonIds: parseArray<string>(CLEARED_DUNGEONS_STORAGE_KEY),
+      exploredOrbitalSiteIds: parseArray<string>(EXPLORED_ORBITAL_SITES_KEY),
+    };
+
+    void saveSlotRecord(record, summary);
   } catch {
-    return null;
+    // Ignore migration errors
   }
+}
+
+export function listSavedExpeditions(): AutoSaveSummary[] {
+  ensureLegacySaveMigrated();
+  return listSaveSummaries();
+}
+
+export function getAutoSaveSummary(): AutoSaveSummary | null {
+  return listSavedExpeditions()[0] ?? null;
 }
 
 export function clearAutoSave() {
@@ -458,6 +560,11 @@ export class AstroVoxEngine {
   private laserTimer = 0;
 
   // Game & player state
+  private activeSaveId: string | null = null;
+  private activeSaveName = 'Nova Expedição';
+  private activeSaveCreatedAt = Date.now();
+  private planetEditsCache = new Map<string, Array<[string, number]>>();
+  private pendingPersistTimer: number | null = null;
   private phase: GamePhase = 'title';
   private gameMode: GameMode = 'survival';
   private difficulty: DifficultyLevel = 'balanced';
@@ -763,6 +870,19 @@ export class AstroVoxEngine {
   private titleAngle = 0.6;
   private localSaveTimer = 0;
   private combatDangerTimer = 0;
+  private damageFlash = 0;
+  private nextDamageIndicatorId = 1;
+  private damageIndicators: Array<{
+    id: number;
+    kind: DamageIndicatorKind;
+    sourceX: number | null;
+    sourceZ: number | null;
+    sourceKey?: string;
+    sourceLabel?: string;
+    amount: number;
+    ttl: number;
+    maxTtl: number;
+  }> = [];
 
   constructor(container: HTMLDivElement, callbacks: EngineCallbacks, initialQuality: QualityPreset) {
     this.container = container;
@@ -868,17 +988,13 @@ export class AstroVoxEngine {
       this.atlas.waterMaterial,
       !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
     );
-    this.loadLocalPlanetEdits(this.planetId);
     this.world.buildInitialChunks(0, 0, QUALITY_SETTINGS[this.quality].renderRadius);
     this.scene.add(this.world.group);
 
-    // Load saved settings, progression, markers, tombs & custom Blueprints
+    // Load global user settings & custom Blueprints (per-expedition state loads when entering a save)
+    ensureLegacySaveMigrated();
     this.loadSettingsPersistence();
-    this.loadProgressionPersistence();
-    this.loadExplorationPersistence();
     this.loadCustomBlueprints();
-    this.loadTombsPersistence();
-    this.loadCropsPersistence();
     // Crashed Wreckage in the impact crater (visible on title & after crash)
     this.wreckage = createWreckageModel();
     this.wreckage.group.position.copy(this.wreckPos);
@@ -892,10 +1008,6 @@ export class AstroVoxEngine {
     this.introShip = createSpaceshipModel();
     this.introShip.group.visible = false;
     this.scene.add(this.introShip.group);
-
-    // Restore saved player-built modular ship if one exists from a previous session
-    this.loadSavedModularShip();
-    this.loadStoragesPersistence();
 
     this.particles = new ParticlePool(120);
     this.scene.add(this.particles.mesh);
@@ -1207,7 +1319,10 @@ export class AstroVoxEngine {
 
   public setDifficulty(difficulty: DifficultyLevel) {
     if (difficulty === 'light' || difficulty === 'balanced' || difficulty === 'hard') {
-      this.modularDifficulty = { ...DIFFICULTY_PRESETS[difficulty] };
+      this.modularDifficulty = {
+        ...DIFFICULTY_PRESETS[difficulty],
+        permadeath: this.modularDifficulty.permadeath,
+      };
     }
     this.difficulty = detectDifficultyPreset(this.modularDifficulty);
     if (!this.modularDifficulty.wantedEnabled && this.wantedLevel > 0) {
@@ -1218,8 +1333,15 @@ export class AstroVoxEngine {
   }
 
   public setModularDifficulty(config: Partial<ModularDifficultyConfig>) {
+    const isMidRun = this.phase === 'playing' || this.phase === 'paused';
     this.modularDifficulty = normalizeModularDifficulty(
-      { ...this.modularDifficulty, ...config },
+      {
+        ...this.modularDifficulty,
+        ...config,
+        permadeath: isMidRun
+          ? this.modularDifficulty.permadeath
+          : (config.permadeath ?? this.modularDifficulty.permadeath),
+      },
       this.difficulty,
     );
     this.difficulty = detectDifficultyPreset(this.modularDifficulty);
@@ -1258,35 +1380,29 @@ export class AstroVoxEngine {
     return false;
   }
 
-  /** Completely wipe saved expedition world, exploration, ship, storages, tombs, missions, and progression for a fresh New Game */
-  private resetWorldAndPersistenceForNewGame() {
-    // 1. Remove all per-planet voxel edits and saved expedition keys from localStorage
-    //    (preserves user audio/graphics settings and saved Blueprint Studio templates)
-    try {
-      const planetEditKeys: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(STORAGE_PREFIX)) {
-          planetEditKeys.push(key);
-        }
-      }
-      for (const key of planetEditKeys) {
-        localStorage.removeItem(key);
-      }
-      localStorage.removeItem(AUTOSAVE_STORAGE_KEY);
-      localStorage.removeItem(PROGRESSION_STORAGE_KEY);
-      localStorage.removeItem(MARKERS_STORAGE_KEY);
-      localStorage.removeItem(LOOTED_POIS_STORAGE_KEY);
-      localStorage.removeItem(CLEARED_DUNGEONS_STORAGE_KEY);
-      localStorage.removeItem(EXPLORED_ORBITAL_SITES_KEY);
-      localStorage.removeItem(SHIP_STORAGE_KEY);
-      localStorage.removeItem(TOMBS_STORAGE_KEY);
-      localStorage.removeItem(BASE_STORAGES_KEY);
-      localStorage.removeItem(CROPS_STORAGE_KEY);
-      localStorage.removeItem(FARM_STATE_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+  private clearPendingSlotPersist() {
+    if (this.pendingPersistTimer !== null) {
+      window.clearTimeout(this.pendingPersistTimer);
+      this.pendingPersistTimer = null;
     }
+  }
+
+  private scheduleSlotPersist() {
+    if (this.phase !== 'playing' && this.phase !== 'paused') return;
+    if (!this.activeSaveId) return;
+    if (this.pendingPersistTimer !== null) return;
+    this.pendingPersistTimer = window.setTimeout(() => {
+      this.pendingPersistTimer = null;
+      if (this.phase === 'playing' || this.phase === 'paused') {
+        this.saveFullAutoSave(true);
+      }
+    }, 350);
+  }
+
+  /** Reset ONLY in-memory world, exploration, ship, storages, tombs, missions, and progression for a fresh New Game (existing saves stay untouched!) */
+  private resetWorldAndPersistenceForNewGame() {
+    this.clearPendingSlotPersist();
+    this.planetEditsCache.clear();
 
     // 2. Reset active combat, world props, exploration, storages, tombs, and modular ship
     this.clearDrones();
@@ -1395,6 +1511,7 @@ export class AstroVoxEngine {
 
   /** Start expedition in Survival (with crash-landing cutscene) or Creative Blueprint Mode */
   public startGame(options: {
+    saveName?: string;
     playerName: string;
     roomCode: string;
     online: boolean;
@@ -1409,6 +1526,12 @@ export class AstroVoxEngine {
     this.roomCode = options.roomCode.trim().toUpperCase() || 'ALPHA-01';
     this.isOnlineRoom = options.online;
     this.gameMode = options.gameMode ?? 'survival';
+    this.activeSaveId = generateSaveId();
+    this.activeSaveCreatedAt = Date.now();
+    this.activeSaveName = (
+      options.saveName?.trim() ||
+      `${this.playerName} — ${this.gameMode === 'creative' ? 'Criativo' : 'Sobrevivência'}`
+    ).slice(0, 36);
     if (options.modularDifficulty) {
       this.modularDifficulty = normalizeModularDifficulty(
         options.modularDifficulty,
@@ -1449,6 +1572,8 @@ export class AstroVoxEngine {
       this.creativeFly = true;
       this.armorLoadout = createEmptyArmorLoadout();
       this.health = this.getMaxHealth();
+      this.damageFlash = 0;
+      this.damageIndicators = [];
       this.o2TankTier = 3;
       this.oxygen = this.getMaxOxygen();
       this.thirst = 100;
@@ -1507,6 +1632,8 @@ export class AstroVoxEngine {
     this.creativeFly = false;
     this.armorLoadout = createEmptyArmorLoadout();
     this.health = this.getMaxHealth();
+    this.damageFlash = 0;
+    this.damageIndicators = [];
     this.o2TankTier = 1;
     this.oxygen = this.getMaxOxygen();
     this.thirst = 100;
@@ -1517,9 +1644,9 @@ export class AstroVoxEngine {
     this.miningCharge = 100;
     this.weaponTier = 1;
     this.slots = createEmptySlots(INVENTORY_SIZE);
-    this.slots[0] = { itemId: specialToItemId('water'), count: 2 };
-    this.slots[1] = { itemId: specialToItemId('food'), count: 2 };
-    this.slots[2] = { itemId: specialToItemId('o2_tank'), count: 2 };
+    this.slots[HOTBAR_SIZE] = { itemId: specialToItemId('water'), count: 2 };
+    this.slots[HOTBAR_SIZE + 1] = { itemId: specialToItemId('food'), count: 2 };
+    this.slots[HOTBAR_SIZE + 2] = { itemId: specialToItemId('o2_tank'), count: 2 };
     this.weaponsArsenal = [];
     this.equippedWeaponId = null;
     this.lastDeathLevelLoss = null;
@@ -1544,10 +1671,24 @@ export class AstroVoxEngine {
     this.emitHud();
   }
 
-  /** Save complete expedition state automatically or manually */
+  /** Save complete expedition state into the active isolated save slot */
   public saveFullAutoSave(silent = true): boolean {
     if (this.phase !== 'playing' && this.phase !== 'paused') return false;
+    this.clearPendingSlotPersist();
     try {
+      if (!this.activeSaveId) {
+        this.activeSaveId = generateSaveId();
+        this.activeSaveCreatedAt = Date.now();
+      }
+      if (this.playfield === 'planet') {
+        const edits = this.world.exportOverrides();
+        if (edits.length > 0) {
+          this.planetEditsCache.set(this.planetId, edits.slice(-3000));
+        } else {
+          this.planetEditsCache.delete(this.planetId);
+        }
+      }
+
       const savedAt = Date.now();
       const payload: AutoSavePayload = {
         version: 1,
@@ -1609,19 +1750,63 @@ export class AstroVoxEngine {
         tutorialClaimedIds: Array.from(this.tutorialClaimedIds),
         pinnedTutorialQuestId: this.pinnedTutorialQuestId,
       };
-      localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
+
+      const planetEdits: Record<string, Array<[string, number]>> = {};
+      for (const [pid, list] of this.planetEditsCache.entries()) {
+        if (list.length > 0) planetEdits[pid] = list.map((e) => [e[0], e[1]]);
+      }
+
+      const record: SaveSlotRecord<AutoSavePayload> = {
+        id: this.activeSaveId,
+        name: this.activeSaveName,
+        createdAt: this.activeSaveCreatedAt,
+        savedAt,
+        autosave: payload,
+        planetEdits,
+        modularShip: this.activeShip
+          ? {
+              ship: JSON.parse(JSON.stringify(this.activeShip)) as ModularShipData,
+              pos: [this.shipPos.x, this.shipPos.y, this.shipPos.z],
+              yaw: this.shipYaw,
+            }
+          : null,
+        storages: Array.from(this.storages.values()).map((s) => ({
+          ...s,
+          slots: cloneSlots(s.slots),
+        })),
+        techTombs: this.techTombs.map((t) => ({
+          ...t,
+          slots: t.slots ? t.slots.map((slot) => ({ ...slot })) : undefined,
+        })),
+        markers: this.markers.map((m) => ({ ...m })),
+        lootedPoiIds: Array.from(this.lootedPoiIds),
+        clearedDungeonIds: Array.from(this.clearedDungeonIds),
+        exploredOrbitalSiteIds: Array.from(this.exploredOrbitalSiteIds),
+      };
+
+      const summary: AutoSaveSummary = {
+        id: this.activeSaveId,
+        name: this.activeSaveName,
+        createdAt: this.activeSaveCreatedAt,
+        savedAt,
+        planetId: this.planetId,
+        planetName: PLANETS[this.planetId]?.name ?? this.planetId,
+        playerName: this.playerName,
+        gameMode: this.gameMode,
+        difficulty: detectDifficultyPreset(this.modularDifficulty),
+        modularDifficulty: { ...this.modularDifficulty },
+        playerLevel: this.playerLevel,
+        credits: this.credits,
+        galaxySeed: this.galaxySeed,
+      };
+
+      void saveSlotRecord(record, summary);
       this.lastAutoSaveAt = savedAt;
-      if (this.playfield === 'planet') this.saveLocalPlanetEdits();
-      this.saveModularShipPersistence();
-      this.saveProgressionPersistence();
-      this.saveExplorationPersistence();
-      this.saveStoragesPersistence();
-      this.saveTombsPersistence();
-      this.saveCropsPersistence();
+      this.cropDirty = false;
       this.saveSettingsPersistence();
       if (!silent) {
         this.audio.playCraft();
-        this.showBanner('Progresso salvo com sucesso!');
+        this.showBanner(`Progresso salvo em "${this.activeSaveName}"!`);
         this.emitHud();
       }
       return true;
@@ -1630,21 +1815,117 @@ export class AstroVoxEngine {
     }
   }
 
-  /** Restore a previously auto-saved expedition directly into gameplay */
-  public continueSavedGame(options?: { online?: boolean; roomCode?: string }): boolean {
+  /** Save the current expedition into a brand-new independent save slot (blocked in Permadeath) */
+  public saveAsNewSlot(customName?: string): boolean {
+    if (this.phase !== 'playing' && this.phase !== 'paused') return false;
+    if (this.gameMode === 'survival' && this.modularDifficulty.permadeath) {
+      this.showBanner('Morte Permanente não permite criar cópias de save.');
+      return false;
+    }
+    const now = Date.now();
+    this.activeSaveId = generateSaveId();
+    this.activeSaveCreatedAt = now;
+    const base = this.activeSaveName.replace(/\s*\(Cópia(?:\s+\d+)?\)$/i, '').trim() || this.playerName;
+    this.activeSaveName = (customName?.trim() || `${base} (Cópia)`).slice(0, 36);
+    const ok = this.saveFullAutoSave(true);
+    if (ok) {
+      this.audio.playCraft();
+      this.showBanner(`Nova cópia salva: "${this.activeSaveName}"!`);
+      this.emitHud();
+    }
+    return ok;
+  }
+
+  /** Restore a specific (or most recent) saved expedition directly into gameplay */
+  public async continueSavedGame(options?: {
+    saveId?: string;
+    online?: boolean;
+    roomCode?: string;
+  }): Promise<boolean> {
     try {
-      const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
-      if (!raw) return false;
-      const saved = JSON.parse(raw) as Partial<AutoSavePayload>;
-      if (!saved || !saved.planetId) return false;
+      ensureLegacySaveMigrated();
+      const targetId = options?.saveId || listSaveSummaries()[0]?.id;
+      if (!targetId) return false;
+
+      const record = await loadSlotRecord<AutoSavePayload>(targetId);
+      if (!record || !record.autosave || !record.autosave.planetId) return false;
+      const saved = record.autosave;
+
       const savedSeed =
         typeof saved.galaxySeed === 'string' && saved.galaxySeed.trim()
           ? saved.galaxySeed.trim()
           : CLASSIC_GALAXY_SEED;
-      const seedChanged = savedSeed !== this.galaxySeed || getActiveGalaxySeed().label !== savedSeed;
       this.galaxySeed = savedSeed;
       setActiveGalaxySeed(this.galaxySeed);
       if (!isValidPlanetId(saved.planetId)) return false;
+
+      this.clearPendingSlotPersist();
+      this.activeSaveId = record.id;
+      this.activeSaveName = record.name || saved.playerName || 'Expedição';
+      this.activeSaveCreatedAt = record.createdAt || record.savedAt || Date.now();
+
+      // Hydrate isolated per-save world/planet data before rebuilding terrain
+      this.planetEditsCache.clear();
+      if (record.planetEdits && typeof record.planetEdits === 'object') {
+        for (const [pid, edits] of Object.entries(record.planetEdits)) {
+          if (Array.isArray(edits) && edits.length > 0) {
+            this.planetEditsCache.set(pid, edits);
+          }
+        }
+      }
+
+      // Hydrate isolated storages
+      this.storages.clear();
+      if (Array.isArray(record.storages)) {
+        for (const entry of record.storages) {
+          if (entry && typeof entry.key === 'string' && typeof entry.planetId === 'string') {
+            this.storages.set(entry.key, {
+              key: entry.key,
+              planetId: entry.planetId as PlanetId,
+              x: Number(entry.x) || 0,
+              y: Number(entry.y) || 0,
+              z: Number(entry.z) || 0,
+              name: typeof entry.name === 'string' ? entry.name : 'Baú da Base',
+              slots: normalizeSlots(entry.slots, STORAGE_SLOT_COUNT),
+            });
+          }
+        }
+      }
+
+      // Hydrate isolated exploration state & tombs
+      this.markers = Array.isArray(record.markers) ? record.markers.map((m) => ({ ...m })) : [];
+      this.trackedMarkerId = null;
+      this.lootedPoiIds = new Set(Array.isArray(record.lootedPoiIds) ? record.lootedPoiIds : []);
+      this.spawnedPoiGuards.clear();
+      this.nearLootPoi = null;
+      this.clearedDungeonIds = new Set(Array.isArray(record.clearedDungeonIds) ? record.clearedDungeonIds : []);
+      this.spawnedDungeonGuards.clear();
+      this.activeDungeonId = null;
+      this.nearDungeonVault = null;
+      this.exploredOrbitalSiteIds = new Set(
+        Array.isArray(record.exploredOrbitalSiteIds) ? record.exploredOrbitalSiteIds : [],
+      );
+      const nowMs = Date.now();
+      this.techTombs = Array.isArray(record.techTombs)
+        ? record.techTombs.filter((t) => t && (t.expiresAt === null || t.expiresAt > nowMs))
+        : [];
+
+      // Hydrate isolated modular ship
+      this.activeShip = null;
+      this.dismantledStash = null;
+      this.nearbyBuildableShip = null;
+      if (record.modularShip?.ship && Array.isArray(record.modularShip.ship.blocks) && record.modularShip.ship.blocks.length > 0) {
+        this.activeShip = record.modularShip.ship;
+        if (Array.isArray(record.modularShip.pos) && record.modularShip.pos.length === 3) {
+          this.shipPos.set(
+            Number(record.modularShip.pos[0]) || 4.5,
+            Number(record.modularShip.pos[1]) || 12,
+            Number(record.modularShip.pos[2]) || 4.5,
+          );
+        }
+        if (typeof record.modularShip.yaw === 'number') this.shipYaw = record.modularShip.yaw;
+      }
+      this.rebuildActiveShipVisual();
 
       this.audio.unlock();
       this.playerName =
@@ -1665,27 +1946,25 @@ export class AstroVoxEngine {
       if (typeof saved.worldEpochMs === 'number' && Number.isFinite(saved.worldEpochMs)) {
         this.worldEpochMs = saved.worldEpochMs;
       }
-      if (typeof saved.playerLevel === 'number' && saved.playerLevel >= 1) this.playerLevel = saved.playerLevel;
-      if (typeof saved.playerXp === 'number' && saved.playerXp >= 0) this.playerXp = saved.playerXp;
-      if (typeof saved.credits === 'number' && saved.credits >= 0) this.credits = saved.credits;
-      if (Array.isArray(saved.unlockedSkills)) {
-        this.unlockedSkills = new Set(
-          saved.unlockedSkills.filter((id): id is string => typeof id === 'string'),
-        );
-      }
-      if (Array.isArray(saved.unlockedTechs)) {
-        this.unlockedTechs = new Set(
-          saved.unlockedTechs.filter((id): id is string => typeof id === 'string'),
-        );
-      }
-      if (typeof saved.coalFuelSec === 'number' && saved.coalFuelSec >= 0) this.coalFuelSec = saved.coalFuelSec;
-      if (typeof saved.uraniumFuelSec === 'number' && saved.uraniumFuelSec >= 0) this.uraniumFuelSec = saved.uraniumFuelSec;
-      if (typeof saved.deuteriumWaterSec === 'number' && saved.deuteriumWaterSec >= 0) {
-        this.deuteriumWaterSec = saved.deuteriumWaterSec;
-      }
-      if (typeof saved.gridBatteryKwh === 'number' && saved.gridBatteryKwh >= 0) {
-        this.gridBatteryKwh = saved.gridBatteryKwh;
-      }
+      this.playerLevel = typeof saved.playerLevel === 'number' && saved.playerLevel >= 1 ? saved.playerLevel : 1;
+      this.playerXp = typeof saved.playerXp === 'number' && saved.playerXp >= 0 ? saved.playerXp : 0;
+      this.credits = typeof saved.credits === 'number' && saved.credits >= 0 ? saved.credits : 50;
+      this.unlockedSkills = new Set(
+        Array.isArray(saved.unlockedSkills)
+          ? saved.unlockedSkills.filter((id): id is string => typeof id === 'string')
+          : [],
+      );
+      this.unlockedTechs = new Set(
+        Array.isArray(saved.unlockedTechs)
+          ? saved.unlockedTechs.filter((id): id is string => typeof id === 'string')
+          : [],
+      );
+      this.coalFuelSec = typeof saved.coalFuelSec === 'number' && saved.coalFuelSec >= 0 ? saved.coalFuelSec : 0;
+      this.uraniumFuelSec = typeof saved.uraniumFuelSec === 'number' && saved.uraniumFuelSec >= 0 ? saved.uraniumFuelSec : 0;
+      this.deuteriumWaterSec =
+        typeof saved.deuteriumWaterSec === 'number' && saved.deuteriumWaterSec >= 0 ? saved.deuteriumWaterSec : 0;
+      this.gridBatteryKwh =
+        typeof saved.gridBatteryKwh === 'number' && saved.gridBatteryKwh >= 0 ? saved.gridBatteryKwh : 0;
       this.inShipInterior = false;
       this.lastDeathLevelLoss = null;
 
@@ -1727,32 +2006,32 @@ export class AstroVoxEngine {
       this.ensureToolAndWeaponItemsInSlots();
       this.syncDerivedCountsFromSlots();
       this.syncToolFromSelectedSlot();
+
+      // Hydrate isolated farm state
+      this.plantedCrops.clear();
       if (Array.isArray(saved.plantedCrops)) {
-        this.plantedCrops.clear();
         for (const rawC of saved.plantedCrops) {
           const cleanC = sanitizePlantedCrop(rawC);
           if (cleanC) this.plantedCrops.set(cleanC.key, cleanC);
         }
       }
-      if (saved.farmCalendar) {
-        this.farmCalendar = sanitizeFarmCalendar(saved.farmCalendar);
-      }
+      this.farmCalendar = saved.farmCalendar ? sanitizeFarmCalendar(saved.farmCalendar) : createDefaultFarmCalendar();
+      this.farmAnimals.clear();
       if (Array.isArray(saved.farmAnimals)) {
-        this.farmAnimals.clear();
         for (const rawA of saved.farmAnimals) {
           const cleanA = sanitizeFarmAnimal(rawA);
           if (cleanA) this.farmAnimals.set(cleanA.id, cleanA);
         }
       }
+      this.artisanMachines.clear();
       if (Array.isArray(saved.artisanMachines)) {
-        this.artisanMachines.clear();
         for (const rawM of saved.artisanMachines) {
           const cleanM = sanitizeArtisanMachine(rawM);
           if (cleanM) this.artisanMachines.set(cleanM.id, cleanM);
         }
       }
+      this.farmPantry.clear();
       if (Array.isArray(saved.farmPantry)) {
-        this.farmPantry.clear();
         for (const rawP of saved.farmPantry) {
           if (
             rawP &&
@@ -1806,34 +2085,31 @@ export class AstroVoxEngine {
       const savedPy = Array.isArray(saved.playerPos) && Number.isFinite(saved.playerPos[1]) ? saved.playerPos[1] : 13.0;
       const savedPz = Array.isArray(saved.playerPos) && Number.isFinite(saved.playerPos[2]) ? saved.playerPos[2] : 6.2;
 
-      if (seedChanged || targetPlanet !== this.planetId) {
-        this.planetId = targetPlanet;
-        const cfg = PLANETS[targetPlanet];
-        this.scene.remove(this.world.group);
-        this.world.dispose();
-        this.world = new VoxelWorld(
-          targetPlanet,
-          this.atlas.opaqueMaterial,
-          this.atlas.transparentMaterial,
-          this.atlas.waterMaterial,
-          !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
-        );
-        this.loadLocalPlanetEdits(targetPlanet);
-        this.world.buildInitialChunks(savedPx, savedPz, QUALITY_SETTINGS[this.quality].renderRadius);
-        this.scene.add(this.world.group);
+      // Always rebuild world cleanly from this save slot's isolated planet overrides
+      this.planetId = targetPlanet;
+      const cfg = PLANETS[targetPlanet];
+      this.scene.remove(this.world.group);
+      this.world.dispose();
+      this.world = new VoxelWorld(
+        targetPlanet,
+        this.atlas.opaqueMaterial,
+        this.atlas.transparentMaterial,
+        this.atlas.waterMaterial,
+        !this.isSoftwareGl && QUALITY_SETTINGS[this.quality].shadows,
+      );
+      this.loadLocalPlanetEdits(targetPlanet);
+      this.world.buildInitialChunks(savedPx, savedPz, QUALITY_SETTINGS[this.quality].renderRadius);
+      this.scene.add(this.world.group);
 
-        this.scene.remove(this.sky.group);
-        this.sky.dispose();
-        this.sky = createCelestialSky(
-          QUALITY_SETTINGS[this.quality].starCount,
-          cfg.ringPlanetColor,
-          cfg.ringColor,
-          Boolean(STAR_SYSTEMS[cfg.systemId]?.isBlackHole),
-        );
-        this.scene.add(this.sky.group);
-      } else {
-        this.world.buildInitialChunks(savedPx, savedPz, QUALITY_SETTINGS[this.quality].renderRadius);
-      }
+      this.scene.remove(this.sky.group);
+      this.sky.dispose();
+      this.sky = createCelestialSky(
+        QUALITY_SETTINGS[this.quality].starCount,
+        cfg.ringPlanetColor,
+        cfg.ringColor,
+        Boolean(STAR_SYSTEMS[cfg.systemId]?.isBlackHole),
+      );
+      this.scene.add(this.sky.group);
 
       if (Array.isArray(saved.lastSurfacePos) && saved.lastSurfacePos.length === 3) {
         this.lastSurfacePos.set(saved.lastSurfacePos[0], saved.lastSurfacePos[1], saved.lastSurfacePos[2]);
@@ -1868,6 +2144,7 @@ export class AstroVoxEngine {
       this.introShip.reentryAura.visible = false;
       this.wreckage.group.visible = this.playfield === 'planet' && this.planetId === 'kepler';
 
+      this.rebuildPlanetCropMeshes();
       this.syncRegionalPois(true);
       this.rebuildWorldHubsAndTombs();
       if (this.playfield === 'orbit') {
@@ -1894,7 +2171,7 @@ export class AstroVoxEngine {
       this.phase = 'playing';
       this.callbacks.onPhaseChange('playing');
       this.requestPointerLock();
-      this.showBanner(`Expedição restaurada em ${PLANETS[this.planetId].name}! Auto-save ativo.`);
+      this.showBanner(`Save "${this.activeSaveName}" carregado em ${PLANETS[this.planetId].name}!`);
       this.emitHud();
       return true;
     } catch {
@@ -1903,7 +2180,9 @@ export class AstroVoxEngine {
   }
 
   public returnToTitle() {
-    this.saveFullAutoSave(true);
+    if (!(this.phase === 'gameover' && this.modularDifficulty.permadeath)) {
+      this.saveFullAutoSave(true);
+    }
     this.phase = 'title';
     this.playfield = 'planet';
     this.resetWantedLevel();
@@ -2082,7 +2361,10 @@ export class AstroVoxEngine {
   }
 
   public respawnPlayer() {
+    if (this.phase !== 'gameover' || this.modularDifficulty.permadeath) return;
     this.health = this.getMaxHealth();
+    this.damageFlash = 0;
+    this.damageIndicators = [];
     this.oxygen = this.getMaxOxygen();
     this.thirst = 85;
     this.hunger = 85;
@@ -2694,12 +2976,7 @@ export class AstroVoxEngine {
   }
 
   private saveStoragesPersistence() {
-    try {
-      const arr = Array.from(this.storages.values());
-      localStorage.setItem(BASE_STORAGES_KEY, JSON.stringify(arr));
-    } catch {
-      // Ignore storage quota errors
-    }
+    this.scheduleSlotPersist();
   }
 
   /** Level Bench: Convert Angelita items from inventory into Player XP and level up! */
@@ -3151,7 +3428,7 @@ export class AstroVoxEngine {
     }
     this.weaponsArsenal.unshift(weapon);
     const wItem = weaponToItemId(weapon.id);
-    // Place in backpack first; only overflow into hotbar if backpack is full
+    // Weapons go directly into the hotbar if a free slot is available, otherwise into the backpack
     addItemToPlayerInventory(this.slots, wItem, 1);
     this.syncDerivedCountsFromSlots();
     const cur = this.getEquippedWeapon();
@@ -4381,7 +4658,6 @@ export class AstroVoxEngine {
       );
     } else if (recipe.outputBlock) {
       this.addBlock(recipe.outputBlock, recipe.outputCount);
-      this.assignHotbarBlock(recipe.outputBlock);
       this.audio.playCraft();
       this.showBanner(
         recipe.outputBlock === BlockId.CRAFTING_BENCH
@@ -4447,22 +4723,7 @@ export class AstroVoxEngine {
   }
 
   private saveModularShipPersistence() {
-    try {
-      if (this.activeShip) {
-        localStorage.setItem(
-          SHIP_STORAGE_KEY,
-          JSON.stringify({
-            ship: this.activeShip,
-            pos: [this.shipPos.x, this.shipPos.y, this.shipPos.z],
-            yaw: this.shipYaw,
-          }),
-        );
-      } else {
-        localStorage.removeItem(SHIP_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage quota errors
-    }
+    this.scheduleSlotPersist();
   }
 
   private loadSavedModularShip() {
@@ -7050,42 +7311,11 @@ export class AstroVoxEngine {
   }
 
   private saveProgressionPersistence() {
-    try {
-      localStorage.setItem(
-        PROGRESSION_STORAGE_KEY,
-        JSON.stringify({
-          playerLevel: this.playerLevel,
-          playerXp: this.playerXp,
-          credits: this.credits,
-          unlockedSkills: Array.from(this.unlockedSkills),
-          unlockedTechs: Array.from(this.unlockedTechs),
-        }),
-      );
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  private loadTombsPersistence() {
-    try {
-      const raw = localStorage.getItem(TOMBS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const now = Date.now();
-        this.techTombs = parsed.filter((t) => t && (t.expiresAt === null || t.expiresAt > now));
-      }
-    } catch {
-      // Ignore storage errors
-    }
+    this.scheduleSlotPersist();
   }
 
   private saveTombsPersistence() {
-    try {
-      localStorage.setItem(TOMBS_STORAGE_KEY, JSON.stringify(this.techTombs));
-    } catch {
-      // Ignore storage errors
-    }
+    this.scheduleSlotPersist();
   }
 
   private resetFarmStateForNewGame() {
@@ -7210,24 +7440,8 @@ export class AstroVoxEngine {
   }
 
   private saveCropsPersistence() {
-    try {
-      localStorage.setItem(
-        CROPS_STORAGE_KEY,
-        JSON.stringify(Array.from(this.plantedCrops.values())),
-      );
-      localStorage.setItem(
-        FARM_STATE_STORAGE_KEY,
-        JSON.stringify({
-          calendar: this.farmCalendar,
-          animals: Array.from(this.farmAnimals.values()),
-          artisanMachines: Array.from(this.artisanMachines.values()),
-          pantry: Array.from(this.farmPantry.values()),
-        }),
-      );
-      this.cropDirty = false;
-    } catch {
-      // Ignore storage errors
-    }
+    this.cropDirty = false;
+    this.scheduleSlotPersist();
   }
 
   private rebuildPlanetCropMeshes() {
@@ -8532,14 +8746,7 @@ export class AstroVoxEngine {
   }
 
   private saveExplorationPersistence() {
-    try {
-      localStorage.setItem(MARKERS_STORAGE_KEY, JSON.stringify(this.markers));
-      localStorage.setItem(LOOTED_POIS_STORAGE_KEY, JSON.stringify(Array.from(this.lootedPoiIds)));
-      localStorage.setItem(CLEARED_DUNGEONS_STORAGE_KEY, JSON.stringify(Array.from(this.clearedDungeonIds)));
-      localStorage.setItem(EXPLORED_ORBITAL_SITES_KEY, JSON.stringify(Array.from(this.exploredOrbitalSiteIds)));
-    } catch {
-      // Ignore storage errors
-    }
+    this.scheduleSlotPersist();
   }
 
   private getTimeOfDay(): number {
@@ -8550,27 +8757,20 @@ export class AstroVoxEngine {
   }
 
   private loadLocalPlanetEdits(planetId: PlanetId) {
-    try {
-      const raw = localStorage.getItem(STORAGE_PREFIX + planetId);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        this.world.applyBlockOverrides(parsed);
-      }
-    } catch {
-      // Ignore storage errors
+    const edits = this.planetEditsCache.get(planetId);
+    if (edits && edits.length > 0) {
+      this.world.applyBlockOverrides(edits);
     }
   }
 
   private saveLocalPlanetEdits() {
-    try {
-      const edits = this.world.exportOverrides();
-      if (edits.length > 0) {
-        localStorage.setItem(STORAGE_PREFIX + this.planetId, JSON.stringify(edits.slice(-3000)));
-      }
-    } catch {
-      // Ignore quota errors
+    const edits = this.world.exportOverrides();
+    if (edits.length > 0) {
+      this.planetEditsCache.set(this.planetId, edits.slice(-3000));
+    } else {
+      this.planetEditsCache.delete(this.planetId);
     }
+    this.scheduleSlotPersist();
   }
 
   private upsertRemotePlayer(info: RemotePlayerInfo) {
@@ -9349,7 +9549,10 @@ export class AstroVoxEngine {
       if (this.playerVel.y < 0) {
         if (!this.inWater && prevVy < -14.5 && this.gameMode !== 'creative') {
           const dmg = Math.round((-prevVy - 13.5) * 2.4);
-          this.damagePlayer(dmg, 'Impacto forte na aterrissagem!');
+          this.damagePlayer(dmg, 'Impacto forte na aterrissagem!', false, {
+            sourceKey: 'fall',
+            kind: 'fall',
+          });
         }
         this.playerPos.y = Math.floor(nextY) + 1.001;
         this.onGround = true;
@@ -9385,7 +9588,10 @@ export class AstroVoxEngine {
 
     const underBlock = this.world.getBlock(this.playerPos.x, this.playerPos.y - 0.25, this.playerPos.z);
     if (underBlock === BlockId.MAGMA_ROCK && this.onGround && this.gameMode !== 'creative') {
-      this.damagePlayer(18 * dt, 'Cuidado: Rocha Magmática escaldante!');
+      this.damagePlayer(18 * dt, 'Cuidado: Rocha Magmática escaldante!', false, {
+        sourceKey: 'hazard:magma',
+        kind: 'hazard',
+      });
     }
 
     const bob =
@@ -10280,6 +10486,16 @@ export class AstroVoxEngine {
             destroyed = true;
             const wasNeutral = !drone.provoked;
             drone.provoked = true;
+            const attackerRefPos = this.inShip ? this.shipPos : this.playerPos;
+            const dxShot = attackerRefPos.x - drone.group.position.x;
+            const dzShot = attackerRefPos.z - drone.group.position.z;
+            if (dxShot * dxShot + dzShot * dzShot > 0.01) {
+              // Turn toward the direction the shot came from and record last known position (no omniscient tracking)
+              drone.facingYaw = Math.atan2(-dxShot, -dzShot);
+              drone.group.rotation.y = drone.facingYaw;
+            }
+            drone.lastSeenPlayerPos = attackerRefPos.clone();
+            drone.investigateTimer = 6.5;
             if (wasNeutral && drone.factionId !== 'piratas') {
               this.adjustFactionStanding(drone.factionId, -8);
             }
@@ -10302,13 +10518,15 @@ export class AstroVoxEngine {
                   const dSplash = other.group.position.distanceTo(p.mesh.position);
                   if (dSplash <= p.splashRadius) {
                     other.provoked = true;
+                    other.lastSeenPlayerPos = attackerRefPos.clone();
+                    other.investigateTimer = 6.0;
                     other.hp -= finalDmg * 0.65;
                     other.hitFlash = 0.18;
                   }
                 }
               }
             }
-            // Only alert nearby allies of the SAME faction!
+            // Alert nearby allies of the SAME faction to investigate the shot area (they still need FOV to spot player)
             for (const other of this.drones) {
               if (
                 other !== drone &&
@@ -10316,6 +10534,10 @@ export class AstroVoxEngine {
                 other.group.position.distanceTo(drone.group.position) < 20
               ) {
                 other.provoked = true;
+                if (!other.hasVisualOnPlayer) {
+                  other.lastSeenPlayerPos = attackerRefPos.clone();
+                  other.investigateTimer = Math.max(other.investigateTimer, 5.5);
+                }
               }
             }
             this.particles.burst(drone.group.position.x, centerY, drone.group.position.z, p.isCrit ? '#fef08a' : p.color, p.isCrit ? 16 : 10);
@@ -10750,7 +10972,77 @@ export class AstroVoxEngine {
     }
   }
 
-  private damagePlayer(amount: number, reason?: string, isEnemyDamage = false) {
+  private registerDamageIndicator(
+    scaledDamage: number,
+    isEnemyDamage: boolean,
+    options?: {
+      sourcePos?: { x: number; z: number };
+      sourceKey?: string;
+      sourceLabel?: string;
+      kind?: DamageIndicatorKind;
+    },
+  ) {
+    if (scaledDamage <= 0) return;
+    const kind: DamageIndicatorKind =
+      options?.kind ?? (isEnemyDamage ? 'combat' : scaledDamage >= 4 ? 'fall' : 'vital');
+    const isDiscreteHit = isEnemyDamage || kind === 'fall' || scaledDamage >= 4;
+
+    if (isDiscreteHit) {
+      const targetFlash = Math.min(0.95, 0.36 + scaledDamage * 0.032);
+      this.damageFlash = Math.max(this.damageFlash, targetFlash);
+    } else {
+      const targetFlash = kind === 'hazard' ? 0.42 : 0.3;
+      this.damageFlash = Math.max(this.damageFlash, targetFlash);
+    }
+
+    const maxTtl = isDiscreteHit ? 1.55 : 0.65;
+    const sourceX = options?.sourcePos ? options.sourcePos.x : null;
+    const sourceZ = options?.sourcePos ? options.sourcePos.z : null;
+
+    const existing = options?.sourceKey
+      ? this.damageIndicators.find((ind) => ind.sourceKey === options.sourceKey)
+      : undefined;
+    if (existing) {
+      existing.sourceX = sourceX;
+      existing.sourceZ = sourceZ;
+      existing.sourceLabel = options?.sourceLabel ?? existing.sourceLabel;
+      existing.amount = isDiscreteHit ? Math.max(existing.amount, scaledDamage) : scaledDamage;
+      existing.ttl = maxTtl;
+      existing.maxTtl = maxTtl;
+    } else {
+      this.damageIndicators.push({
+        id: this.nextDamageIndicatorId++,
+        kind,
+        sourceX,
+        sourceZ,
+        sourceKey: options?.sourceKey,
+        sourceLabel: options?.sourceLabel,
+        amount: scaledDamage,
+        ttl: maxTtl,
+        maxTtl,
+      });
+      if (this.damageIndicators.length > 6) {
+        this.damageIndicators.shift();
+      }
+    }
+
+    if (isDiscreteHit) {
+      this.hudEmitAcc = 0;
+      this.emitHud();
+    }
+  }
+
+  private damagePlayer(
+    amount: number,
+    reason?: string,
+    isEnemyDamage = false,
+    options?: {
+      sourcePos?: { x: number; z: number };
+      sourceKey?: string;
+      sourceLabel?: string;
+      kind?: DamageIndicatorKind;
+    },
+  ) {
     if (this.phase !== 'playing' || this.gameMode === 'creative') return;
     if (isEnemyDamage) {
       this.combatDangerTimer = Math.max(this.combatDangerTimer, 12.0);
@@ -10780,26 +11072,42 @@ export class AstroVoxEngine {
       this.showBanner(reason);
     }
     if (this.health <= 0) {
-      const prevLevel = this.playerLevel;
-      if (this.playerLevel > 1) {
-        this.playerLevel -= 1;
-        this.playerXp = Math.min(this.playerXp, Math.max(0, xpRequiredForLevel(this.playerLevel) - 1));
-        this.lastDeathLevelLoss = { fromLevel: prevLevel, toLevel: this.playerLevel };
+      this.damageFlash = 0;
+      this.damageIndicators = [];
+      if (this.modularDifficulty.permadeath) {
+        this.clearPendingSlotPersist();
+        this.lastDeathLevelLoss = null;
+        this.lastAutoSaveAt = null;
+        this.techTombs = [];
+        if (this.activeSaveId) {
+          void deleteSaveSlot(this.activeSaveId);
+          this.activeSaveId = null;
+        }
       } else {
-        this.playerXp = 0;
-        this.lastDeathLevelLoss = { fromLevel: 1, toLevel: 1 };
+        const prevLevel = this.playerLevel;
+        if (this.playerLevel > 1) {
+          this.playerLevel -= 1;
+          this.playerXp = Math.min(this.playerXp, Math.max(0, xpRequiredForLevel(this.playerLevel) - 1));
+          this.lastDeathLevelLoss = { fromLevel: prevLevel, toLevel: this.playerLevel };
+        } else {
+          this.playerXp = 0;
+          this.lastDeathLevelLoss = { fromLevel: 1, toLevel: 1 };
+        }
+        this.createTechTombAtDeath();
+        this.saveProgressionPersistence();
       }
-      this.createTechTombAtDeath();
-      this.saveProgressionPersistence();
       this.resetWantedLevel();
       this.phase = 'gameover';
       this.keys.clear();
       this.mouseMiningHeld = false;
+      this.touchMiningHeld = false;
       this.audio.setThrustIntensity(0);
       this.exitPointerLock();
       this.callbacks.onPhaseChange('gameover');
       this.emitHud();
+      return;
     }
+    this.registerDamageIndicator(scaledDamage, isEnemyDamage, options);
   }
 
   /** Reset Wanted Level and calm surviving neutral human faction units (Pirates NEVER calm down!) */
@@ -10811,6 +11119,9 @@ export class AstroVoxEngine {
     this.wantedReinforceTimer = 0;
     this.wantedContactTimer = 0;
     for (const d of this.drones) {
+      d.hasVisualOnPlayer = false;
+      d.lastSeenPlayerPos = null;
+      d.investigateTimer = 0;
       if (!d.dungeonId && !d.orbitalSiteId) {
         if (d.factionId === 'piratas') {
           d.provoked = this.modularDifficulty.enemyAggression !== 'passive';
@@ -10968,6 +11279,11 @@ export class AstroVoxEngine {
 
     unit.group.position.set(sx, sy, sz);
     unit.patrolCenter.set(refPos.x, sy, refPos.z);
+    unit.facingYaw = Math.random() * Math.PI * 2;
+    unit.group.rotation.y = unit.facingYaw;
+    unit.hasVisualOnPlayer = false;
+    unit.lastSeenPlayerPos = null;
+    unit.investigateTimer = 0;
     unit.provoked = true;
     unit.cooldown = 1.6 + Math.random() * 1.1;
     this.scene.add(unit.group);
@@ -11049,21 +11365,13 @@ export class AstroVoxEngine {
       return;
     }
 
-    const contactRange = isOrbit ? 72 : 38;
-    _vec3B.set(refPos.x, refPos.y + (this.inShip ? 0.6 : 1.35), refPos.z);
+    const contactRange = isOrbit ? 64 : 36;
     let hasActiveContact = false;
     for (const d of this.drones) {
       if (!d.provoked) continue;
-      if (d.group.position.distanceTo(refPos) <= contactRange) {
-        if (isOrbit) {
-          hasActiveContact = true;
-          break;
-        }
-        _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
-        if (this.world.hasLineOfSight(_vec3A, _vec3B)) {
-          hasActiveContact = true;
-          break;
-        }
+      if (this.canDroneSeePlayer(d, refPos, isOrbit, contactRange)) {
+        hasActiveContact = true;
+        break;
       }
     }
 
@@ -11094,6 +11402,64 @@ export class AstroVoxEngine {
         this.emitHud();
       }
     }
+  }
+
+  /** Smoothly rotate horizontal yaw (radians) toward targetYaw by at most maxStep */
+  private rotateYawToward(current: number, target: number, maxStep: number): number {
+    let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) <= maxStep) return target;
+    return current + Math.sign(diff) * maxStep;
+  }
+
+  /**
+   * True Field-of-View cone + voxel Line-of-Sight check for enemy units.
+   * Enemy models face local -Z, so world forward is (-sin(facingYaw), -cos(facingYaw)).
+   * Even during Wanted alerts, enemies only detect the player when passing inside their FOV cone.
+   */
+  private canDroneSeePlayer(
+    d: SentinelDrone,
+    refPos: THREE.Vector3,
+    isOrbit: boolean,
+    maxRangeOverride?: number,
+  ): boolean {
+    const maxRange =
+      maxRangeOverride ??
+      (d.dungeonId ? 20 : d.archetype === 'zirax_space_drone' ? 62 : this.wantedLevel > 0 ? 36 : 32);
+    const dx = refPos.x - d.group.position.x;
+    const dy = refPos.y - d.group.position.y;
+    const dz = refPos.z - d.group.position.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq > maxRange * maxRange) return false;
+    if (d.dungeonId && Math.abs(dy) >= 5.5) return false;
+
+    const distXZ = Math.hypot(dx, dz);
+    // Only immediate body bump (< 1.6m) triggers awareness outside the forward vision cone
+    if (distXZ > 1.6) {
+      const fwdX = -Math.sin(d.facingYaw);
+      const fwdZ = -Math.cos(d.facingYaw);
+      const dot = (dx * fwdX + dz * fwdZ) / distXZ;
+      // Forward cone: +/-55 deg when scanning/spotting, +/-66 deg while maintaining active visual lock
+      const cosHalfFov = d.hasVisualOnPlayer ? 0.406 : 0.574;
+      if (dot < cosHalfFov) return false;
+    }
+
+    if (isOrbit) return true;
+    _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
+    _vec3B.set(refPos.x, refPos.y + (this.inShip ? 0.6 : 1.35), refPos.z);
+    return this.world.hasLineOfSight(_vec3A, _vec3B);
+  }
+
+  /** Move a drone horizontally toward (targetX, targetZ) with a strict linear max speed (never rubber-bands or orbits) */
+  private moveDroneLinearXZ(d: SentinelDrone, targetX: number, targetZ: number, maxSpeed: number, dt: number): number {
+    const dx = targetX - d.group.position.x;
+    const dz = targetZ - d.group.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= 0.05) return 0;
+    const step = Math.min(dist, maxSpeed * dt);
+    d.group.position.x += (dx / dist) * step;
+    d.group.position.z += (dz / dist) * step;
+    return step / Math.max(dt, 0.001);
   }
 
   private updateSurvivalAndDrones(dt: number, isNight: boolean) {
@@ -11171,6 +11537,7 @@ export class AstroVoxEngine {
                 ? 'Sem ar debaixo d’água! Suba à superfície (Espaço) ou use um Tanque de O₂ (Z).'
                 : 'Oxigênio esgotado! Volte à cápsula, Cidade, Gerador de O₂ ou minere Gelo.',
             false,
+            { sourceKey: 'vital:o2', kind: 'vital' },
           );
           if (this.o2AlertCooldown <= 0) {
             this.o2AlertCooldown = 2.8;
@@ -11224,7 +11591,10 @@ export class AstroVoxEngine {
 
       if (modDiff.thirstDrainMult > 0) {
         if (this.thirst <= 0) {
-          this.damagePlayer(3.2 * dt, 'Desidratação crítica! Beba Água Purificada (Q) ou compre na Cidade.', false);
+          this.damagePlayer(3.2 * dt, 'Desidratação crítica! Beba Água Purificada (Q) ou compre na Cidade.', false, {
+            sourceKey: 'vital:thirst',
+            kind: 'vital',
+          });
           if (this.thirstAlertCooldown <= 0) {
             this.thirstAlertCooldown = 3.8;
             this.audio.playThirstAlert(true);
@@ -11243,7 +11613,10 @@ export class AstroVoxEngine {
 
       if (modDiff.hungerDrainMult > 0) {
         if (this.hunger <= 0) {
-          this.damagePlayer(2.6 * dt, 'Fome crítica! Coma Ração Espacial (V) ou compre na Cidade.', false);
+          this.damagePlayer(2.6 * dt, 'Fome crítica! Coma Ração Espacial (V) ou compre na Cidade.', false, {
+            sourceKey: 'vital:hunger',
+            kind: 'vital',
+          });
           if (this.hungerAlertCooldown <= 0) {
             this.hungerAlertCooldown = 3.8;
             this.audio.playHungerAlert(true);
@@ -11368,9 +11741,9 @@ export class AstroVoxEngine {
       const factionDef = ALL_FACTIONS[d.factionId];
 
       if (!d.grounded) {
-        d.ring.rotation.z += dt * (d.provoked ? 3.8 : 1.4);
+        d.ring.rotation.z += dt * (d.hasVisualOnPlayer ? 3.8 : d.provoked ? 2.2 : 1.4);
       }
-      d.orbitAngle += dt * (d.provoked ? (d.grounded ? 0.55 : 0.95) : 0.3);
+      d.orbitAngle += dt * 0.28;
 
       // Despawn distant surface units as player explores immense terrain
       const maxDespawnDist = d.provoked && this.wantedLevel > 0 ? 115 : 78;
@@ -11380,13 +11753,14 @@ export class AstroVoxEngine {
         continue;
       }
 
-      // Compute voxel line-of-sight from enemy sensor to player eye/cockpit
-      _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
-      const hasLineOfSight = isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
-
       // Standing & Aggression rules:
       // - Pirates are ALWAYS hostile to everyone (except passive mode)
       // - Human factions start neutral, turn hostile if standing <= -25 OR provoked by player
+      const seesPlayerInFov =
+        this.gameMode !== 'creative' &&
+        (Boolean(d.dungeonId) || (!nearHubO2 && !(nearLamp && !this.inShip))) &&
+        this.canDroneSeePlayer(d, refCombatPos, isOrbit);
+
       if (modDiff.enemyAggression === 'passive') {
         d.provoked = false;
       } else if (isPirate) {
@@ -11396,12 +11770,33 @@ export class AstroVoxEngine {
       } else if (
         modDiff.enemyAggression === 'aggressive' &&
         !d.provoked &&
-        this.gameMode !== 'creative' &&
-        !nearHubO2
+        seesPlayerInFov &&
+        d.group.position.distanceTo(refCombatPos) <= (isOrbit ? 48 : 22)
       ) {
-        const aggroDist = isOrbit ? 48 : 22;
-        if (hasLineOfSight && d.group.position.distanceTo(refCombatPos) <= aggroDist) {
-          d.provoked = true;
+        d.provoked = true;
+      }
+
+      // Update active visual contact: even when provoked or Wanted, enemies ONLY see the player inside their FOV cone + LOS
+      const canTargetPlayer =
+        d.provoked &&
+        this.gameMode !== 'creative' &&
+        (Boolean(d.dungeonId) || (!nearHubO2 && !(nearLamp && !this.inShip)));
+
+      if (canTargetPlayer && seesPlayerInFov) {
+        d.hasVisualOnPlayer = true;
+        if (!d.lastSeenPlayerPos) {
+          d.lastSeenPlayerPos = refCombatPos.clone();
+        } else {
+          d.lastSeenPlayerPos.copy(refCombatPos);
+        }
+        d.investigateTimer = 6.5;
+      } else {
+        d.hasVisualOnPlayer = false;
+        if (d.investigateTimer > 0) {
+          d.investigateTimer = Math.max(0, d.investigateTimer - dt);
+          if (d.investigateTimer <= 0) {
+            d.lastSeenPlayerPos = null;
+          }
         }
       }
 
@@ -11426,19 +11821,22 @@ export class AstroVoxEngine {
       }
 
       const playerDist = d.group.position.distanceTo(refCombatPos);
-      const canTargetPlayer =
-        d.provoked &&
-        this.gameMode !== 'creative' &&
-        (Boolean(d.dungeonId) || (!nearHubO2 && !(nearLamp && !this.inShip)));
-      // Pick closest hostile target: NPC rival (Pirate <-> Human Faction) or Player
+      const activelyEngagingPlayer = canTargetPlayer && d.hasVisualOnPlayer;
       const fightNpcInsteadOfPlayer =
-        npcTarget !== null && (!canTargetPlayer || npcTargetDist < playerDist - 2);
+        npcTarget !== null && (!activelyEngagingPlayer || npcTargetDist < playerDist - 2);
 
       if (d.hitFlash > 0) {
         d.hitFlash -= dt;
         d.eyeMat.color.setHex(0xffffff);
         d.eyeMat.emissive.setHex(0xffffff);
-      } else if (isPirate || d.provoked || fightNpcInsteadOfPlayer) {
+      } else if (activelyEngagingPlayer || fightNpcInsteadOfPlayer) {
+        d.eyeMat.color.setHex(isPirate ? 0xff3b3b : 0xf43f5e);
+        d.eyeMat.emissive.setHex(isPirate ? 0xdc2626 : 0xe11d48);
+      } else if (d.provoked && d.lastSeenPlayerPos && d.investigateTimer > 0) {
+        // Alert / searching amber-red visor
+        d.eyeMat.color.setHex(0xfb923c);
+        d.eyeMat.emissive.setHex(0xea580c);
+      } else if (isPirate || d.provoked) {
         d.eyeMat.color.setHex(isPirate ? 0xff3b3b : 0xf43f5e);
         d.eyeMat.emissive.setHex(isPirate ? 0xdc2626 : 0xe11d48);
       } else {
@@ -11449,17 +11847,85 @@ export class AstroVoxEngine {
       const prevX = d.group.position.x;
       const prevZ = d.group.position.z;
 
-      // NEUTRAL / PASSIVE BEHAVIOR: Patrol peacefully when neither provoked by player nor fighting pirates
-      if (!canTargetPlayer && !fightNpcInsteadOfPlayer) {
+      const baseChaseSpeed =
+        d.archetype === 'zirax_space_drone'
+          ? 14.5
+          : d.archetype === 'zirax_mech'
+            ? 3.6
+            : d.grounded
+              ? 4.7
+              : 5.5;
+      const patrolSpeed =
+        d.archetype === 'zirax_space_drone' ? 6.0 : d.archetype === 'zirax_mech' ? 1.8 : 2.5;
+
+      // STATE 1: INVESTIGATING LAST KNOWN POSITION (provoked, lost visual contact — moves to last spot & scans)
+      if (!activelyEngagingPlayer && !fightNpcInsteadOfPlayer && canTargetPlayer && d.lastSeenPlayerPos && d.investigateTimer > 0) {
+        let searchX = d.lastSeenPlayerPos.x;
+        let searchZ = d.lastSeenPlayerPos.z;
+        if (d.dungeonId) {
+          searchX = THREE.MathUtils.clamp(searchX, d.patrolCenter.x - 5.2, d.patrolCenter.x + 5.2);
+          searchZ = THREE.MathUtils.clamp(searchZ, d.patrolCenter.z - 4.4, d.patrolCenter.z + 4.4);
+        }
+        const distToLast = Math.hypot(searchX - d.group.position.x, searchZ - d.group.position.z);
+        if (distToLast > 2.4) {
+          this.moveDroneLinearXZ(d, searchX, searchZ, baseChaseSpeed * 0.78, dt);
+          const lookYaw = Math.atan2(-(searchX - d.group.position.x), -(searchZ - d.group.position.z));
+          d.facingYaw = this.rotateYawToward(d.facingYaw, lookYaw, 3.6 * dt);
+        } else {
+          // Reached last seen spot: sweep sensor cone left and right looking for the player
+          d.facingYaw += Math.sin(performance.now() * 0.0022 + d.id) * 1.45 * dt;
+        }
+
+        const searchSurfaceY = !isOrbit && !d.dungeonId ? this.world.getTerrainHeight(d.group.position.x, d.group.position.z) : 0;
+        const searchY = d.dungeonId
+          ? d.grounded
+            ? (d.dungeonFloorY ?? d.patrolCenter.y)
+            : (d.dungeonFloorY ?? d.patrolCenter.y) + 2.2 + Math.sin(performance.now() * 0.003 + d.id) * 0.4
+          : d.archetype === 'zirax_space_drone'
+            ? d.lastSeenPlayerPos.y + 3.0 + Math.sin(performance.now() * 0.002 + d.id) * 2.0
+            : d.grounded
+              ? searchSurfaceY + 1.0
+              : searchSurfaceY + 4.2 + Math.sin(performance.now() * 0.003 + d.id) * 0.5;
+        d.group.position.y = THREE.MathUtils.damp(d.group.position.y, searchY, d.grounded ? 8 : 2.0, dt);
+        d.group.rotation.set(0, d.facingYaw, 0);
+
+        if (d.grounded && d.leftLeg && d.rightLeg) {
+          const spd = Math.hypot(d.group.position.x - prevX, d.group.position.z - prevZ) / Math.max(dt, 0.001);
+          d.walkPhase += dt * Math.min(8, spd * 2.2);
+          const swing = spd > 0.25 ? Math.sin(d.walkPhase) * 0.45 : 0;
+          d.leftLeg.rotation.x = swing;
+          d.rightLeg.rotation.x = -swing;
+        }
+        d.windup = 0;
+        d.eye.scale.setScalar(1);
+        d.eyeMat.emissiveIntensity = 1.9;
+        if (d.cooldown < 0.95) d.cooldown = 0.95;
+        continue;
+      }
+
+      // STATE 2: PATROL (neutral, passive, or hostile/Wanted units that do NOT see the player in their FOV)
+      if (!activelyEngagingPlayer && !fightNpcInsteadOfPlayer) {
         const patrolRadius = d.dungeonId
           ? 3.2
           : d.archetype === 'zirax_space_drone'
-            ? 12
-            : d.grounded
-              ? 4.8
-              : 5.8;
+            ? 14
+            : d.provoked && this.wantedLevel > 0
+              ? 9.5
+              : d.grounded
+                ? 4.8
+                : 5.8;
         const patrolX = d.patrolCenter.x + Math.cos(d.orbitAngle) * patrolRadius;
         const patrolZ = d.patrolCenter.z + Math.sin(d.orbitAngle) * patrolRadius;
+        this.moveDroneLinearXZ(d, patrolX, patrolZ, patrolSpeed, dt);
+
+        const moveDx = d.group.position.x - prevX;
+        const moveDz = d.group.position.z - prevZ;
+        if (moveDx * moveDx + moveDz * moveDz > 0.00001) {
+          const travelYaw = Math.atan2(-moveDx, -moveDz);
+          d.facingYaw = this.rotateYawToward(d.facingYaw, travelYaw, 2.8 * dt);
+        }
+
+        const patrolSurfaceY = !isOrbit && !d.dungeonId ? this.world.getTerrainHeight(d.group.position.x, d.group.position.z) : 0;
         const patrolY = d.dungeonId
           ? d.grounded
             ? (d.dungeonFloorY ?? d.patrolCenter.y)
@@ -11467,49 +11933,64 @@ export class AstroVoxEngine {
           : d.archetype === 'zirax_space_drone'
             ? d.patrolCenter.y + Math.sin(performance.now() * 0.0018 + d.id) * 3.0
             : d.grounded
-              ? this.world.getTerrainHeight(patrolX, patrolZ) + 1.0
-              : this.world.getTerrainHeight(patrolX, patrolZ) + 4.2 + Math.sin(performance.now() * 0.0022 + d.id) * 0.6;
+              ? patrolSurfaceY + 1.0
+              : patrolSurfaceY + 4.2 + Math.sin(performance.now() * 0.0022 + d.id) * 0.6;
 
-        d.group.position.x = THREE.MathUtils.damp(d.group.position.x, patrolX, d.grounded ? 1.8 : 1.4, dt);
-        d.group.position.y = THREE.MathUtils.damp(d.group.position.y, patrolY, d.grounded ? 8 : 1.4, dt);
-        d.group.position.z = THREE.MathUtils.damp(d.group.position.z, patrolZ, d.grounded ? 1.8 : 1.4, dt);
-        d.group.lookAt(
-          d.patrolCenter.x + Math.cos(d.orbitAngle + 0.5) * patrolRadius,
-          d.grounded ? d.group.position.y : patrolY,
-          d.patrolCenter.z + Math.sin(d.orbitAngle + 0.5) * patrolRadius,
-        );
+        d.group.position.y = THREE.MathUtils.damp(d.group.position.y, patrolY, d.grounded ? 8 : 1.6, dt);
+        d.group.rotation.set(0, d.facingYaw, 0);
+
         if (d.grounded && d.leftLeg && d.rightLeg) {
-          const spd = Math.hypot(d.group.position.x - prevX, d.group.position.z - prevZ) / Math.max(dt, 0.001);
+          const spd = Math.hypot(moveDx, moveDz) / Math.max(dt, 0.001);
           d.walkPhase += dt * Math.min(8, spd * 2.2);
-          const swing = Math.sin(d.walkPhase) * 0.45;
+          const swing = spd > 0.2 ? Math.sin(d.walkPhase) * 0.45 : 0;
           d.leftLeg.rotation.x = swing;
           d.rightLeg.rotation.x = -swing;
         }
+        d.windup = 0;
         d.eye.scale.setScalar(1);
-        d.eyeMat.emissiveIntensity = 1.4;
+        d.eyeMat.emissiveIntensity = d.provoked ? 1.7 : 1.4;
+        if (d.cooldown < 0.95) d.cooldown = 0.95;
         continue;
       }
 
-      // COMBAT BEHAVIOR (against Player OR Pirate <-> Human Faction firefight!)
+      // STATE 3: DIRECT COMBAT (Visual contact confirmed — direct linear pursuit, NEVER orbits the player!)
       const targetPos = fightNpcInsteadOfPlayer && npcTarget ? npcTarget.group.position : refCombatPos;
       if (!fightNpcInsteadOfPlayer && playerDist < (isOrbit ? 54 : 26)) {
         this.combatDangerTimer = Math.max(this.combatDangerTimer, 6.0);
       }
 
       const engageDist = d.dungeonId
-        ? 4.2
+        ? 4.4
         : d.archetype === 'zirax_space_drone'
           ? 16
           : d.grounded
             ? 8.5
-            : 7.0;
-      let desiredX = targetPos.x + Math.cos(d.orbitAngle) * engageDist;
-      let desiredZ = targetPos.z + Math.sin(d.orbitAngle) * engageDist;
-      if (d.dungeonId) {
-        desiredX = THREE.MathUtils.clamp(desiredX, d.patrolCenter.x - 5.2, d.patrolCenter.x + 5.2);
-        desiredZ = THREE.MathUtils.clamp(desiredZ, d.patrolCenter.z - 4.4, d.patrolCenter.z + 4.4);
+            : 7.5;
+      const toTargetX = targetPos.x - d.group.position.x;
+      const toTargetZ = targetPos.z - d.group.position.z;
+      const distXZ = Math.hypot(toTargetX, toTargetZ);
+
+      if (distXZ > engageDist) {
+        // Advance directly toward target along straight line at capped speed (no circling/orbiting!)
+        let stepTargetX = targetPos.x - (toTargetX / distXZ) * engageDist;
+        let stepTargetZ = targetPos.z - (toTargetZ / distXZ) * engageDist;
+        if (d.dungeonId) {
+          stepTargetX = THREE.MathUtils.clamp(stepTargetX, d.patrolCenter.x - 5.2, d.patrolCenter.x + 5.2);
+          stepTargetZ = THREE.MathUtils.clamp(stepTargetZ, d.patrolCenter.z - 4.4, d.patrolCenter.z + 4.4);
+        }
+        this.moveDroneLinearXZ(d, stepTargetX, stepTargetZ, baseChaseSpeed, dt);
+      } else if (distXZ < 3.2 && distXZ > 0.1) {
+        // Gentle straight backstep if player rushes right into them — never circles/orbits
+        let backX = d.group.position.x - (toTargetX / distXZ) * 1.5;
+        let backZ = d.group.position.z - (toTargetZ / distXZ) * 1.5;
+        if (d.dungeonId) {
+          backX = THREE.MathUtils.clamp(backX, d.patrolCenter.x - 5.2, d.patrolCenter.x + 5.2);
+          backZ = THREE.MathUtils.clamp(backZ, d.patrolCenter.z - 4.4, d.patrolCenter.z + 4.4);
+        }
+        this.moveDroneLinearXZ(d, backX, backZ, baseChaseSpeed * 0.45, dt);
       }
-      const surfaceAtDesired = !isOrbit && !d.dungeonId ? this.world.getTerrainHeight(desiredX, desiredZ) : 0;
+
+      const surfaceAtPos = !isOrbit && !d.dungeonId ? this.world.getTerrainHeight(d.group.position.x, d.group.position.z) : 0;
       const desiredY = d.dungeonId
         ? d.grounded
           ? (d.dungeonFloorY ?? d.patrolCenter.y)
@@ -11517,14 +11998,11 @@ export class AstroVoxEngine {
         : d.archetype === 'zirax_space_drone'
           ? targetPos.y + 4.5 + Math.sin(performance.now() * 0.003 + d.id) * 2.5
           : d.grounded
-            ? surfaceAtDesired + 1.0
-            : Math.max(surfaceAtDesired + 3.0, targetPos.y + 3.0) +
+            ? surfaceAtPos + 1.0
+            : Math.max(surfaceAtPos + 3.0, targetPos.y + 3.0) +
               Math.sin(performance.now() * 0.004 + d.id) * 0.6;
 
-      const chaseRate = d.archetype === 'zirax_mech' ? 1.3 : d.grounded ? 2.0 : 2.3;
-      d.group.position.x = THREE.MathUtils.damp(d.group.position.x, desiredX, chaseRate, dt);
       d.group.position.y = THREE.MathUtils.damp(d.group.position.y, desiredY, d.grounded ? 8 : 2.2, dt);
-      d.group.position.z = THREE.MathUtils.damp(d.group.position.z, desiredZ, chaseRate, dt);
 
       if (!isOrbit && !d.dungeonId && d.archetype !== 'zirax_space_drone') {
         const minSurfaceY =
@@ -11534,12 +12012,16 @@ export class AstroVoxEngine {
         }
       }
 
-      d.group.lookAt(targetPos.x, d.grounded ? d.group.position.y : targetPos.y + 1.2, targetPos.z);
+      if (distXZ > 0.05) {
+        const targetYaw = Math.atan2(-toTargetX, -toTargetZ);
+        d.facingYaw = this.rotateYawToward(d.facingYaw, targetYaw, 4.8 * dt);
+      }
+      d.group.rotation.set(0, d.facingYaw, 0);
 
       if (d.grounded && d.leftLeg && d.rightLeg) {
         const spd = Math.hypot(d.group.position.x - prevX, d.group.position.z - prevZ) / Math.max(dt, 0.001);
         d.walkPhase += dt * Math.min(10, spd * 2.4);
-        const swing = Math.sin(d.walkPhase) * 0.55;
+        const swing = spd > 0.2 ? Math.sin(d.walkPhase) * 0.55 : 0;
         d.leftLeg.rotation.x = swing;
         d.rightLeg.rotation.x = -swing;
       }
@@ -11547,7 +12029,7 @@ export class AstroVoxEngine {
       _vec3A.set(d.group.position.x, d.group.position.y + (d.grounded ? 1.15 : 0.0), d.group.position.z);
       const canSeeTarget = fightNpcInsteadOfPlayer
         ? isOrbit || this.world.hasLineOfSight(_vec3A, targetPos)
-        : isOrbit || this.world.hasLineOfSight(_vec3A, _vec3B);
+        : d.hasVisualOnPlayer;
 
       const distToTarget = d.group.position.distanceTo(targetPos);
       const sameElevation = !d.dungeonId || Math.abs(targetPos.y - d.group.position.y) < 5.5;
@@ -11601,7 +12083,12 @@ export class AstroVoxEngine {
               }
             } else {
               const dmg = this.inShip ? Math.round(d.damage * 0.5) : d.damage;
-              this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`, true);
+              this.damagePlayer(dmg, `${d.displayName} atacou com pulso de plasma!`, true, {
+                sourcePos: { x: d.group.position.x, z: d.group.position.z },
+                sourceKey: `drone:${d.id}`,
+                sourceLabel: d.displayName,
+                kind: 'combat',
+              });
             }
           }
         }
@@ -12013,6 +12500,42 @@ export class AstroVoxEngine {
     };
   }
 
+  private buildDamageIndicatorsHud(): DamageIndicatorHud[] {
+    if (this.phase !== 'playing' || this.damageIndicators.length === 0) return [];
+    const activeYaw = this.inShip && !this.pilotingRemoteShipId ? this.shipYaw : this.yaw;
+    const fwdX = -Math.sin(activeYaw);
+    const fwdZ = -Math.cos(activeYaw);
+    const rightX = Math.cos(activeYaw);
+    const rightZ = -Math.sin(activeYaw);
+
+    const out: DamageIndicatorHud[] = [];
+    for (const ind of this.damageIndicators) {
+      if (ind.ttl <= 0) continue;
+      let angleDeg: number | null = null;
+      if (ind.sourceX !== null && ind.sourceZ !== null) {
+        const dx = ind.sourceX - this.playerPos.x;
+        const dz = ind.sourceZ - this.playerPos.z;
+        if (dx * dx + dz * dz > 0.0001) {
+          const dotForward = dx * fwdX + dz * fwdZ;
+          const dotRight = dx * rightX + dz * rightZ;
+          angleDeg = (Math.atan2(dotRight, dotForward) * 180) / Math.PI;
+        }
+      }
+      const norm = Math.max(0, Math.min(1, ind.ttl / Math.max(0.01, ind.maxTtl)));
+      // Fast punch-in, smooth eased fade-out
+      const intensity = Math.pow(norm, 0.75);
+      out.push({
+        id: ind.id,
+        kind: ind.kind,
+        angleDeg,
+        intensity,
+        amount: ind.amount,
+        sourceLabel: ind.sourceLabel,
+      });
+    }
+    return out;
+  }
+
   private emitHud() {
     const timeOfDay = this.getTimeOfDay();
     const isNight = Math.sin((timeOfDay - 0.25) * Math.PI * 2) < -0.05;
@@ -12366,6 +12889,7 @@ export class AstroVoxEngine {
     const currentSysCfg = this.getCurrentStarSystemConfig();
 
     this.callbacks.onHudUpdate({
+      activeSaveName: this.activeSaveName,
       gameMode: this.gameMode,
       difficulty: this.difficulty,
       modularDifficulty: { ...this.modularDifficulty },
@@ -12524,6 +13048,8 @@ export class AstroVoxEngine {
       fps: this.currentFps,
       dronesNearby: this.drones.length,
       inDangerMusic: this.combatDangerTimer > 0 && this.phase === 'playing',
+      damageFlash: this.phase === 'playing' ? Math.min(1, Math.max(0, this.damageFlash)) : 0,
+      damageIndicators: this.buildDamageIndicatorsHud(),
       statusBanner: this.statusBanner,
       lastAutoSaveAt: this.lastAutoSaveAt,
       vitalAlerts,
@@ -12741,8 +13267,26 @@ export class AstroVoxEngine {
               : 'explore';
     this.audio.updateMusicState(desiredMusicMood, this.phase === 'paused');
 
+    if (this.phase === 'playing') {
+      if (this.damageFlash > 0) {
+        this.damageFlash = Math.max(0, this.damageFlash - dt * 1.9);
+      }
+      if (this.damageIndicators.length > 0) {
+        for (let i = this.damageIndicators.length - 1; i >= 0; i--) {
+          this.damageIndicators[i].ttl -= dt;
+          if (this.damageIndicators[i].ttl <= 0) {
+            this.damageIndicators.splice(i, 1);
+          }
+        }
+      }
+    } else if (this.phase !== 'paused') {
+      this.damageFlash = 0;
+      this.damageIndicators = [];
+    }
+
+    const hudInterval = this.damageIndicators.length > 0 || this.damageFlash > 0 ? 0.033 : 0.085;
     this.hudEmitAcc += dt;
-    if (this.hudEmitAcc >= 0.085) {
+    if (this.hudEmitAcc >= hudInterval) {
       this.hudEmitAcc = 0;
       this.emitHud();
     }
@@ -12758,6 +13302,7 @@ export class AstroVoxEngine {
 
   public dispose() {
     this.disposed = true;
+    this.clearPendingSlotPersist();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.saveFullAutoSave(true);

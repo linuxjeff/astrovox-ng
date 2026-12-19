@@ -439,6 +439,10 @@ export interface SentinelDrone {
   windup: number; // 0..1 telegraph before energy pulse
   cooldown: number;
   orbitAngle: number;
+  facingYaw: number;
+  hasVisualOnPlayer: boolean;
+  lastSeenPlayerPos: THREE.Vector3 | null;
+  investigateTimer: number;
   provoked: boolean;
   patrolCenter: THREE.Vector3;
   dungeonId?: string;
@@ -709,6 +713,10 @@ export function createDroneModel(
     windup: 0,
     cooldown: 1.8 + Math.random() * 1.4,
     orbitAngle: Math.random() * Math.PI * 2,
+    facingYaw: Math.random() * Math.PI * 2,
+    hasVisualOnPlayer: false,
+    lastSeenPlayerPos: null,
+    investigateTimer: 0,
     provoked: isPirate,
     patrolCenter: new THREE.Vector3(),
   };

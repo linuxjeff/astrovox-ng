@@ -92,12 +92,20 @@ export function addItemToSlots(
 }
 
 /**
+ * Only weapons and tools (multitool, farm hoe, watering can) are allowed to
+ * auto-occupy empty hotbar slots when acquired.
+ */
+export function isWeaponOrToolItem(itemId: InventoryItemId): boolean {
+  if (itemId.startsWith('weapon:')) return true;
+  const sp = itemIdToSpecial(itemId);
+  return sp === 'multitool' || sp === 'farm_hoe' || sp === 'watering_can';
+}
+
+/**
  * Add items into a player's 36-slot inventory (0..HOTBAR_SIZE-1 = hotbar, HOTBAR_SIZE..end = backpack).
- * Only occupies empty hotbar slots if the backpack has no remaining space:
- *  1. Partial matching stacks in backpack
- *  2. Partial matching stacks already placed on hotbar (tops up without using new hotbar slots)
- *  3. Empty slots in backpack
- *  4. Empty slots in hotbar (overflow only when backpack is completely full)
+ * - Weapons & tools: go directly to the hotbar if an empty slot is available, otherwise into the backpack.
+ * - All other items: go into the backpack (topping up partial stacks already placed on the hotbar,
+ *   without ever claiming empty hotbar slots automatically).
  */
 export function addItemToPlayerInventory(
   slots: MaybeInventorySlot[],
@@ -111,6 +119,49 @@ export function addItemToPlayerInventory(
   const hotbarEnd = Math.min(HOTBAR_SIZE, slots.length);
   const invEnd = slots.length;
 
+  if (isWeaponOrToolItem(itemId)) {
+    // Pass 1: partial matching stacks on hotbar (if stackable)
+    for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
+      const s = slots[i];
+      if (s && s.itemId === itemId && s.count < maxStack) {
+        const take = Math.min(maxStack - s.count, remaining);
+        s.count += take;
+        remaining -= take;
+      }
+    }
+
+    // Pass 2: empty slots on hotbar first
+    for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
+      if (!slots[i]) {
+        const take = Math.min(maxStack, remaining);
+        slots[i] = { itemId, count: take };
+        remaining -= take;
+      }
+    }
+
+    // Pass 3: partial matching stacks in backpack
+    for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
+      const s = slots[i];
+      if (s && s.itemId === itemId && s.count < maxStack) {
+        const take = Math.min(maxStack - s.count, remaining);
+        s.count += take;
+        remaining -= take;
+      }
+    }
+
+    // Pass 4: empty slots in backpack when hotbar is full
+    for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
+      if (!slots[i]) {
+        const take = Math.min(maxStack, remaining);
+        slots[i] = { itemId, count: take };
+        remaining -= take;
+      }
+    }
+
+    return remaining;
+  }
+
+  // Non-weapons / non-tools: NEVER claim empty hotbar slots automatically
   // Pass 1: partial matching stacks in backpack
   for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
     const s = slots[i];
@@ -121,7 +172,7 @@ export function addItemToPlayerInventory(
     }
   }
 
-  // Pass 2: partial matching stacks already on hotbar (does not consume empty hotbar slots)
+  // Pass 2: partial matching stacks already placed on hotbar (does not consume empty hotbar slots)
   for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
     const s = slots[i];
     if (s && s.itemId === itemId && s.count < maxStack) {
@@ -131,17 +182,8 @@ export function addItemToPlayerInventory(
     }
   }
 
-  // Pass 3: empty slots in backpack
+  // Pass 3: empty slots in backpack only
   for (let i = hotbarEnd; i < invEnd && remaining > 0; i++) {
-    if (!slots[i]) {
-      const take = Math.min(maxStack, remaining);
-      slots[i] = { itemId, count: take };
-      remaining -= take;
-    }
-  }
-
-  // Pass 4: empty slots in hotbar ONLY when backpack is full
-  for (let i = 0; i < hotbarEnd && remaining > 0; i++) {
     if (!slots[i]) {
       const take = Math.min(maxStack, remaining);
       slots[i] = { itemId, count: take };

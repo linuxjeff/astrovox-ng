@@ -61,6 +61,7 @@ function getInitialRoomCode(): string {
 }
 
 const INITIAL_HUD: HudSnapshot = {
+  activeSaveName: 'Nova Expedição',
   gameMode: 'survival',
   difficulty: 'balanced',
   modularDifficulty: { ...DEFAULT_MODULAR_DIFFICULTY },
@@ -239,6 +240,8 @@ const INITIAL_HUD: HudSnapshot = {
   fps: 60,
   dronesNearby: 0,
   inDangerMusic: false,
+  damageFlash: 0,
+  damageIndicators: [],
   statusBanner: null,
   ecosystem: createDefaultEcosystemSnapshot(),
   tutorials: createDefaultTutorialSnapshot(),
@@ -481,7 +484,9 @@ export default function App() {
           onTestSfx={handleTestSfx}
           onResetAudio={handleResetAudio}
           onStart={(opts) => engineRef.current?.startGame(opts)}
-          onContinue={(opts) => engineRef.current?.continueSavedGame(opts)}
+          onContinue={(opts) => {
+            void engineRef.current?.continueSavedGame(opts);
+          }}
         />
       )}
 
@@ -935,6 +940,7 @@ export default function App() {
       {(phase === 'paused' || phase === 'gameover') && (
         <PauseModal
           phase={phase}
+          activeSaveName={hud.activeSaveName}
           gameMode={hud.gameMode}
           difficulty={hud.difficulty}
           modularDifficulty={hud.modularDifficulty}
@@ -960,6 +966,7 @@ export default function App() {
           onToggleTouchControls={() => setShowTouchControls((v) => !v)}
           onToggleInvertShipPitchY={() => engineRef.current?.toggleInvertShipPitchY()}
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}
+          onSaveAsNewSlot={() => engineRef.current?.saveAsNewSlot()}
           onResume={() => engineRef.current?.resumeGame()}
           onRespawn={() => engineRef.current?.respawnPlayer()}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}

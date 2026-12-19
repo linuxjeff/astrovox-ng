@@ -30,9 +30,13 @@ import {
   Gem,
   FlaskConical,
   Shield,
+  Skull,
   Sprout,
   TrendingDown,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
+import { useFullscreen } from '../hooks/useFullscreen';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
 import { AudioSettings } from '../game/audio';
 import { AudioMixerPanel } from './VolumeMenuModal';
@@ -1006,9 +1010,11 @@ interface PauseModalProps {
   gamepadName: string | null;
   onToggleInvertShipPitchY: () => void;
   onManualSave: () => void;
+  onSaveAsNewSlot: () => void;
   onResume: () => void;
   onRespawn: () => void;
   onReturnToTitle: () => void;
+  activeSaveName: string;
 }
 
 function formatSaveTimestamp(ts: number): string {
@@ -1021,6 +1027,7 @@ function formatSaveTimestamp(ts: number): string {
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   phase,
+  activeSaveName,
   gameMode,
   difficulty,
   modularDifficulty,
@@ -1046,21 +1053,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   gamepadName,
   onToggleInvertShipPitchY,
   onManualSave,
+  onSaveAsNewSlot,
   onResume,
   onRespawn,
   onReturnToTitle,
 }) => {
   const [showDifficultyRules, setShowDifficultyRules] = useState(false);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
   const isGameOver = phase === 'gameover';
-  const diffLabel = DIFFICULTY_SETTINGS[difficulty]?.label ?? 'Equilibrado';
+  const isPermadeathGameOver = isGameOver && gameMode === 'survival' && modularDifficulty.permadeath;
+  const diffLabel = DIFFICULTY_SETTINGS[difficulty]?.label ?? 'Normal';
 
-  const gameOverTitle =
-    modularDifficulty.deathPenalty === 'keep'
+  const gameOverTitle = isPermadeathGameOver
+    ? 'Morte Permanente — Expedição Encerrada'
+    : modularDifficulty.deathPenalty === 'keep'
       ? 'Traje Crítico — Itens Preservados'
       : 'Traje Crítico — Túmulo Tecnológico Criado';
 
-  const gameOverDescription =
-    modularDifficulty.deathPenalty === 'keep'
+  const gameOverDescription = isPermadeathGameOver
+    ? 'Seu traje sofreu falha fatal no modo Morte Permanente. O progresso e o save desta expedição foram apagados definitivamente.'
+    : modularDifficulty.deathPenalty === 'keep'
       ? 'Sua regra de dificuldade modular mantém todo o seu inventário intacto ao retornar para a cápsula.'
       : modularDifficulty.deathPenalty === 'tomb_timed'
         ? 'Todo o seu inventário (incluindo Angelitas carregadas) foi selado em um Túmulo Tecnológico marcado no Mapa (M). Você tem 24 minutos para recuperá-lo!'
@@ -1071,26 +1083,37 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       <div
         className={`w-full ${
           showDifficultyRules && !isGameOver ? 'max-w-md' : 'max-w-sm'
-        } max-h-[90vh] overflow-y-auto bg-[#080d1a] border border-slate-700 rounded-xl p-6 shadow-2xl space-y-4`}
+        } max-h-[90vh] overflow-y-auto bg-[#080d1a] border ${
+          isPermadeathGameOver ? 'border-rose-500/75' : 'border-slate-700'
+        } rounded-xl p-6 shadow-2xl space-y-4`}
       >
         <div>
-          <h2 className="font-display font-bold text-xl text-slate-100">
-            {isGameOver
-              ? gameOverTitle
-              : gameMode === 'creative'
-                ? 'Modo Criativo Pausado'
-                : 'Expedição Pausada'}
+          <h2
+            className={`font-display font-bold text-xl flex items-center gap-2 ${
+              isPermadeathGameOver ? 'text-rose-300' : 'text-slate-100'
+            }`}
+          >
+            {isPermadeathGameOver && <Skull className="w-5 h-5 text-rose-400 shrink-0" />}
+            <span>
+              {isGameOver
+                ? gameOverTitle
+                : gameMode === 'creative'
+                  ? 'Modo Criativo Pausado'
+                  : 'Expedição Pausada'}
+            </span>
           </h2>
           <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
             {isGameOver
               ? gameOverDescription
-              : `Dificuldade: ${diffLabel} · Ciclo Dia/Noite: ${dayCycleMinutes} min.${
-                  lastAutoSaveAt ? ` · Auto-save: ${formatSaveTimestamp(lastAutoSaveAt)}` : ''
+              : `Save: ${activeSaveName} · Dificuldade: ${diffLabel}${
+                  gameMode === 'survival' && modularDifficulty.permadeath ? ' · Morte Permanente' : ''
+                } · Ciclo: ${dayCycleMinutes} min${
+                  lastAutoSaveAt ? ` · Salvo: ${formatSaveTimestamp(lastAutoSaveAt)}` : ''
                 }`}
           </p>
         </div>
 
-        {isGameOver && lastDeathLevelLoss && (
+        {isGameOver && !isPermadeathGameOver && lastDeathLevelLoss && (
           <div className="p-3 rounded-lg bg-rose-950/55 border border-rose-500/45 flex items-start gap-2.5">
             <TrendingDown className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div className="text-xs leading-snug">
@@ -1127,6 +1150,24 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 ))}
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="w-full py-2 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4 text-sky-400" />
+                ) : (
+                  <Maximize2 className="w-4 h-4 text-sky-400" />
+                )}
+                Tela Inteira (F11)
+              </span>
+              <span className={`font-mono-num ${isFullscreen ? 'text-emerald-300' : 'text-slate-400'}`}>
+                {isFullscreen ? 'Ativada' : 'Desativada'}
+              </span>
+            </button>
 
             {gameMode === 'survival' && (
               <div className="space-y-2">
@@ -1216,14 +1257,25 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
         <div className="space-y-2">
           {isGameOver ? (
-            <button
-              type="button"
-              onClick={onRespawn}
-              className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Retornar à Cápsula
-            </button>
+            isPermadeathGameOver ? (
+              <button
+                type="button"
+                onClick={onReturnToTitle}
+                className="w-full py-3 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                Voltar ao Menu Principal
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRespawn}
+                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Retornar à Cápsula
+              </button>
+            )
           ) : (
             <>
               <button
@@ -1242,21 +1294,23 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <Save className="w-3.5 h-3.5 text-emerald-400" />
                 Salvar Progresso Agora
               </button>
-              <button
-                type="button"
-                onClick={onRespawn}
-                className="w-full py-2.5 px-4 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Teleportar para Cratera Inicial
-              </button>
+              {!(gameMode === 'survival' && modularDifficulty.permadeath) && (
+                <button
+                  type="button"
+                  onClick={onSaveAsNewSlot}
+                  className="w-full py-2.5 px-4 rounded-lg bg-sky-950/75 hover:bg-sky-900/75 border border-sky-500/40 text-sky-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-sky-400" />
+                  Salvar Como Novo Save
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onReturnToTitle}
                 className="w-full py-2.5 px-4 rounded-lg bg-[#0f172a] hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Home className="w-3.5 h-3.5" />
-                Voltar ao Menu (Trocar Modo)
+                Voltar ao Menu (Trocar Save)
               </button>
             </>
           )}

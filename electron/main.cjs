@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, net, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, shell, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -81,6 +81,18 @@ function createMainWindow() {
     }
   });
 
+  win.on('enter-full-screen', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('astrovox:fullscreen-changed', true);
+    }
+  });
+
+  win.on('leave-full-screen', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('astrovox:fullscreen-changed', false);
+    }
+  });
+
   win.loadURL('app://astrovox/index.html');
 }
 
@@ -111,6 +123,19 @@ app.whenReady().then(() => {
         : path.join(distDir, 'index.html');
 
     return net.fetch(pathToFileURL(safeFile).toString());
+  });
+
+  ipcMain.handle('astrovox:get-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return win ? win.isFullScreen() : false;
+  });
+
+  ipcMain.handle('astrovox:toggle-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return false;
+    const next = !win.isFullScreen();
+    win.setFullScreen(next);
+    return next;
   });
 
   createMainWindow();

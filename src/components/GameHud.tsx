@@ -508,6 +508,54 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.isUnderwater && (
         <div className="fixed inset-0 pointer-events-none z-0 bg-cyan-950/35 border-[6px] border-cyan-400/20" />
       )}
+      {/* DAMAGE ALERT OVERLAY: peripheral vignette + directional edge flares */}
+      {(hud.damageFlash > 0.01 || hud.damageIndicators.length > 0) && (
+        <div className="fixed inset-0 pointer-events-none z-[5] overflow-hidden">
+          {hud.damageFlash > 0.01 && (
+            <div
+              className="absolute inset-0"
+              style={{
+                opacity: Math.min(0.82, hud.damageFlash * 0.78),
+                background:
+                  'radial-gradient(ellipse at center, rgba(220,38,38,0) 46%, rgba(185,28,28,0.42) 82%, rgba(127,29,29,0.78) 100%)',
+              }}
+            />
+          )}
+          {hud.damageIndicators.map((ind) => {
+            if (ind.angleDeg === null) {
+              if (ind.kind === 'hazard' || ind.kind === 'fall') {
+                return (
+                  <div
+                    key={`edge-${ind.id}`}
+                    className="absolute inset-x-0 bottom-0 h-44"
+                    style={{
+                      opacity: Math.min(0.85, ind.intensity * 0.75),
+                      background:
+                        ind.kind === 'hazard'
+                          ? 'linear-gradient(to top, rgba(234,88,12,0.72), rgba(220,38,38,0.28) 55%, rgba(220,38,38,0))'
+                          : 'linear-gradient(to top, rgba(220,38,38,0.68), rgba(220,38,38,0.22) 55%, rgba(220,38,38,0))',
+                    }}
+                  />
+                );
+              }
+              return null;
+            }
+            const rad = (ind.angleDeg * Math.PI) / 180;
+            const xPct = 50 + Math.sin(rad) * 50;
+            const yPct = 50 - Math.cos(rad) * 50;
+            return (
+              <div
+                key={`edge-${ind.id}`}
+                className="absolute inset-0"
+                style={{
+                  opacity: Math.min(0.92, ind.intensity * 0.88),
+                  background: `radial-gradient(circle 42vmax at ${xPct.toFixed(1)}% ${yPct.toFixed(1)}%, rgba(239,68,68,0.58) 0%, rgba(220,38,38,0.22) 38%, rgba(220,38,38,0) 72%)`,
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
       {showTouchControls && (
         <div
           className="fixed top-16 right-0 bottom-28 left-1/2 pointer-events-auto z-0"
@@ -1653,6 +1701,61 @@ export const GameHud: React.FC<GameHudProps> = ({
               />
             </div>
           </div>
+        )}
+
+        {/* DIRECTIONAL DAMAGE INDICATOR ARCS AROUND CROSSHAIR */}
+        {hud.damageIndicators.some((d) => d.angleDeg !== null) && (
+          <svg
+            width="280"
+            height="280"
+            viewBox="0 0 280 280"
+            className="absolute pointer-events-none select-none"
+            aria-hidden="true"
+          >
+            <defs>
+              <filter id="dmg-arc-glow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="3.2" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            {hud.damageIndicators
+              .filter((ind): ind is typeof ind & { angleDeg: number } => ind.angleDeg !== null)
+              .map((ind) => {
+                const alpha = Math.max(0.05, Math.min(1, ind.intensity));
+                const scalePulse = 1 + (1 - alpha) * 0.04;
+                return (
+                  <g
+                    key={ind.id}
+                    transform={`translate(140 140) scale(${scalePulse.toFixed(3)}) rotate(${ind.angleDeg.toFixed(1)}) translate(-140 -140)`}
+                    opacity={alpha}
+                    filter="url(#dmg-arc-glow)"
+                  >
+                    {/* Outer crimson tactical arc pointing toward attacker (0 deg = top/front) */}
+                    <path
+                      d="M 86 54 A 102 102 0 0 1 194 54"
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeWidth="7.5"
+                      strokeLinecap="round"
+                    />
+                    {/* Bright inner core for instant high-contrast readability */}
+                    <path
+                      d="M 96 48.5 A 102 102 0 0 1 184 48.5"
+                      fill="none"
+                      stroke="#fecaca"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    />
+                    {/* Sharp tactical chevron tip pointing outward toward source */}
+                    <polygon points="140,18 128,38 140,33 152,38" fill="#ef4444" />
+                    <polygon points="140,22 133,35 140,32 147,35" fill="#fee2e2" />
+                  </g>
+                );
+              })}
+          </svg>
         )}
 
         {hud.inShip && (

@@ -103,6 +103,7 @@ export interface ModularDifficultyConfig {
   lootMult: number; // 0.75 | 1.0 | 1.5 | 2.0
   deathPenalty: DeathPenaltyMode;
   wantedEnabled: boolean;
+  permadeath: boolean;
 }
 
 export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDifficultyConfig> = {
@@ -117,6 +118,7 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     lootMult: 1.5,
     deathPenalty: 'keep',
     wantedEnabled: false,
+    permadeath: false,
   },
   balanced: {
     o2DrainMult: 1.0,
@@ -129,6 +131,7 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     lootMult: 1.0,
     deathPenalty: 'tomb_permanent',
     wantedEnabled: true,
+    permadeath: false,
   },
   hard: {
     o2DrainMult: 1.5,
@@ -141,6 +144,7 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     lootMult: 0.75,
     deathPenalty: 'tomb_timed',
     wantedEnabled: true,
+    permadeath: false,
   },
 };
 
@@ -181,10 +185,12 @@ export function normalizeModularDifficulty(
     lootMult: clampNum(input.lootMult, 0.5, 3, base.lootMult),
     deathPenalty: dp,
     wantedEnabled: typeof input.wantedEnabled === 'boolean' ? input.wantedEnabled : base.wantedEnabled,
+    permadeath: typeof input.permadeath === 'boolean' ? input.permadeath : base.permadeath,
   };
 }
 
 export function detectDifficultyPreset(cfg: ModularDifficultyConfig): DifficultyLevel {
+  // Permadeath is intentionally independent of the difficulty preset
   const keys: Array<'light' | 'balanced' | 'hard'> = ['light', 'balanced', 'hard'];
   for (const k of keys) {
     const p = DIFFICULTY_PRESETS[k];
@@ -220,7 +226,7 @@ export const DIFFICULTY_SETTINGS: Record<
 > = {
   light: {
     id: 'light',
-    label: 'Leve',
+    label: 'Fácil',
     description: 'Consumo reduzido, mineração ágil e itens mantidos ao morrer.',
     tombDurationMs: null,
     tombLabel: 'Manter Itens',
@@ -229,7 +235,7 @@ export const DIFFICULTY_SETTINGS: Record<
   },
   balanced: {
     id: 'balanced',
-    label: 'Equilibrado',
+    label: 'Normal',
     description: 'Experiência padrão de sobrevivência. Túmulo Tecnológico permanente.',
     tombDurationMs: null,
     tombLabel: 'Permanente',
@@ -238,7 +244,7 @@ export const DIFFICULTY_SETTINGS: Record<
   },
   hard: {
     id: 'hard',
-    label: 'Alto',
+    label: 'Difícil',
     description: 'Sobrevivência intensa, inimigos agressivos e Túmulo de 24 min.',
     tombDurationMs: 24 * 60 * 1000,
     tombLabel: 'Expira em 24 min',
@@ -4242,8 +4248,12 @@ export function getPlanetOrbitalSites(planetId: PlanetId): OrbitalSiteDefinition
 }
 
 export interface AutoSaveSummary {
+  id: string;
+  name: string;
+  createdAt: number;
   savedAt: number;
   planetId: PlanetId;
+  planetName?: string;
   playerName: string;
   gameMode: GameMode;
   difficulty: DifficultyLevel;
@@ -5733,7 +5743,22 @@ export const WANTED_LEVEL_LABELS: Record<number, string> = {
   5: 'Bloqueio de Frota',
 };
 
+export type DamageIndicatorKind = 'combat' | 'hazard' | 'fall' | 'vital';
+
+export interface DamageIndicatorHud {
+  id: number;
+  kind: DamageIndicatorKind;
+  /** Clockwise degrees from screen-top (0 = front, 90 = right, 180 = behind, -90 = left); null when non-directional */
+  angleDeg: number | null;
+  /** Remaining fade intensity (0..1) */
+  intensity: number;
+  /** Scaled damage dealt */
+  amount: number;
+  sourceLabel?: string;
+}
+
 export interface HudSnapshot {
+  activeSaveName: string;
   gameMode: GameMode;
   difficulty: DifficultyLevel;
   modularDifficulty: ModularDifficultyConfig;
@@ -5902,6 +5927,8 @@ export interface HudSnapshot {
   fps: number;
   dronesNearby: number;
   inDangerMusic: boolean;
+  damageFlash: number;
+  damageIndicators: DamageIndicatorHud[];
   statusBanner: string | null;
   ecosystem: EcosystemSnapshot;
   tutorials: TutorialSnapshot;

@@ -11,14 +11,32 @@ import {
   X,
   Keyboard,
   Dices,
+  FolderOpen,
+  Trash2,
+  Copy,
+  Pencil,
+  Check,
+  Skull,
+  Search,
+  Plus,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import pkg from '../../package.json';
-import { getAutoSaveSummary } from '../game/engine';
+import { useFullscreen } from '../hooks/useFullscreen';
 import {
+  deleteSaveSlot,
+  duplicateSaveSlot,
+  listSavedExpeditions,
+  renameSaveSlot,
+} from '../game/engine';
+import {
+  AutoSaveSummary,
   DAY_CYCLE_PRESETS,
   DEFAULT_DAY_CYCLE_MINUTES,
   DEFAULT_MODULAR_DIFFICULTY,
   detectDifficultyPreset,
+  DIFFICULTY_SETTINGS,
   DifficultyLevel,
   GameMode,
   generateRandomGalaxySeed,
@@ -47,6 +65,7 @@ interface TitleScreenProps {
   onTestSfx: () => void;
   onResetAudio: () => void;
   onStart: (opts: {
+    saveName?: string;
     playerName: string;
     roomCode: string;
     online: boolean;
@@ -56,11 +75,11 @@ interface TitleScreenProps {
     dayCycleMinutes: number;
     galaxySeed?: string;
   }) => void;
-  onContinue: (opts: { online: boolean; roomCode: string }) => void;
+  onContinue: (opts: { saveId?: string; online: boolean; roomCode: string }) => void;
 }
 
-type MenuPanel = 'none' | 'new' | 'settings' | 'crew' | 'controls';
-type MenuItemId = 'new' | 'load' | 'settings' | 'crew' | 'controls';
+type MenuPanel = 'none' | 'new' | 'saves' | 'settings' | 'crew' | 'controls';
+type MenuItemId = 'continue' | 'saves' | 'new' | 'settings' | 'crew' | 'controls';
 
 function loadSavedStartSettings(): {
   modularDifficulty: ModularDifficultyConfig;
@@ -181,8 +200,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onContinue,
 }) => {
   const initialSettings = loadSavedStartSettings();
-  const savedExpedition = getAutoSaveSummary();
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
+  const [savedGames, setSavedGames] = useState<AutoSaveSummary[]>(() => listSavedExpeditions());
+  const savedExpedition = savedGames[0] ?? null;
 
+  const [saveName, setSaveName] = useState('');
   const [playerName, setPlayerName] = useState(savedExpedition?.playerName || defaultName);
   const [roomCode, setRoomCode] = useState(defaultRoom);
   const [online, setOnline] = useState(true);
@@ -193,16 +215,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [dayCycleMinutes, setDayCycleMinutes] = useState<number>(initialSettings.dayCycleMinutes);
   const [galaxySeed, setGalaxySeed] = useState<string>(() => generateRandomGalaxySeed());
 
-  const [selectedMenu, setSelectedMenu] = useState<MenuItemId>(savedExpedition ? 'load' : 'new');
+  const [selectedMenu, setSelectedMenu] = useState<MenuItemId>(savedExpedition ? 'continue' : 'new');
   const [activePanel, setActivePanel] = useState<MenuPanel>('none');
 
+  // Saved games drawer UI state
+  const [saveSearch, setSaveSearch] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const menuItems: Array<{ id: MenuItemId; label: string; disabled?: boolean }> = [
-    { id: 'new', label: 'NOVO JOGO' },
     {
-      id: 'load',
-      label: savedExpedition ? 'CONTINUAR' : 'CARREGAR',
+      id: 'continue',
+      label: 'CONTINUAR',
       disabled: !savedExpedition,
     },
+    {
+      id: 'saves',
+      label: 'JOGOS SALVOS',
+      disabled: savedGames.length === 0,
+    },
+    { id: 'new', label: 'NOVO JOGO' },
     { id: 'settings', label: 'CONFIGURAÇÕES' },
     { id: 'crew', label: 'TRIPULAÇÃO CO-OP' },
     { id: 'controls', label: 'CONTROLES' },
@@ -212,6 +245,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     const difficulty = detectDifficultyPreset(modularDifficulty);
     persistStartSettings(modularDifficulty, dayCycleMinutes);
     onStart({
+      saveName: saveName.trim() || undefined,
       playerName: playerName.trim() || 'Explorador',
       roomCode: roomCode.trim().toUpperCase() || 'ALPHA-01',
       online,
@@ -223,18 +257,54 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     });
   };
 
-  const handleContinue = () => {
-    if (!savedExpedition) return;
+  const handleContinue = (saveId?: string) => {
+    const targetId = saveId || savedExpedition?.id;
+    if (!targetId) return;
     onContinue({
+      saveId: targetId,
       online,
       roomCode: roomCode.trim().toUpperCase() || 'ALPHA-01',
     });
   };
 
+  const handleDeleteSave = async (id: string) => {
+    const updated = await deleteSaveSlot(id);
+    setSavedGames(updated);
+    setConfirmDeleteId(null);
+    if (renamingId === id) setRenamingId(null);
+    if (updated.length === 0) {
+      setSelectedMenu('new');
+      if (activePanel === 'saves') setActivePanel('none');
+    }
+  };
+
+  const handleDuplicateSave = async (id: string) => {
+    const updated = await duplicateSaveSlot(id);
+    if (updated) setSavedGames(updated);
+  };
+
+  const handleConfirmRename = async (id: string) => {
+    const clean = renameDraft.trim();
+    if (clean) {
+      const updated = await renameSaveSlot(id, clean);
+      setSavedGames(updated);
+    }
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
   const activateMenuItem = (id: MenuItemId) => {
     setSelectedMenu(id);
-    if (id === 'load') {
-      if (savedExpedition) handleContinue();
+    if (id === 'continue') {
+      if (savedExpedition) handleContinue(savedExpedition.id);
+      return;
+    }
+    if (id === 'saves') {
+      if (savedGames.length > 0) {
+        setConfirmDeleteId(null);
+        setRenamingId(null);
+        setActivePanel((prev) => (prev === 'saves' ? 'none' : 'saves'));
+      }
       return;
     }
     if (id === 'new') {
@@ -540,10 +610,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="mt-3 pt-2 border-t border-slate-700/60 text-[10.5px] text-slate-400 font-mono-num truncate">
             {savedExpedition ? (
               <span>
-                Save: {savedExpedition.playerName} · {PLANETS[savedExpedition.planetId]?.name.split(' ')[0]} · Nv.{savedExpedition.playerLevel}
+                {savedGames.length} {savedGames.length === 1 ? 'save' : 'saves'} · Último: {savedExpedition.name}
               </span>
             ) : (
-              <span>Auto-save ativo · Modo Solo e Co-op</span>
+              <span>Auto-save ativo · Saves ilimitados · Solo e Co-op</span>
             )}
           </div>
         </div>
@@ -558,6 +628,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {menuItems.map((item) => {
             const isSelected = selectedMenu === item.id;
             const isActiveDrawer =
+              (item.id === 'saves' && activePanel === 'saves') ||
               (item.id === 'new' && activePanel === 'new') ||
               (item.id === 'settings' && activePanel === 'settings') ||
               (item.id === 'crew' && activePanel === 'crew') ||
@@ -586,7 +657,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 }`}
               >
                 <span>{item.label}</span>
-                {item.id === 'load' && savedExpedition && (
+                {item.id === 'continue' && savedExpedition && (
                   <span
                     className={`font-mono-num text-[10px] tracking-normal ${
                       isSelected ? 'text-slate-700' : 'text-sky-300'
@@ -595,18 +666,39 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     {formatSavedDateTime(savedExpedition.savedAt)}
                   </span>
                 )}
+                {item.id === 'saves' && savedGames.length > 0 && (
+                  <span
+                    className={`font-mono-num text-[10px] tracking-normal px-1.5 py-0.5 ${
+                      isSelected
+                        ? 'bg-slate-900/15 text-slate-900'
+                        : 'bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    {savedGames.length}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
         {/* Quiet auto-save summary anchored absolutely below menu so hovering CONTINUAR never shifts menu layout */}
-        {savedExpedition && selectedMenu === 'load' && activePanel === 'none' && (
+        {savedExpedition && selectedMenu === 'continue' && activePanel === 'none' && (
           <div className="absolute top-full left-0 right-0 mt-2.5 px-3 py-2 bg-[#0a101d]/92 border border-slate-700/70 text-[11px] text-slate-300 space-y-0.5 pointer-events-none shadow-xl">
-            <div className="font-semibold text-white truncate">{savedExpedition.playerName}</div>
-            <div className="font-mono-num text-[10px] text-sky-300 truncate">
-              {PLANETS[savedExpedition.planetId]?.name} · Nv.{savedExpedition.playerLevel} · {savedExpedition.credits} CR
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-white truncate">{savedExpedition.name}</span>
+              <span className="font-mono-num text-[10px] text-amber-300 shrink-0">
+                {DIFFICULTY_SETTINGS[savedExpedition.difficulty]?.label ?? 'Normal'}
+              </span>
             </div>
+            <div className="font-mono-num text-[10px] text-sky-300 truncate">
+              {savedExpedition.planetName || PLANETS[savedExpedition.planetId]?.name || savedExpedition.planetId} · Nv.{savedExpedition.playerLevel} · {savedExpedition.credits} CR
+            </div>
+            {savedExpedition.modularDifficulty?.permadeath && (
+              <div className="font-mono-num text-[10px] font-semibold text-rose-400">
+                Morte Permanente ativa
+              </div>
+            )}
             {savedExpedition.galaxySeed && (
               <div className="font-mono-num text-[10px] text-slate-400 truncate">
                 Seed: {savedExpedition.galaxySeed}
@@ -621,11 +713,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <div className="absolute inset-y-0 left-6 right-6 sm:left-[296px] lg:left-[332px] sm:right-10 z-30 flex items-center justify-center sm:justify-start pointer-events-none">
           <div
             className={`pointer-events-auto w-full ${
-              activePanel === 'new' || activePanel === 'settings' ? 'max-w-lg' : 'max-w-md'
+              activePanel === 'new' || activePanel === 'saves' || activePanel === 'settings'
+                ? 'max-w-lg'
+                : 'max-w-md'
             } max-h-[86vh] overflow-y-auto bg-[#070b15]/95 border border-slate-600/60 shadow-2xl p-5 space-y-4`}
           >
             <div className="flex items-center justify-between border-b border-slate-700/70 pb-3">
-              <h3 className="font-display font-bold text-sm tracking-[0.16em] text-white uppercase">
+              <h3 className="font-display font-bold text-sm tracking-[0.16em] text-white uppercase flex items-center gap-2">
+                {activePanel === 'saves' && (
+                  <>
+                    <FolderOpen className="w-4 h-4 text-sky-400" />
+                    Jogos Salvos ({savedGames.length})
+                  </>
+                )}
                 {activePanel === 'new' && 'Nova Expedição'}
                 {activePanel === 'settings' && 'Configurações'}
                 {activePanel === 'crew' && 'Tripulação & Co-op'}
@@ -641,20 +741,232 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             </div>
 
+            {activePanel === 'saves' && (
+              <div className="space-y-3">
+                {savedGames.length >= 5 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={saveSearch}
+                      onChange={(e) => setSaveSearch(e.target.value)}
+                      placeholder="Filtrar por nome, astronauta, planeta ou seed..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0d1424] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-2 max-h-[56vh] overflow-y-auto pr-0.5">
+                  {savedGames
+                    .filter((s) => {
+                      const q = saveSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const planetLabel = (s.planetName || PLANETS[s.planetId]?.name || s.planetId).toLowerCase();
+                      return (
+                        s.name.toLowerCase().includes(q) ||
+                        s.playerName.toLowerCase().includes(q) ||
+                        planetLabel.includes(q) ||
+                        (s.galaxySeed || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((save) => {
+                      const isPermadeath = Boolean(save.modularDifficulty?.permadeath);
+                      const isRenaming = renamingId === save.id;
+                      const isConfirmingDelete = confirmDeleteId === save.id;
+                      const planetLabel = save.planetName || PLANETS[save.planetId]?.name || save.planetId;
+
+                      return (
+                        <div
+                          key={save.id}
+                          className={`border p-3 space-y-2 transition-colors ${
+                            isPermadeath
+                              ? 'border-rose-500/45 bg-[#110c17]'
+                              : 'border-slate-700/80 bg-[#0b1221]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              {isRenaming ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    maxLength={36}
+                                    autoFocus
+                                    value={renameDraft}
+                                    onChange={(e) => setRenameDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') void handleConfirmRename(save.id);
+                                      if (e.key === 'Escape') setRenamingId(null);
+                                    }}
+                                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-[#060a14] border border-sky-400 text-white focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleConfirmRename(save.id)}
+                                    title="Salvar nome"
+                                    className="p-1.5 bg-sky-500 text-slate-950 hover:bg-sky-400 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRenamingId(null)}
+                                    title="Cancelar"
+                                    className="p-1.5 bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="font-display font-bold text-xs text-white truncate">
+                                  {save.name}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold border border-slate-700 bg-slate-900/90 text-slate-300">
+                                {save.gameMode === 'creative' ? 'Criativo' : 'Sobrevivência'}
+                              </span>
+                              {save.gameMode === 'survival' && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold border border-amber-500/40 bg-amber-950/40 text-amber-300">
+                                  {DIFFICULTY_SETTINGS[save.difficulty]?.label ?? 'Normal'}
+                                </span>
+                              )}
+                              {isPermadeath && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold border border-rose-500/50 bg-rose-950/60 text-rose-300 inline-flex items-center gap-1">
+                                  <Skull className="w-2.5 h-2.5" />
+                                  Morte Perm.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="text-[10.5px] font-mono-num text-slate-300 space-y-0.5">
+                            <div className="text-sky-300 truncate">
+                              {save.playerName} · {planetLabel} · Nv.{save.playerLevel} · {save.credits} CR
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-slate-400">
+                              <span className="truncate">Seed: {save.galaxySeed || 'ASTROVOX-CLASSICO'}</span>
+                              <span className="shrink-0">{formatSavedDateTime(save.savedAt)}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                            <button
+                              type="button"
+                              onClick={() => handleContinue(save.id)}
+                              className="px-3 py-1.5 bg-[#f1f5f9] hover:bg-white text-[#050811] font-display font-bold text-[11px] tracking-[0.12em] uppercase inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              Carregar
+                            </button>
+
+                            <div className="flex items-center gap-1">
+                              {isConfirmingDelete ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteSave(save.id)}
+                                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                                  >
+                                    Confirmar exclusão
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10.5px] font-semibold cursor-pointer"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    title="Renomear save"
+                                    onClick={() => {
+                                      setConfirmDeleteId(null);
+                                      setRenamingId(save.id);
+                                      setRenameDraft(save.name);
+                                    }}
+                                    className="p-1.5 border border-slate-700/80 bg-[#0d1424] hover:border-slate-500 text-slate-300 hover:text-white cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  {!isPermadeath && (
+                                    <button
+                                      type="button"
+                                      title="Duplicar save"
+                                      onClick={() => void handleDuplicateSave(save.id)}
+                                      className="p-1.5 border border-slate-700/80 bg-[#0d1424] hover:border-sky-400/70 text-slate-300 hover:text-sky-200 cursor-pointer"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Excluir save"
+                                    onClick={() => {
+                                      setRenamingId(null);
+                                      setConfirmDeleteId(save.id);
+                                    }}
+                                    className="p-1.5 border border-slate-700/80 bg-[#0d1424] hover:border-rose-500/70 text-slate-400 hover:text-rose-300 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMenu('new');
+                    setActivePanel('new');
+                  }}
+                  className="w-full py-2 px-4 bg-[#11192b] hover:bg-[#192540] border border-sky-400/50 text-sky-200 font-display font-semibold text-xs tracking-[0.12em] uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Criar Nova Expedição
+                </button>
+              </div>
+            )}
+
             {activePanel === 'new' && (
               <div className="space-y-3.5">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                    Nome do Astronauta
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={18}
-                    value={playerName}
-                    onChange={(e) => setPlayerName(e.target.value)}
-                    placeholder="Ex: Comandante Luna"
-                    className="w-full px-3 py-2 text-sm bg-[#0d1424] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Nome do Save
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={36}
+                      value={saveName}
+                      onChange={(e) => setSaveName(e.target.value)}
+                      placeholder="Ex: Base Kepler, Hardcore 1"
+                      className="w-full px-3 py-2 text-sm bg-[#0d1424] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Nome do Astronauta
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={18}
+                      value={playerName}
+                      onChange={(e) => setPlayerName(e.target.value)}
+                      placeholder="Ex: Comandante Luna"
+                      className="w-full px-3 py-2 text-sm bg-[#0d1424] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -777,14 +1089,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     {gameMode === 'creative' ? 'Iniciar Modo Criativo' : 'Iniciar Sobrevivência'}
                   </button>
 
-                  {savedExpedition && (
+                  {savedGames.length > 0 && (
                     <button
                       type="button"
-                      onClick={handleContinue}
+                      onClick={() => {
+                        if (savedGames.length > 1) {
+                          setSelectedMenu('saves');
+                          setActivePanel('saves');
+                        } else if (savedExpedition) {
+                          handleContinue(savedExpedition.id);
+                        }
+                      }}
                       className="w-full py-2 px-4 bg-[#11192b] hover:bg-[#192540] border border-sky-400/50 text-sky-200 font-display font-semibold text-xs tracking-[0.12em] uppercase flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Continuar Expedição Salva
+                      {savedGames.length > 1 ? (
+                        <>
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          Ver Jogos Salvos ({savedGames.length})
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Continuar: {savedExpedition?.name}
+                        </>
+                      )}
                     </button>
                   )}
                 </div>
@@ -822,6 +1150,52 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         {QUALITY_SETTINGS[q].label}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                      {isFullscreen ? (
+                        <Minimize2 className="w-3.5 h-3.5 text-sky-400" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+                      )}
+                      Modo de Tela
+                    </span>
+                    <span className="text-[11px] font-mono-num text-slate-400">
+                      {isFullscreen ? 'Tela Inteira (F11)' : 'Janela (F11)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isFullscreen) void toggleFullscreen();
+                      }}
+                      className={`py-2 px-2 text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                        !isFullscreen
+                          ? 'bg-[#f1f5f9] text-[#050811] border-white'
+                          : 'bg-[#0d1424] text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      Janela
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isFullscreen) void toggleFullscreen();
+                      }}
+                      className={`py-2 px-2 text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                        isFullscreen
+                          ? 'bg-[#f1f5f9] text-[#050811] border-white'
+                          : 'bg-[#0d1424] text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Tela Inteira
+                    </button>
                   </div>
                 </div>
 
