@@ -842,6 +842,7 @@ export default function App() {
           hud={hud}
           onLoadFuel={(kind) => engineRef.current?.loadPowerFuel(kind)}
           onRunElectrolyzer={(output) => engineRef.current?.runElectrolyzer(output)}
+          onToggleSignalGroup={(target, group) => engineRef.current?.toggleSignalGroup(target, group)}
           onOpenCraft={() => setActiveModal('craft')}
           onClose={closeModal}
         />
@@ -864,6 +865,7 @@ export default function App() {
           onRefuelJump={() => engineRef.current?.refuelShipJump()}
           onTransferToShip={(blockId, amount) => engineRef.current?.transferToShipCargo(blockId, amount)}
           onTransferFromShip={(blockId, amount) => engineRef.current?.transferFromShipCargo(blockId, amount)}
+          onToggleSignalGroup={(group) => engineRef.current?.toggleSignalGroup('ship', group)}
           onOpenCraft={() => setActiveModal('craft')}
           onOpenMap={() => setActiveModal('map')}
           onClose={closeModal}

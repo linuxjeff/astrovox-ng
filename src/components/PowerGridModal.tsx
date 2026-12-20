@@ -11,12 +11,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BlockId, HudSnapshot } from '../game/types';
+import { BlockId, HudSnapshot, SignalGroupId } from '../game/types';
+import { EngineeringTelemetryPanel } from './EngineeringTelemetryPanel';
 
 interface PowerGridModalProps {
   hud: HudSnapshot;
   onLoadFuel: (kind: 'coal' | 'uranium' | 'deuterium') => void;
   onRunElectrolyzer: (output: 'water' | 'energy_cell' | 'orbital_fuel') => void;
+  onToggleSignalGroup?: (target: 'ship' | 'base', group: SignalGroupId) => void;
   onOpenCraft: () => void;
   onClose: () => void;
 }
@@ -32,6 +34,7 @@ export const PowerGridModal: React.FC<PowerGridModalProps> = ({
   hud,
   onLoadFuel,
   onRunElectrolyzer,
+  onToggleSignalGroup,
   onOpenCraft,
   onClose,
 }) => {
@@ -229,6 +232,18 @@ export const PowerGridModal: React.FC<PowerGridModalProps> = ({
               </div>
             </div>
           </div>
+
+          {pg.gridStats && (
+            <EngineeringTelemetryPanel
+              stats={pg.gridStats}
+              compact
+              onToggleSignalGroup={
+                onToggleSignalGroup
+                  ? (group) => onToggleSignalGroup(pg.context, group)
+                  : undefined
+              }
+            />
+          )}
 
           {/* 6 Power Source Cards */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

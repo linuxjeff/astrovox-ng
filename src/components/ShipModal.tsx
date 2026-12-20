@@ -21,7 +21,9 @@ import {
   NearbyBuildableShip,
   SHIP_CLASS_SPECS,
   ShipSummaryHud,
+  SignalGroupId,
 } from '../game/types';
+import { EngineeringTelemetryPanel } from './EngineeringTelemetryPanel';
 
 interface ShipModalProps {
   activeShip: ShipSummaryHud | null;
@@ -39,6 +41,7 @@ interface ShipModalProps {
   onRefuelJump: () => void;
   onTransferToShip: (blockId: BlockIdValue, amount: number) => void;
   onTransferFromShip: (blockId: BlockIdValue, amount: number) => void;
+  onToggleSignalGroup?: (group: SignalGroupId) => void;
   onOpenCraft: () => void;
   onOpenMap: () => void;
   onClose: () => void;
@@ -60,6 +63,7 @@ export const ShipModal: React.FC<ShipModalProps> = ({
   onRefuelJump,
   onTransferToShip,
   onTransferFromShip,
+  onToggleSignalGroup,
   onOpenCraft,
   onOpenMap,
   onClose,
@@ -114,6 +118,21 @@ export const ShipModal: React.FC<ShipModalProps> = ({
                         ? ` · ${nearbyBuildableShip.reactorCount} Reator(es)`
                         : ''}
                     </p>
+                    {nearbyBuildableShip.gridStats && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono-num">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-sky-500/40 text-sky-200">
+                          CPU T{nearbyBuildableShip.gridStats.cpuTier} ({nearbyBuildableShip.gridStats.cpuUsed}/{nearbyBuildableShip.gridStats.cpuLimit} · {Math.round(nearbyBuildableShip.gridStats.efficiencyCPU * 100)}%)
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-orange-500/40 text-orange-200">
+                          Massa {(nearbyBuildableShip.gridStats.totalMassKg / 1000).toFixed(2)} t · TWR {nearbyBuildableShip.gridStats.thrustToWeightRatio.toFixed(2)}
+                        </span>
+                        {nearbyBuildableShip.gridStats.primaryBottleneck && (
+                          <span className="px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/50 text-amber-200">
+                            {nearbyBuildableShip.gridStats.primaryBottleneck}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -337,6 +356,14 @@ export const ShipModal: React.FC<ShipModalProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* Empyrion-Style Engineering Telemetry (CPU, Mass/Volume, TWR, Power & Signal Groups) */}
+                    {activeShip.gridStats && (
+                      <EngineeringTelemetryPanel
+                        stats={activeShip.gridStats}
+                        onToggleSignalGroup={onToggleSignalGroup}
+                      />
+                    )}
 
                     {/* Dual Engine Fuel Systems */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">

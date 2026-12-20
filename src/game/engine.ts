@@ -2,6 +2,19 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SpaceAudio } from './audio';
 import {
+  computeGridStats,
+  DEFAULT_SIGNAL_GROUPS,
+  getBlockEngineeringSpec,
+  GridStats,
+  GridStatsCache,
+  planetGravityToMps2,
+  shipClassToStructureClass,
+  SIGNAL_GROUP_META,
+  SignalGroupId,
+  SignalGroupState,
+  tallyVoxelBlocks,
+} from './gridSystems';
+import {
   AstronautEntity,
   CelestialSky,
   createAstronautModel,
@@ -674,6 +687,16 @@ export class AstroVoxEngine {
   private shipInteriorPrompt: ShipInteriorPrompt | null = null;
   private shipSolidLookup = new Map<string, BlockIdValue>();
   private fuelWarningCooldown = 0;
+
+  // Empyrion-style Engineering Systems (cached, event-driven, debounced cargo updates)
+  private shipGridCache = new GridStatsCache(160);
+  private baseGridCache = new GridStatsCache(250);
+  private baseSignalGroups: SignalGroupState = { ...DEFAULT_SIGNAL_GROUPS };
+  private cachedShipGridStats: GridStats | null = null;
+  private cachedBaseGridStats: GridStats | null = null;
+  private shipThrustActivity = 0;
+  private shipLiftWarningCooldown = 0;
+  private shipCombatExtenderHitCooldown = 0;
 
   // Multi-source Power & Water Grid simulation state (Solar, Wind, Hydro, Coal, Fission, Fusion)
   private coalFuelSec = 0;
@@ -1353,6 +1376,8 @@ export class AstroVoxEngine {
         if (!d.dungeonId && !d.orbitalSiteId) d.provoked = false;
       }
     }
+    this.shipGridCache.invalidate();
+    this.baseGridCache.invalidate();
     this.saveSettingsPersistence();
     this.emitHud();
   }
@@ -4733,10 +4758,14 @@ export class AstroVoxEngine {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.ship && Array.isArray(parsed.ship.blocks) && parsed.ship.blocks.length > 0) {
         this.activeShip = parsed.ship as ModularShipData;
+        if (!this.activeShip.signalGroups) {
+          this.activeShip.signalGroups = { ...DEFAULT_SIGNAL_GROUPS };
+        }
         if (Array.isArray(parsed.pos) && parsed.pos.length === 3) {
           this.shipPos.set(Number(parsed.pos[0]) || 4.5, Number(parsed.pos[1]) || 12, Number(parsed.pos[2]) || 4.5);
         }
         if (typeof parsed.yaw === 'number') this.shipYaw = parsed.yaw;
+        this.shipGridCache.invalidate();
         this.rebuildActiveShipVisual();
       }
     } catch {
@@ -4835,6 +4864,8 @@ export class AstroVoxEngine {
       jumpFuel: stash ? Math.min(spec.maxJumpFuel, stash.jumpFuel) : 0,
       maxJumpFuel: spec.maxJumpFuel,
       cargo,
+      batteryKwh: Math.max(12, this.gridBatteryKwh),
+      signalGroups: { ...DEFAULT_SIGNAL_GROUPS },
     };
 
     const centerX = (minX + maxX + 1) * 0.5;
@@ -4843,6 +4874,7 @@ export class AstroVoxEngine {
     this.shipYaw = 0;
     this.shipVel.set(0, 0, 0);
 
+    this.shipGridCache.invalidate();
     this.rebuildActiveShipVisual();
     this.saveLocalPlanetEdits();
     this.saveModularShipPersistence();
@@ -5011,12 +5043,32 @@ export class AstroVoxEngine {
     const free = Math.max(0, this.activeShip.cargoCapacity - used);
     if (free <= 0) {
       this.audio.playTierDeny();
-      this.showBanner('Porão de Carga cheio! Instale mais Módulos de Carga ou construa uma Nave Grande.');
+      this.showBanner('Porão de Carga cheio! Instale mais Módulos ou Extensores de Carga.');
       return false;
     }
-    const move = Math.min(have, amount, free);
+
+    let maxByVolume = free;
+    if (this.modularDifficulty.massVolumeEnabled) {
+      const stats = this.getActiveShipGridStats();
+      if (stats) {
+        const itemVol = Math.max(1, getBlockEngineeringSpec(blockId).cargoItemVolumeL);
+        const freeVol = Math.max(0, stats.cargoVolumeMaxL - stats.cargoVolumeUsedL);
+        maxByVolume = Math.floor(freeVol / itemVol);
+        if (maxByVolume <= 0) {
+          this.audio.playTierDeny();
+          this.showBanner(
+            `Volume de carga excedido (${stats.cargoVolumeUsedL}/${stats.cargoVolumeMaxL} L)! Instale um Extensor de Carga.`,
+          );
+          return false;
+        }
+      }
+    }
+
+    const move = Math.min(have, amount, free, maxByVolume);
+    if (move <= 0) return false;
     this.removeBlock(blockId, move);
     this.activeShip.cargo[blockId] = (this.activeShip.cargo[blockId] || 0) + move;
+    this.shipGridCache.markCargoDirty(performance.now(), true);
     this.audio.playBlockPlace();
     this.saveModularShipPersistence();
     this.emitHud();
@@ -5037,10 +5089,174 @@ export class AstroVoxEngine {
     }
     this.activeShip.cargo[blockId] = stored - actualMoved;
     if (this.activeShip.cargo[blockId] <= 0) delete this.activeShip.cargo[blockId];
+    this.shipGridCache.markCargoDirty(performance.now(), true);
     this.audio.playBlockPlace();
     this.saveModularShipPersistence();
     this.emitHud();
     return true;
+  }
+
+  private getShipSignalGroups(): SignalGroupState {
+    if (!this.activeShip) return { ...DEFAULT_SIGNAL_GROUPS };
+    if (!this.activeShip.signalGroups) {
+      this.activeShip.signalGroups = { ...DEFAULT_SIGNAL_GROUPS };
+    }
+    return this.activeShip.signalGroups;
+  }
+
+  /** Toggle a Signal Group switch on the active Ship (HV/SV/CV) or Base (BA) to save power/CPU */
+  public toggleSignalGroup(target: 'ship' | 'base', group: SignalGroupId): boolean {
+    if (target === 'ship') {
+      if (!this.activeShip) return false;
+      const groups = this.getShipSignalGroups();
+      groups[group] = !groups[group];
+      this.shipGridCache.markStructureDirty();
+      this.saveModularShipPersistence();
+      const meta = SIGNAL_GROUP_META[group];
+      this.audio.playBlockPlace();
+      if (group === 'thrusters' && !groups.thrusters) {
+        this.showBanner('Modo Economia ativado: Propulsores desligados (consumo de motor = 0 kW).');
+      } else {
+        this.showBanner(`Grupo ${meta.shortLabel} da nave: ${groups[group] ? 'LIGADO' : 'DESLIGADO'}.`);
+      }
+      this.emitHud();
+      return groups[group];
+    }
+
+    this.baseSignalGroups[group] = !this.baseSignalGroups[group];
+    this.baseGridCache.markStructureDirty();
+    const meta = SIGNAL_GROUP_META[group];
+    this.audio.playBlockPlace();
+    this.showBanner(`Grupo ${meta.shortLabel} da base: ${this.baseSignalGroups[group] ? 'LIGADO' : 'DESLIGADO'}.`);
+    this.emitHud();
+    return this.baseSignalGroups[group];
+  }
+
+  /** Cached, event-driven calculation of GridStats for the active modular ship (HV/SV/CV) */
+  private getActiveShipGridStats(generatedPowerKwOverride?: number): GridStats | null {
+    if (!this.activeShip) {
+      this.cachedShipGridStats = null;
+      return null;
+    }
+    const isOrbit = this.playfield === 'orbit';
+    const planet = PLANETS[this.planetId];
+    const gravityMps2 = planetGravityToMps2(planet.gravity, isOrbit);
+    const signals = this.getShipSignalGroups();
+    const hasFuel = this.gameMode === 'creative' || this.activeShip.orbitalFuel > 0.05;
+
+    let generatedKw = generatedPowerKwOverride;
+    if (generatedKw === undefined) {
+      const solarCount = this.activeShip.solarCount ?? (this.activeShip.hasSolar ? 1 : 0);
+      const coalCount = this.activeShip.coalGenCount ?? 0;
+      const fissionCount = this.activeShip.fissionCount ?? 0;
+      const fusionCount = this.activeShip.fusionCount ?? 0;
+      const isCreative = this.gameMode === 'creative';
+      const sunElev = isOrbit ? 1.0 : Math.max(0, Math.sin((this.getTimeOfDay() - 0.25) * Math.PI * 2));
+      const solarFactor = this.getPlanetSolarFactor();
+      generatedKw =
+        Math.round(solarCount * 14 * (isOrbit ? 1.4 : sunElev * solarFactor)) +
+        (coalCount > 0 && (this.coalFuelSec > 0 || isCreative) ? coalCount * 48 : 0) +
+        (fissionCount > 0 && (this.uraniumFuelSec > 0 || isCreative) ? fissionCount * 140 : 0) +
+        (fusionCount > 0 && (this.deuteriumWaterSec > 0 || isCreative) ? fusionCount * 350 : 0);
+    }
+
+    const batteryKwh = this.activeShip.batteryKwh ?? this.gridBatteryKwh;
+    const thrustBucket = Math.round(this.shipThrustActivity * 4) / 4;
+    const genBucket = Math.round(generatedKw / 5) * 5;
+    const batBucket = Math.round(batteryKwh / 4) * 4;
+    const sigMask =
+      (signals.thrusters ? 1 : 0) |
+      (signals.production ? 2 : 0) |
+      (signals.lifeSupport ? 4 : 0) |
+      (signals.lights ? 8 : 0) |
+      (signals.warp ? 16 : 0);
+    const contextKey = `${this.planetId}|${isOrbit ? 1 : 0}|${genBucket}|${batBucket}|${thrustBucket}|${sigMask}|${hasFuel ? 1 : 0}|${this.modularDifficulty.cpuEnabled ? 1 : 0}|${this.modularDifficulty.cpuLimitMult}|${this.modularDifficulty.massVolumeEnabled ? 1 : 0}`;
+
+    const stats = this.shipGridCache.getOrCompute(performance.now(), contextKey, () => {
+      const blockCounts = tallyVoxelBlocks(this.activeShip!.blocks);
+      const extraMassKg =
+        Math.round(this.activeShip!.orbitalFuel * 2.5) + this.activeShip!.jumpFuel * 18;
+      return computeGridStats({
+        structureClass: shipClassToStructureClass(this.activeShip!.shipClass),
+        blockCounts,
+        damagedExtenders: this.activeShip!.damagedExtenders,
+        cargo: this.activeShip!.cargo,
+        extraCargoMassKg: extraMassKg,
+        generatedPowerKw: generatedKw!,
+        batteryKwh,
+        gravityMps2,
+        thrustActivity: this.shipThrustActivity,
+        signalGroups: signals,
+        config: {
+          cpuEnabled: this.modularDifficulty.cpuEnabled,
+          cpuLimitMult: this.modularDifficulty.cpuLimitMult,
+          massVolumeEnabled: this.modularDifficulty.massVolumeEnabled,
+        },
+        hasFuel,
+      });
+    });
+
+    this.cachedShipGridStats = stats;
+    return stats;
+  }
+
+  /** Combat damage to active ship can knock out an installed CPU Extender, triggering automatic Empyrion tier fallback */
+  private tryApplyCombatExtenderDamage(rawDamage: number) {
+    if (
+      !this.inShip ||
+      this.pilotingRemoteShipId ||
+      !this.activeShip ||
+      this.gameMode === 'creative' ||
+      !this.modularDifficulty.cpuEnabled ||
+      rawDamage < 8 ||
+      this.shipCombatExtenderHitCooldown > 0
+    ) {
+      return;
+    }
+
+    // Check if the ship has any CPU Extender voxels (prefer damaging highest tier first)
+    const tiers: Array<{ tier: 2 | 3 | 4; blockId: BlockIdValue }> = [
+      { tier: 4, blockId: BlockId.CPU_EXTENDER_T4 },
+      { tier: 3, blockId: BlockId.CPU_EXTENDER_T3 },
+      { tier: 2, blockId: BlockId.CPU_EXTENDER_T2 },
+    ];
+    let targetIdx = -1;
+    let targetTier: 2 | 3 | 4 = 2;
+    for (const t of tiers) {
+      const idx = this.activeShip.blocks.findIndex((v) => v.block === t.blockId);
+      if (idx >= 0) {
+        targetIdx = idx;
+        targetTier = t.tier;
+        break;
+      }
+    }
+    if (targetIdx < 0) return;
+
+    // 22% chance on heavy enemy hits to destroy an active CPU extender
+    if (Math.random() > 0.22) return;
+    this.shipCombatExtenderHitCooldown = 10.0;
+
+    const prevStats = this.getActiveShipGridStats();
+    const prevTier = prevStats?.cpuTier ?? 1;
+    this.activeShip.blocks.splice(targetIdx, 1);
+    if (!this.activeShip.damagedExtenders) this.activeShip.damagedExtenders = {};
+    this.activeShip.damagedExtenders[targetTier] = (this.activeShip.damagedExtenders[targetTier] ?? 0) + 1;
+
+    this.shipGridCache.markStructureDirty();
+    this.rebuildActiveShipVisual();
+    this.saveModularShipPersistence();
+    const nextStats = this.getActiveShipGridStats();
+    const nextTier = nextStats?.cpuTier ?? 1;
+    const effPct = Math.round((nextStats?.efficiencyCPU ?? 1) * 100);
+
+    this.particles.burst(this.shipPos.x, this.shipPos.y + 1.2, this.shipPos.z, '#f97316', 18);
+    this.audio.playTierDeny();
+    this.showBanner(
+      nextTier < prevTier
+        ? `Extensor de CPU T${targetTier} destruído em combate! Fallback automático: T${prevTier} → T${nextTier} (Eficiência ${effPct}%).`
+        : `Extensor de CPU T${targetTier} avariado em combate! (CPU T${nextTier} · Eficiência ${effPct}%).`,
+    );
+    this.emitHud();
   }
 
   private loadCustomBlueprints() {
@@ -9775,6 +9991,8 @@ export class AstroVoxEngine {
     }
 
     if (this.fuelWarningCooldown > 0) this.fuelWarningCooldown -= dt;
+    if (this.shipLiftWarningCooldown > 0) this.shipLiftWarningCooldown -= dt;
+    if (this.shipCombatExtenderHitCooldown > 0) this.shipCombatExtenderHitCooldown -= dt;
 
     const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
     const isHover = this.activeShip.shipClass === 'hover';
@@ -9788,19 +10006,33 @@ export class AstroVoxEngine {
     const wantsThrust = Math.abs(moveF) > 0.04 || Math.abs(moveS) > 0.04 || Math.abs(moveU) > 0.04;
     const hasOrbitalFuel = this.gameMode === 'creative' || this.activeShip.orbitalFuel > 0.05;
 
-    const turnAgility = this.activeShip.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2;
+    // Update normalized thruster activity for dynamic energy load calculation
+    const targetThrustAct = wantsThrust ? (boostInput ? 1.15 : 0.85) : !isOrbit && isAirborne ? 0.35 : 0;
+    this.shipThrustActivity = THREE.MathUtils.damp(this.shipThrustActivity, targetThrustAct, 5.0, dt);
+
+    const gridStats = this.getActiveShipGridStats();
+    const economyOff = Boolean(gridStats?.economyModeActive);
+    const effectiveHasPropulsion = hasOrbitalFuel && !economyOff && gridStats?.powerState !== 'blackout';
+    const accelMult = gridStats ? gridStats.accelMult : 1.0;
+    const climbMult = gridStats ? gridStats.climbMult : 1.0;
+    const brakingMult = gridStats ? gridStats.brakingMult : 1.0;
+    const hoverHeightMult = gridStats ? gridStats.hoverHeightMult : 1.0;
+    const canLiftOff = gridStats ? gridStats.canLiftOff : true;
+
+    const handlingFactor = Math.max(0.42, Math.min(1.15, (accelMult + brakingMult) * 0.52));
+    const turnAgility = (this.activeShip.shipClass === 'large' ? 4.8 : isHover ? 8.2 : 7.2) * handlingFactor;
     this.shipYaw = THREE.MathUtils.damp(this.shipYaw, this.yaw, turnAgility, dt);
 
-    const desiredPitch = hasOrbitalFuel
+    const desiredPitch = effectiveHasPropulsion
       ? full3D
         ? THREE.MathUtils.clamp(this.pitch, -1.22, 1.22)
-        : THREE.MathUtils.clamp(-moveF * 0.12, -0.18, 0.18)
+        : THREE.MathUtils.clamp(-moveF * 0.12 * hoverHeightMult, -0.18, 0.18)
       : 0.05;
     this.shipPitch = THREE.MathUtils.damp(this.shipPitch, desiredPitch, turnAgility, dt);
 
     const yawError = THREE.MathUtils.clamp((this.yaw - this.shipYaw) * 0.85, -1, 1);
-    const maxBank = this.activeShip.shipClass === 'large' ? 0.34 : isHover ? 0.24 : 0.56;
-    const desiredRoll = hasOrbitalFuel
+    const maxBank = (this.activeShip.shipClass === 'large' ? 0.34 : isHover ? 0.24 : 0.56) * Math.max(0.5, handlingFactor);
+    const desiredRoll = effectiveHasPropulsion
       ? THREE.MathUtils.clamp(-moveS * 0.28 + yawError * 0.42, -maxBank, maxBank)
       : 0;
     this.shipRoll = THREE.MathUtils.damp(this.shipRoll, desiredRoll, 6.2, dt);
@@ -9814,23 +10046,40 @@ export class AstroVoxEngine {
     _right.set(cosY, 0, -sinY);
 
     _vec3A.set(0, 0, 0);
-    if (hasOrbitalFuel) {
-      const targetSpeed = spec.baseSpeed * thrusterMult * (isOrbit ? 1.25 : 1.0) * boostMult;
+    if (effectiveHasPropulsion) {
+      const targetSpeed = spec.baseSpeed * thrusterMult * (isOrbit ? 1.25 : 1.0) * boostMult * accelMult;
       const strafeSpeed = targetSpeed * 0.68;
-      const climbSpeed = (this.activeShip.shipClass === 'large' ? 11.2 : 13.4) * thrusterMult * (boostInput ? 1.2 : 1.0);
+      const climbSpeed = (this.activeShip.shipClass === 'large' ? 11.2 : 13.4) * thrusterMult * (boostInput ? 1.2 : 1.0) * climbMult;
 
       _vec3A.addScaledVector(_forward, moveF * targetSpeed);
       _vec3A.addScaledVector(_right, moveS * strafeSpeed);
 
       if (isHover && !isOrbit) {
-        this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 1.35, 4.4);
+        const maxHover = 1.35 + (4.4 - 1.35) * hoverHeightMult;
+        this.hoverTargetOffset = THREE.MathUtils.clamp(this.hoverTargetOffset + moveU * 2.8 * dt, 0.9, maxHover);
         _vec3A.y = 0;
+      } else if (!isOrbit && !canLiftOff) {
+        // Hard lift-off cap under planetary gravity when TWR < 1.0 (Empyrion mass/thrust rule)
+        _vec3A.y = isAirborne ? -3.4 : Math.min(0, _vec3A.y);
+        if ((moveU > 0.1 || _forward.y * moveF > 0.15) && this.shipLiftWarningCooldown <= 0) {
+          this.shipLiftWarningCooldown = 4.2;
+          this.audio.playTierDeny();
+          this.showBanner(
+            `Empuxo vertical insuficiente (TWR ${gridStats?.thrustToWeightRatio.toFixed(2)} em ${gridStats?.gravityG.toFixed(2)}g)! Alivie carga ou adicione propulsores.`,
+          );
+        }
       } else {
         _vec3A.y += moveU * climbSpeed;
       }
 
       if (this.gameMode !== 'creative' && (wantsThrust || (!isOrbit && isAirborne))) {
-        const burnMult = (wantsThrust ? (moveU > 0 || _vec3A.y > 2.5 ? 1.2 : 1.0) : isOrbit ? 0.08 : 0.2) * (boostInput && wantsThrust ? 1.25 : 1.0);
+        const gravBurnMult = isOrbit ? 0.85 : 0.78 + (gridStats?.gravityG ?? 0.66) * 0.42;
+        const cpuBurnPenalty = gridStats ? 1 / Math.max(0.5, gridStats.efficiencyCPU) : 1.0;
+        const burnMult =
+          (wantsThrust ? (moveU > 0 || _vec3A.y > 2.5 ? 1.2 : 1.0) : isOrbit ? 0.08 : 0.2) *
+          (boostInput && wantsThrust ? 1.25 : 1.0) *
+          gravBurnMult *
+          cpuBurnPenalty;
         const hasFusionDrive = (this.activeShip.fusionCount ?? 0) > 0 && this.deuteriumWaterSec > 0;
         const hasFissionDrive = (this.activeShip.fissionCount ?? 0) > 0 && this.uraniumFuelSec > 0;
         const reactorEconomy = hasFusionDrive ? 0.55 : hasFissionDrive ? 0.75 : 1.0;
@@ -9844,11 +10093,18 @@ export class AstroVoxEngine {
       if (wantsThrust && this.fuelWarningCooldown <= 0) {
         this.fuelWarningCooldown = 4.5;
         this.audio.playTierDeny();
-        this.showBanner('Combustível Orbital esgotado! Pressione B para abastecer o Motor Comum.');
+        if (economyOff) {
+          this.showBanner('Propulsores em Modo Economia! Reative em [B] → Grupos de Sinal para voar.');
+        } else if (gridStats?.powerState === 'blackout') {
+          this.showBanner('Nave sem energia (Blackout)! Abasteça reatores ou desligue subsistemas em [B].');
+        } else {
+          this.showBanner('Combustível Orbital esgotado! Pressione B para abastecer o Motor Comum.');
+        }
       }
     }
 
-    const dampRate = this.activeShip.shipClass === 'large' ? 3.2 : isHover ? 6.2 : 4.8;
+    const baseDampRate = this.activeShip.shipClass === 'large' ? 3.2 : isHover ? 6.2 : 4.8;
+    const dampRate = Math.max(1.2, baseDampRate * brakingMult);
     this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, _vec3A.x, dampRate, dt);
     this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, _vec3A.y, dampRate, dt);
     this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, _vec3A.z, dampRate, dt);
@@ -9887,8 +10143,10 @@ export class AstroVoxEngine {
       this.shipPos.z = nextZ;
 
       if (isHover) {
-        const desiredHoverY = hasOrbitalFuel ? nextGroundY + this.hoverTargetOffset : nextGroundY;
-        this.shipPos.y = Math.max(nextGroundY, THREE.MathUtils.damp(this.shipPos.y, desiredHoverY, 6.5, dt));
+        const desiredHoverY = effectiveHasPropulsion
+          ? nextGroundY + Math.max(0.45, this.hoverTargetOffset * hoverHeightMult)
+          : nextGroundY;
+        this.shipPos.y = Math.max(nextGroundY, THREE.MathUtils.damp(this.shipPos.y, desiredHoverY, 6.5 * Math.max(0.45, hoverHeightMult), dt));
       } else {
         const clampedY = THREE.MathUtils.clamp(nextY, 4, 110);
         if (clampedY <= nextGroundY + 0.05) {
@@ -9916,9 +10174,9 @@ export class AstroVoxEngine {
     this.modularShipMesh.group.rotation.x = touchingGround ? Math.max(0, this.shipPitch * 0.25) : this.shipPitch;
     this.modularShipMesh.group.rotation.z = touchingGround ? this.shipRoll * 0.25 : this.shipRoll;
 
-    const thrust = hasOrbitalFuel ? Math.min(1, this.shipVel.length() / Math.max(10, spec.baseSpeed)) : 0;
-    const thrustActive = hasOrbitalFuel && (wantsThrust || isAirborne);
-    this.audio.setThrustIntensity(hasOrbitalFuel ? 0.2 + thrust * 0.78 : 0, true);
+    const thrust = effectiveHasPropulsion ? Math.min(1, this.shipVel.length() / Math.max(10, spec.baseSpeed)) : 0;
+    const thrustActive = effectiveHasPropulsion && (wantsThrust || isAirborne);
+    this.audio.setThrustIntensity(effectiveHasPropulsion ? 0.2 + thrust * 0.78 : 0, true);
     for (const g of this.modularShipMesh.thrusterGlows) {
       g.visible = thrustActive;
       g.scale.set(1, (0.65 + thrust * 1.45) * (boostInput && wantsThrust ? 1.25 : 1), 1);
@@ -11046,6 +11304,7 @@ export class AstroVoxEngine {
     if (this.phase !== 'playing' || this.gameMode === 'creative') return;
     if (isEnemyDamage) {
       this.combatDangerTimer = Math.max(this.combatDangerTimer, 12.0);
+      this.tryApplyCombatExtenderDamage(amount);
     }
     const sbSurv = this.getActiveSkillBonuses();
     const armor = this.getArmorBonuses();
@@ -12348,16 +12607,13 @@ export class AstroVoxEngine {
     let fusionReactorsCount = 0;
     let windRawKw = 0;
     let demandKw = 0;
+    const baseBlockCounts: Record<number, number> = {};
 
     if (isShipCtx && this.activeShip) {
       solarPanelsCount = this.activeShip.solarCount ?? (this.activeShip.hasSolar ? 1 : 0);
       coalGensCount = this.activeShip.coalGenCount ?? 0;
       fissionReactorsCount = this.activeShip.fissionCount ?? 0;
       fusionReactorsCount = this.activeShip.fusionCount ?? 0;
-      if (this.activeShip.hasO2Gen) demandKw += 6;
-      if (this.activeShip.hasHydroponics) demandKw += 8;
-      if (this.activeShip.hasCraftingBench) demandKw += 4;
-      demandKw += this.activeShip.thrusterCount * 2;
     } else if (!isOrbit) {
       const scanRadiusSq = 38 * 38;
       const inRange = (key: string): [number, number, number] | null => {
@@ -12367,14 +12623,21 @@ export class AstroVoxEngine {
         const dz = bz + 0.5 - this.playerPos.z;
         return dx * dx + dy * dy + dz * dz <= scanRadiusSq ? [bx, by, bz] : null;
       };
+      const addBaseCount = (blockId: number, n = 1) => {
+        if (n > 0) baseBlockCounts[blockId] = (baseBlockCounts[blockId] || 0) + n;
+      };
 
       for (const k of this.world.solarPanels) {
-        if (inRange(k)) solarPanelsCount++;
+        if (inRange(k)) {
+          solarPanelsCount++;
+          addBaseCount(BlockId.SOLAR_PANEL);
+        }
       }
       for (const k of this.world.windTurbines) {
         const pos = inRange(k);
         if (!pos) continue;
         windTurbinesCount++;
+        addBaseCount(BlockId.WIND_TURBINE);
         const openSky = !this.world.isSolidAt(pos[0], pos[1] + 1, pos[2]) && !this.world.isSolidAt(pos[0], pos[1] + 2, pos[2]);
         if (openSky) {
           const altBonus = Math.min(1.8, 0.85 + Math.max(0, pos[1] - 10) * 0.05);
@@ -12385,30 +12648,67 @@ export class AstroVoxEngine {
         const pos = inRange(k);
         if (!pos) continue;
         waterPumpsCount++;
+        addBaseCount(BlockId.WATER_PUMP);
         if (this.world.isWaterNearBlock(pos[0], pos[1], pos[2], 3)) {
           activeWaterPumps++;
         }
       }
       for (const k of this.world.coalGenerators) {
-        if (inRange(k)) coalGensCount++;
+        if (inRange(k)) {
+          coalGensCount++;
+          addBaseCount(BlockId.COAL_GENERATOR);
+        }
       }
       for (const k of this.world.fissionReactors) {
-        if (inRange(k)) fissionReactorsCount++;
+        if (inRange(k)) {
+          fissionReactorsCount++;
+          addBaseCount(BlockId.FISSION_REACTOR);
+        }
       }
       for (const k of this.world.fusionReactors) {
-        if (inRange(k)) fusionReactorsCount++;
+        if (inRange(k)) {
+          fusionReactorsCount++;
+          addBaseCount(BlockId.FUSION_REACTOR);
+        }
       }
       for (const k of this.world.o2Generators) {
-        if (inRange(k)) demandKw += 6;
+        if (inRange(k)) addBaseCount(BlockId.O2_GENERATOR);
       }
       for (const k of this.world.hydroponics) {
-        if (inRange(k)) demandKw += 8;
+        if (inRange(k)) addBaseCount(BlockId.HYDROPONICS);
       }
       for (const k of this.world.lamps) {
-        if (inRange(k)) demandKw += 2;
+        if (inRange(k)) addBaseCount(BlockId.BASE_LAMP);
       }
       for (const k of this.world.craftingBenches) {
-        if (inRange(k)) demandKw += 4;
+        if (inRange(k)) addBaseCount(BlockId.CRAFTING_BENCH);
+      }
+      for (const k of this.world.storageCrates) {
+        if (inRange(k)) addBaseCount(BlockId.STORAGE_CRATE);
+      }
+      for (const k of this.world.cpuExtendersT2) {
+        if (inRange(k)) addBaseCount(BlockId.CPU_EXTENDER_T2);
+      }
+      for (const k of this.world.cpuExtendersT3) {
+        if (inRange(k)) addBaseCount(BlockId.CPU_EXTENDER_T3);
+      }
+      for (const k of this.world.cpuExtendersT4) {
+        if (inRange(k)) addBaseCount(BlockId.CPU_EXTENDER_T4);
+      }
+      for (const k of this.world.powerCapacitors) {
+        if (inRange(k)) addBaseCount(BlockId.POWER_CAPACITOR);
+      }
+      for (const k of this.world.cargoExtenders) {
+        if (inRange(k)) addBaseCount(BlockId.CARGO_EXTENDER);
+      }
+      for (const k of this.world.artisanKegs) {
+        if (inRange(k)) addBaseCount(BlockId.ARTISAN_KEG);
+      }
+      for (const k of this.world.sprinklers) {
+        if (inRange(k)) addBaseCount(BlockId.SPRINKLER);
+      }
+      for (const k of this.world.iridiumSprinklers) {
+        if (inRange(k)) addBaseCount(BlockId.IRIDIUM_SPRINKLER);
       }
     }
 
@@ -12451,21 +12751,61 @@ export class AstroVoxEngine {
 
     const stvPowerMult = ecoBonuses.sindicatoPowerMult;
     const rawTotalGenKw = solarKw + windKw + hydroKw + coalKw + fissionKw + fusionKw;
-    const totalGenerationKw = Math.round(rawTotalGenKw * stvPowerMult);
-    const netKw = totalGenerationKw - demandKw;
-    const maxBatteryKwh =
-      100 +
-      solarPanelsCount * 15 +
-      windTurbinesCount * 15 +
-      waterPumpsCount * 20 +
-      (coalGensCount + fissionReactorsCount + fusionReactorsCount) * 60;
+    const externalGenKw = Math.round(rawTotalGenKw * stvPowerMult);
 
+    // Evaluate full Empyrion GridStats (CPU, Capacitors, Signal Groups, Redline/Blackout) for Ship or Base
+    let activeGridStats: GridStats | undefined;
+    if (isShipCtx && this.activeShip) {
+      activeGridStats = this.getActiveShipGridStats(externalGenKw) ?? undefined;
+    } else if (!isOrbit) {
+      const sig = this.baseSignalGroups;
+      const baseKey = `BA|${this.planetId}|${Object.entries(baseBlockCounts)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(',')}|${Math.round(externalGenKw / 5)}|${Math.round(this.gridBatteryKwh / 5)}|${sig.production ? 1 : 0}${sig.lifeSupport ? 1 : 0}${sig.lights ? 1 : 0}|${this.modularDifficulty.cpuEnabled ? 1 : 0}|${this.modularDifficulty.cpuLimitMult}`;
+      activeGridStats = this.baseGridCache.getOrCompute(performance.now(), baseKey, () =>
+        computeGridStats({
+          structureClass: 'BA',
+          blockCounts: baseBlockCounts,
+          generatedPowerKw: externalGenKw,
+          batteryKwh: this.gridBatteryKwh,
+          gravityMps2: planetGravityToMps2(PLANETS[this.planetId].gravity, false),
+          signalGroups: this.baseSignalGroups,
+          config: {
+            cpuEnabled: this.modularDifficulty.cpuEnabled,
+            cpuLimitMult: this.modularDifficulty.cpuLimitMult,
+            massVolumeEnabled: this.modularDifficulty.massVolumeEnabled,
+          },
+        }),
+      );
+      this.cachedBaseGridStats = activeGridStats;
+    }
+
+    const totalGenerationKw = activeGridStats ? activeGridStats.powerCapacityKw : externalGenKw;
+    demandKw = activeGridStats ? activeGridStats.powerDemandKw : demandKw;
+    const netKw = totalGenerationKw - demandKw;
+    const maxBatteryKwh = Math.max(
+      100,
+      activeGridStats ? Math.round(activeGridStats.maxBatteryKwh) : 100,
+    );
+
+    const activeBattery = isShipCtx && this.activeShip
+      ? (this.activeShip.batteryKwh ?? this.gridBatteryKwh)
+      : this.gridBatteryKwh;
+
+    let nextBattery = activeBattery;
     if (isCreative) {
-      this.gridBatteryKwh = maxBatteryKwh;
+      nextBattery = maxBatteryKwh;
     } else if (netKw >= 0) {
-      this.gridBatteryKwh = Math.min(maxBatteryKwh, this.gridBatteryKwh + netKw * dt * 0.14);
+      nextBattery = Math.min(maxBatteryKwh, activeBattery + netKw * dt * 0.14);
     } else {
-      this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh + netKw * dt * 0.12);
+      const drainKw = activeGridStats ? activeGridStats.capacitorDischargeKw || Math.abs(netKw) : Math.abs(netKw);
+      nextBattery = Math.max(0, activeBattery - drainKw * dt * 0.12);
+    }
+
+    if (isShipCtx && this.activeShip) {
+      this.activeShip.batteryKwh = nextBattery;
+    } else {
+      this.gridBatteryKwh = nextBattery;
     }
 
     this.powerGridSnapshot = {
@@ -12479,7 +12819,7 @@ export class AstroVoxEngine {
       totalGenerationKw,
       totalDemandKw: demandKw,
       netKw,
-      batteryKwh: Math.round(this.gridBatteryKwh),
+      batteryKwh: Math.round(nextBattery),
       maxBatteryKwh,
       waterSupplyActive,
       waterPumpsCount,
@@ -12497,6 +12837,7 @@ export class AstroVoxEngine {
       fusionIgnited,
       windSpeedPct,
       sunEfficiencyPct,
+      gridStats: activeGridStats,
     };
   }
 
@@ -12573,10 +12914,36 @@ export class AstroVoxEngine {
         this.playerPos.z,
         9.0,
       );
+      if (this.nearbyBuildableShip) {
+        const scanned = this.world.scanModularShipFromCore(
+          this.nearbyBuildableShip.coreX,
+          this.nearbyBuildableShip.coreY,
+          this.nearbyBuildableShip.coreZ,
+        );
+        if (scanned) {
+          this.nearbyBuildableShip.gridStats = computeGridStats({
+            structureClass: shipClassToStructureClass(scanned.shipClass),
+            blockCounts: tallyVoxelBlocks(scanned.voxels),
+            generatedPowerKw:
+              scanned.solarCount * 14 +
+              scanned.coalGenCount * 48 +
+              scanned.fissionCount * 140 +
+              scanned.fusionCount * 350,
+            batteryKwh: 20,
+            gravityMps2: planetGravityToMps2(PLANETS[this.planetId].gravity, this.playfield === 'orbit'),
+            config: {
+              cpuEnabled: this.modularDifficulty.cpuEnabled,
+              cpuLimitMult: this.modularDifficulty.cpuLimitMult,
+              massVolumeEnabled: this.modularDifficulty.massVolumeEnabled,
+            },
+          });
+        }
+      }
     } else {
       this.nearbyBuildableShip = null;
     }
 
+    const activeShipGridStats = this.activeShip ? this.getActiveShipGridStats() ?? undefined : undefined;
     const activeShipSummary: ShipSummaryHud | null = this.activeShip
       ? {
           shipClass: this.activeShip.shipClass,
@@ -12595,10 +12962,11 @@ export class AstroVoxEngine {
           fusionCount: this.activeShip.fusionCount ?? 0,
           interiorWalkableCount: this.activeShip.interiorWalkableCount ?? 0,
           shipPowerKw:
+            activeShipGridStats?.powerCapacityKw ??
             (this.activeShip.solarCount ?? (this.activeShip.hasSolar ? 1 : 0)) * 14 +
-            (this.activeShip.coalGenCount ?? 0) * 45 +
-            (this.activeShip.fissionCount ?? 0) * 140 +
-            (this.activeShip.fusionCount ?? 0) * 350,
+              (this.activeShip.coalGenCount ?? 0) * 45 +
+              (this.activeShip.fissionCount ?? 0) * 140 +
+              (this.activeShip.fusionCount ?? 0) * 350,
           cargoUsed: this.getShipCargoUsed(this.activeShip.cargo),
           cargoCapacity: this.activeShip.cargoCapacity,
           orbitalFuel: Math.round(this.activeShip.orbitalFuel),
@@ -12609,6 +12977,7 @@ export class AstroVoxEngine {
           canJumpInterstellar:
             this.activeShip.jumpDriveCount > 0 && SHIP_CLASS_SPECS[this.activeShip.shipClass].canJumpInterstellar,
           cargo: { ...this.activeShip.cargo },
+          gridStats: activeShipGridStats,
         }
       : null;
 

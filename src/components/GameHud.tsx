@@ -2351,6 +2351,37 @@ export const GameHud: React.FC<GameHudProps> = ({
                           <Boxes className="w-3.5 h-3.5" />
                           Carga {hud.activeShip.cargoUsed}/{hud.activeShip.cargoCapacity}
                         </span>
+                        {hud.activeShip.gridStats && (
+                          <>
+                            <span
+                              className={`font-mono-num px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                                hud.activeShip.gridStats.efficiencyCPU < 0.99
+                                  ? 'bg-amber-950/90 border-amber-500/60 text-amber-200'
+                                  : 'bg-slate-900/90 border-sky-500/40 text-sky-200'
+                              }`}
+                            >
+                              CPU T{hud.activeShip.gridStats.cpuTier} {Math.round(hud.activeShip.gridStats.efficiencyCPU * 100)}%
+                            </span>
+                            {!isOrbit && hud.activeShip.gridStats.massVolumeEnabled && (
+                              <span
+                                className={`font-mono-num px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                                  hud.activeShip.gridStats.thrustToWeightRatio < 1.0
+                                    ? 'bg-rose-950/90 border-rose-500/70 text-rose-200'
+                                    : hud.activeShip.gridStats.thrustToWeightRatio < 1.25
+                                      ? 'bg-amber-950/90 border-amber-500/60 text-amber-200'
+                                      : 'bg-slate-900/90 border-emerald-500/40 text-emerald-200'
+                                }`}
+                              >
+                                TWR {hud.activeShip.gridStats.thrustToWeightRatio.toFixed(2)}
+                              </span>
+                            )}
+                            {hud.activeShip.gridStats.primaryBottleneck && (
+                              <span className="font-mono-num px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-200 text-[10px] font-bold">
+                                {hud.activeShip.gridStats.primaryBottleneck}
+                              </span>
+                            )}
+                          </>
+                        )}
                       </>
                     )}
                     <span className="font-mono-num text-cyan-200 flex items-center gap-1">

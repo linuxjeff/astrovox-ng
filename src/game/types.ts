@@ -1,3 +1,5 @@
+import type { GridStats, SignalGroupState } from './gridSystems';
+export type { GridStats, SignalGroupId, SignalGroupState, PowerLoadState, CpuTier, StructureClass } from './gridSystems';
 import {
   buildProceduralPlanetConfig,
   buildProceduralPlanetVillage,
@@ -104,6 +106,12 @@ export interface ModularDifficultyConfig {
   deathPenalty: DeathPenaltyMode;
   wantedEnabled: boolean;
   permadeath: boolean;
+  /** Empyrion-style CPU limits & soft-cap efficiency enforcement */
+  cpuEnabled: boolean;
+  /** CPU limit multiplier (0.75 hardcore, 1.0 normal, 1.5 relaxed) */
+  cpuLimitMult: number;
+  /** Empyrion-style Mass & Volume cargo physics */
+  massVolumeEnabled: boolean;
 }
 
 export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDifficultyConfig> = {
@@ -119,6 +127,9 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     deathPenalty: 'keep',
     wantedEnabled: false,
     permadeath: false,
+    cpuEnabled: false,
+    cpuLimitMult: 1.5,
+    massVolumeEnabled: false,
   },
   balanced: {
     o2DrainMult: 1.0,
@@ -132,6 +143,9 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     deathPenalty: 'tomb_permanent',
     wantedEnabled: true,
     permadeath: false,
+    cpuEnabled: true,
+    cpuLimitMult: 1.0,
+    massVolumeEnabled: true,
   },
   hard: {
     o2DrainMult: 1.5,
@@ -145,6 +159,9 @@ export const DIFFICULTY_PRESETS: Record<'light' | 'balanced' | 'hard', ModularDi
     deathPenalty: 'tomb_timed',
     wantedEnabled: true,
     permadeath: false,
+    cpuEnabled: true,
+    cpuLimitMult: 0.75,
+    massVolumeEnabled: true,
   },
 };
 
@@ -186,6 +203,9 @@ export function normalizeModularDifficulty(
     deathPenalty: dp,
     wantedEnabled: typeof input.wantedEnabled === 'boolean' ? input.wantedEnabled : base.wantedEnabled,
     permadeath: typeof input.permadeath === 'boolean' ? input.permadeath : base.permadeath,
+    cpuEnabled: typeof input.cpuEnabled === 'boolean' ? input.cpuEnabled : base.cpuEnabled,
+    cpuLimitMult: clampNum(input.cpuLimitMult, 0.5, 3.0, base.cpuLimitMult),
+    massVolumeEnabled: typeof input.massVolumeEnabled === 'boolean' ? input.massVolumeEnabled : base.massVolumeEnabled,
   };
 }
 
@@ -204,7 +224,10 @@ export function detectDifficultyPreset(cfg: ModularDifficultyConfig): Difficulty
       Math.abs(cfg.miningSpeedMult - p.miningSpeedMult) < 0.01 &&
       Math.abs(cfg.lootMult - p.lootMult) < 0.01 &&
       cfg.deathPenalty === p.deathPenalty &&
-      cfg.wantedEnabled === p.wantedEnabled
+      cfg.wantedEnabled === p.wantedEnabled &&
+      cfg.cpuEnabled === p.cpuEnabled &&
+      Math.abs(cfg.cpuLimitMult - p.cpuLimitMult) < 0.01 &&
+      cfg.massVolumeEnabled === p.massVolumeEnabled
     ) {
       return k;
     }
@@ -805,6 +828,11 @@ export const BlockId = {
   SCARECROW: 36, // Espantalho Orbital (protege lavouras num raio de 8 blocos + qualidade)
   SHIPPING_BIN: 37, // Caixa de Expedição (venda rápida de colheitas e produtos artesanais)
   ARTISAN_KEG: 38, // Barril Artesanal (produz Vinho, Geleia, Suco, Queijo, Maionese e Tecido)
+  CPU_EXTENDER_T2: 39, // Extensor de CPU Tier 2 (1x necessário para desbloquear CPU T2)
+  CPU_EXTENDER_T3: 40, // Extensor de CPU Tier 3 (2x necessários para desbloquear CPU T3)
+  CPU_EXTENDER_T4: 41, // Extensor de CPU Tier 4 (4x necessários para desbloquear CPU T4)
+  POWER_CAPACITOR: 42, // Capacitor de Energia (+65 kWh de reserva e proteção contra Redline)
+  CARGO_EXTENDER: 43, // Extensor de Carga (+4.500 L de volume de carga + 35 slots)
 } as const;
 
 export type BlockIdValue = (typeof BlockId)[keyof typeof BlockId];
@@ -1221,6 +1249,11 @@ export const SHIP_PART_BLOCKS = new Set<number>([
   BlockId.FISSION_REACTOR,
   BlockId.FUSION_REACTOR,
   BlockId.SHIP_DOOR,
+  BlockId.CPU_EXTENDER_T2,
+  BlockId.CPU_EXTENDER_T3,
+  BlockId.CPU_EXTENDER_T4,
+  BlockId.POWER_CAPACITOR,
+  BlockId.CARGO_EXTENDER,
 ]);
 
 export interface ShipClassSpec {
@@ -1328,6 +1361,12 @@ export interface ModularShipData {
   jumpFuel: number;
   maxJumpFuel: number;
   cargo: Record<number, number>;
+  /** Optional Empyrion-style ship capacitor charge (kWh) */
+  batteryKwh?: number;
+  /** Optional signal group switches (thrusters economy, production, lifeSupport, lights, warp) */
+  signalGroups?: SignalGroupState;
+  /** Optional combat-damaged CPU extenders counter for telemetry */
+  damagedExtenders?: Partial<Record<2 | 3 | 4, number>>;
 }
 
 export interface ShipSummaryHud {
@@ -1353,6 +1392,8 @@ export interface ShipSummaryHud {
   canJumpLocal: boolean;
   canJumpInterstellar: boolean;
   cargo: Record<number, number>;
+  /** Full Empyrion-style Engineering Stats (CPU, Power/Capacitor, Mass/Volume, TWR, Bottlenecks) */
+  gridStats?: GridStats;
 }
 
 export interface NearbyBuildableShip {
@@ -1369,6 +1410,8 @@ export interface NearbyBuildableShip {
   interiorWalkableCount: number;
   reactorCount: number;
   readyToMount: boolean;
+  /** Preview engineering diagnostics before mounting */
+  gridStats?: GridStats;
 }
 
 export interface ShipInteriorPrompt {
@@ -1405,6 +1448,8 @@ export interface PowerGridHud {
   fusionIgnited: boolean;
   windSpeedPct: number;
   sunEfficiencyPct: number;
+  /** Empyrion-style engineering stats for the active Base (BA) or Ship (HV/SV/CV) */
+  gridStats?: GridStats;
 }
 
 export interface BlockDefinition {
@@ -2113,6 +2158,81 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     tiles: [37, 37, 37],
     accentColor: '#b45309',
     description: 'Interaja (E) para transformar frutas, leite, ovos e trufas em bens artesanais de até 3.5× o valor!',
+  },
+  [BlockId.CPU_EXTENDER_T2]: {
+    id: BlockId.CPU_EXTENDER_T2,
+    name: 'Extensor de CPU T2',
+    shortName: 'CPU T2',
+    solid: true,
+    transparent: false,
+    hardness: 0.75,
+    minMiningTier: 1,
+    dropId: BlockId.CPU_EXTENDER_T2,
+    dropCount: 1,
+    category: 'ship',
+    tiles: [38, 38, 38],
+    accentColor: '#38bdf8',
+    description: 'Instale 1 unidade em BA/HV/SV/CV para desbloquear CPU Tier 2 e evitar penalidade de eficiência.',
+  },
+  [BlockId.CPU_EXTENDER_T3]: {
+    id: BlockId.CPU_EXTENDER_T3,
+    name: 'Extensor de CPU T3',
+    shortName: 'CPU T3',
+    solid: true,
+    transparent: false,
+    hardness: 0.9,
+    minMiningTier: 2,
+    dropId: BlockId.CPU_EXTENDER_T3,
+    dropCount: 1,
+    category: 'ship',
+    tiles: [39, 39, 39],
+    accentColor: '#a855f7',
+    description: 'Instale 2 unidades intactas em BA/HV/SV/CV para desbloquear CPU Tier 3 de alta capacidade.',
+  },
+  [BlockId.CPU_EXTENDER_T4]: {
+    id: BlockId.CPU_EXTENDER_T4,
+    name: 'Extensor de CPU T4',
+    shortName: 'CPU T4',
+    solid: true,
+    transparent: false,
+    hardness: 1.1,
+    minMiningTier: 2,
+    dropId: BlockId.CPU_EXTENDER_T4,
+    dropCount: 1,
+    category: 'ship',
+    tiles: [40, 40, 40],
+    accentColor: '#f59e0b',
+    description: 'Instale 4 unidades intactas em BA/HV/SV/CV para desbloquear CPU Tier 4 (máxima potência de engenharia).',
+  },
+  [BlockId.POWER_CAPACITOR]: {
+    id: BlockId.POWER_CAPACITOR,
+    name: 'Capacitor de Energia',
+    shortName: 'Capacitor',
+    solid: true,
+    transparent: false,
+    hardness: 0.7,
+    minMiningTier: 1,
+    dropId: BlockId.POWER_CAPACITOR,
+    dropCount: 1,
+    category: 'base',
+    tiles: [41, 41, 41],
+    accentColor: '#22c55e',
+    description: 'Adiciona +65 kWh ao banco de capacitores de Bases e Naves, absorvendo picos de Redline e reserva solar.',
+  },
+  [BlockId.CARGO_EXTENDER]: {
+    id: BlockId.CARGO_EXTENDER,
+    name: 'Extensor de Carga',
+    shortName: 'Ext. Carga',
+    solid: true,
+    transparent: false,
+    hardness: 0.65,
+    minMiningTier: 1,
+    dropId: BlockId.CARGO_EXTENDER,
+    dropCount: 1,
+    category: 'ship',
+    tiles: [42, 42, 42],
+    accentColor: '#fb923c',
+    description: 'Expande o porão em +4.500 L de volume e +35 unidades de capacidade com baixo custo de CPU.',
   },
 };
 
@@ -4657,6 +4777,74 @@ export const RECIPES: CraftingRecipe[] = [
     requiresBench: false,
     description: 'Fermenta frutas, vegetais, leite, ovos e trufas em Vinho, Queijo, Maionese e Óleo (até 3.5× lucro)!',
   },
+  {
+    id: 'power_capacitor_craft',
+    name: 'Capacitor de Energia (+65 kWh)',
+    outputBlock: BlockId.POWER_CAPACITOR,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 3 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 3 },
+    ],
+    category: 'base',
+    requiresBench: true,
+    description: 'Armazena +65 kWh em Bases e Naves, protegendo contra sobrecarga (Redline) e quedas noturnas.',
+  },
+  {
+    id: 'cargo_extender_craft',
+    name: 'Extensor de Carga (+4.500 L)',
+    outputBlock: BlockId.CARGO_EXTENDER,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.BASE_HULL, count: 2 },
+      { block: BlockId.TITANIUM_ORE, count: 2 },
+    ],
+    category: 'ship',
+    requiresBench: true,
+    description: 'Adiciona +4.500 L de volume e +35 unidades ao porão da nave com baixo peso e CPU.',
+  },
+  {
+    id: 'cpu_extender_t2_craft',
+    name: 'Extensor de CPU T2',
+    outputBlock: BlockId.CPU_EXTENDER_T2,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 4 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 3 },
+    ],
+    category: 'ship',
+    requiresBench: true,
+    description: 'Instale 1 unidade em BA/HV/SV/CV para evoluir o limite de CPU para Tier 2.',
+  },
+  {
+    id: 'cpu_extender_t3_craft',
+    name: 'Extensor de CPU T3',
+    outputBlock: BlockId.CPU_EXTENDER_T3,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 6 },
+      { block: BlockId.GOLD_ORE, count: 3 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 4 },
+    ],
+    category: 'ship',
+    requiresBench: true,
+    description: 'Instale 2 unidades intactas em BA/HV/SV/CV para evoluir o limite de CPU para Tier 3.',
+  },
+  {
+    id: 'cpu_extender_t4_craft',
+    name: 'Extensor de CPU T4',
+    outputBlock: BlockId.CPU_EXTENDER_T4,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 8 },
+      { block: BlockId.GOLD_ORE, count: 4 },
+      { block: BlockId.URANIUM_ORE, count: 2 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 6 },
+    ],
+    category: 'ship',
+    requiresBench: true,
+    description: 'Instale 4 unidades intactas em BA/HV/SV/CV para liberar o teto máximo de CPU Tier 4.',
+  },
 
   // === EXIGE BANCADA DE FABRICAÇÃO: FERRAMENTAS E MELHORIAS ===
   {
@@ -5404,6 +5592,11 @@ export const PRODUCIBLE_BLOCK_IDS = new Set<number>([
   BlockId.SCARECROW,
   BlockId.SHIPPING_BIN,
   BlockId.ARTISAN_KEG,
+  BlockId.CPU_EXTENDER_T2,
+  BlockId.CPU_EXTENDER_T3,
+  BlockId.CPU_EXTENDER_T4,
+  BlockId.POWER_CAPACITOR,
+  BlockId.CARGO_EXTENDER,
 ]);
 
 export interface ShopOffer {

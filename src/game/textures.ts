@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BLOCK_DEFS, BlockIdValue } from './types';
 
 export const ATLAS_COLS = 4;
-export const ATLAS_ROWS = 10;
+export const ATLAS_ROWS = 12;
 export const TILE_PX = 16;
 
 function seededRand(seed: number): () => number {
@@ -718,6 +718,108 @@ function drawTile(ctx: CanvasRenderingContext2D, tileIndex: number) {
       ctx.fillRect(ox + 6, oy + 7, 4, 3);
       ctx.fillStyle = '#fde68a';
       ctx.fillRect(ox + 7, oy + 8, 2, 1);
+      break;
+    }
+    case 38: {
+      // CPU Extender T2: brushed titanium chassis + cyan neural circuit core
+      fill('#1e293b');
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      // Glowing cyan CPU die & traces
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(ox + 5, oy + 5, 6, 6);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
+      // Pins
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(ox + 7, oy + 1, 2, 2);
+      ctx.fillRect(ox + 7, oy + 13, 2, 2);
+      ctx.fillRect(ox + 1, oy + 7, 2, 2);
+      ctx.fillRect(ox + 13, oy + 7, 2, 2);
+      break;
+    }
+    case 39: {
+      // CPU Extender T3: dark alloy casing + violet quantum matrix core
+      fill('#1e1b4b');
+      ctx.fillStyle = '#312e81';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 3, oy + 3, 10, 10);
+      ctx.fillStyle = '#9333ea';
+      ctx.fillRect(ox + 4, oy + 4, 8, 8);
+      ctx.fillStyle = '#c084fc';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      ctx.fillStyle = '#f5d0fe';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
+      // Corner diagnostic nodes
+      ctx.fillStyle = '#c084fc';
+      px(2, 2, '#c084fc');
+      px(13, 2, '#c084fc');
+      px(2, 13, '#c084fc');
+      px(13, 13, '#c084fc');
+      break;
+    }
+    case 40: {
+      // CPU Extender T4: obsidian armor + gold-amber hypercore bus
+      fill('#1c1917');
+      ctx.fillStyle = '#44403c';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#0c0a09';
+      ctx.fillRect(ox + 2, oy + 2, 12, 12);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(ox + 4, oy + 4, 8, 8);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(ox + 5, oy + 5, 6, 6);
+      ctx.fillStyle = '#fef9c3';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
+      // Quad power buses
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox + 2, oy + 7, 2, 2);
+      ctx.fillRect(ox + 12, oy + 7, 2, 2);
+      ctx.fillRect(ox + 7, oy + 2, 2, 2);
+      ctx.fillRect(ox + 7, oy + 12, 2, 2);
+      break;
+    }
+    case 41: {
+      // Power Capacitor: industrial slate bank + twin emerald charge cells
+      fill('#0f172a');
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#064e3b';
+      ctx.fillRect(ox + 3, oy + 3, 4, 10);
+      ctx.fillRect(ox + 9, oy + 3, 4, 10);
+      // Glowing charge bars
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(ox + 4, oy + 4, 2, 8);
+      ctx.fillRect(ox + 10, oy + 4, 2, 8);
+      ctx.fillStyle = '#86efac';
+      ctx.fillRect(ox + 4, oy + 5, 2, 2);
+      ctx.fillRect(ox + 10, oy + 5, 2, 2);
+      // Top copper bus bar
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(ox + 3, oy + 1, 10, 2);
+      break;
+    }
+    case 42: {
+      // Cargo Extender: reinforced ribbed orange-steel logistics module
+      fill('#334155');
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(ox + 1, oy + 1, 14, 14);
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(ox + 2, oy + 3, 12, 10);
+      ctx.fillStyle = '#fb923c';
+      ctx.fillRect(ox + 3, oy + 4, 10, 2);
+      ctx.fillRect(ox + 3, oy + 7, 10, 2);
+      ctx.fillRect(ox + 3, oy + 10, 10, 2);
+      // Center lock clasp
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ox + 6, oy + 6, 4, 4);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(ox + 7, oy + 7, 2, 2);
       break;
     }
     default: {

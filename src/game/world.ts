@@ -289,6 +289,11 @@ export class VoxelWorld {
   public scarecrows = new Set<string>();
   public shippingBins = new Set<string>();
   public artisanKegs = new Set<string>();
+  public cpuExtendersT2 = new Set<string>();
+  public cpuExtendersT3 = new Set<string>();
+  public cpuExtendersT4 = new Set<string>();
+  public powerCapacitors = new Set<string>();
+  public cargoExtenders = new Set<string>();
 
   constructor(
     planetId: PlanetId,
@@ -1034,6 +1039,11 @@ export class VoxelWorld {
     this.scarecrows.delete(key);
     this.shippingBins.delete(key);
     this.artisanKegs.delete(key);
+    this.cpuExtendersT2.delete(key);
+    this.cpuExtendersT3.delete(key);
+    this.cpuExtendersT4.delete(key);
+    this.powerCapacitors.delete(key);
+    this.cargoExtenders.delete(key);
 
     if (blockId === BlockId.O2_GENERATOR) this.o2Generators.add(key);
     else if (blockId === BlockId.SOLAR_PANEL) this.solarPanels.add(key);
@@ -1058,6 +1068,11 @@ export class VoxelWorld {
     else if (blockId === BlockId.SCARECROW) this.scarecrows.add(key);
     else if (blockId === BlockId.SHIPPING_BIN) this.shippingBins.add(key);
     else if (blockId === BlockId.ARTISAN_KEG) this.artisanKegs.add(key);
+    else if (blockId === BlockId.CPU_EXTENDER_T2) this.cpuExtendersT2.add(key);
+    else if (blockId === BlockId.CPU_EXTENDER_T3) this.cpuExtendersT3.add(key);
+    else if (blockId === BlockId.CPU_EXTENDER_T4) this.cpuExtendersT4.add(key);
+    else if (blockId === BlockId.POWER_CAPACITOR) this.powerCapacitors.add(key);
+    else if (blockId === BlockId.CARGO_EXTENDER) this.cargoExtenders.add(key);
   }
 
   /** Flood-fill connected ship-compatible blocks starting from an HV Core, SV Cockpit, or CV Bridge Core */
@@ -1085,6 +1100,7 @@ export class VoxelWorld {
     let thrusterCount = 0;
     let jumpDriveCount = 0;
     let cargoPodCount = 0;
+    let cargoExtenderCount = 0;
     let hasO2Gen = false;
     let hasSolar = false;
     let hasCraftingBench = false;
@@ -1116,6 +1132,7 @@ export class VoxelWorld {
       if (blk === BlockId.SHIP_THRUSTER) thrusterCount++;
       else if (blk === BlockId.JUMP_DRIVE) jumpDriveCount++;
       else if (blk === BlockId.CARGO_POD) cargoPodCount++;
+      else if (blk === BlockId.CARGO_EXTENDER) cargoExtenderCount++;
       else if (blk === BlockId.O2_GENERATOR) hasO2Gen = true;
       else if (blk === BlockId.SOLAR_PANEL) {
         hasSolar = true;
@@ -1186,7 +1203,7 @@ export class VoxelWorld {
       }
     }
 
-    const cargoCapacity = spec.baseCargo + cargoPodCount * spec.cargoPerPod;
+    const cargoCapacity = spec.baseCargo + cargoPodCount * spec.cargoPerPod + cargoExtenderCount * 35;
     return {
       coreX,
       coreY,

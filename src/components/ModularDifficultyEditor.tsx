@@ -45,6 +45,13 @@ const RATE_OPTIONS: Array<{ val: number; label: string }> = [
   { val: 2.0, label: '2x' },
 ];
 
+const CPU_MULT_OPTIONS: Array<{ val: number; label: string }> = [
+  { val: 0.75, label: '0.75x' },
+  { val: 1.0, label: '1x' },
+  { val: 1.5, label: '1.5x' },
+  { val: 2.0, label: '2x' },
+];
+
 const AGGRESSION_OPTIONS: Array<{ val: EnemyAggressionMode; label: string }> = [
   { val: 'passive', label: 'Pacíficos' },
   { val: 'neutral', label: 'Neutros' },
@@ -359,6 +366,69 @@ export const ModularDifficultyEditor: React.FC<ModularDifficultyEditorProps> = (
                   type="button"
                   onClick={() => patch({ wantedEnabled: false })}
                   className={`${btnBase} ${btnPad} ${!value.wantedEnabled ? activeBtn : idleBtn}`}
+                >
+                  Desativado
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-slate-800/90 pt-2 space-y-1.5">
+            {/* Empyrion Engineering Rules: CPU & Mass/Volume */}
+            <div className="flex items-center justify-between gap-2">
+              <span className={`${rowText} text-sky-300 font-medium shrink-0`}>Sistema de CPU</span>
+              <div className="grid grid-cols-2 gap-1 w-[198px]">
+                <button
+                  type="button"
+                  onClick={() => patch({ cpuEnabled: true })}
+                  className={`${btnBase} ${btnPad} ${value.cpuEnabled ? activeBtn : idleBtn}`}
+                >
+                  Ativado
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patch({ cpuEnabled: false })}
+                  className={`${btnBase} ${btnPad} ${!value.cpuEnabled ? activeBtn : idleBtn}`}
+                >
+                  Desativado
+                </button>
+              </div>
+            </div>
+
+            {value.cpuEnabled && (
+              <div className="flex items-center justify-between gap-2">
+                <span className={`${rowText} text-cyan-300 font-medium shrink-0`}>Limite de CPU</span>
+                <div className="grid grid-cols-4 gap-1 w-[198px]">
+                  {CPU_MULT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => patch({ cpuLimitMult: opt.val })}
+                      className={`${btnBase} ${btnPad} font-mono-num ${
+                        numEq(value.cpuLimitMult, opt.val) ? activeBtn : idleBtn
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <span className={`${rowText} text-orange-300 font-medium shrink-0`}>Peso &amp; Volume</span>
+              <div className="grid grid-cols-2 gap-1 w-[198px]">
+                <button
+                  type="button"
+                  onClick={() => patch({ massVolumeEnabled: true })}
+                  className={`${btnBase} ${btnPad} ${value.massVolumeEnabled ? activeBtn : idleBtn}`}
+                >
+                  Ativado
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patch({ massVolumeEnabled: false })}
+                  className={`${btnBase} ${btnPad} ${!value.massVolumeEnabled ? activeBtn : idleBtn}`}
                 >
                   Desativado
                 </button>
