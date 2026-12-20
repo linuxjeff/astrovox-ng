@@ -35,6 +35,9 @@ import {
   TrendingDown,
   Maximize2,
   Minimize2,
+  AlertTriangle,
+  Zap,
+  Activity,
 } from 'lucide-react';
 import { useFullscreen } from '../hooks/useFullscreen';
 import { ARMOR_DEFS, ARMOR_SETS } from '../game/armor';
@@ -62,6 +65,8 @@ import {
   QualityPreset,
   RECIPES,
   RemotePlayerInfo,
+  RespawnEvaluationSnapshot,
+  RespawnOption,
 } from '../game/types';
 import { ModularDifficultyEditor } from './ModularDifficultyEditor';
 
@@ -1012,9 +1017,10 @@ interface PauseModalProps {
   onManualSave: () => void;
   onSaveAsNewSlot: () => void;
   onResume: () => void;
-  onRespawn: () => void;
+  onRespawn: (optionId?: string) => void;
   onReturnToTitle: () => void;
   activeSaveName: string;
+  respawnOptions?: RespawnEvaluationSnapshot | null;
 }
 
 function formatSaveTimestamp(ts: number): string {
@@ -1057,12 +1063,52 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRespawn,
   onReturnToTitle,
+  respawnOptions,
 }) => {
   const [showDifficultyRules, setShowDifficultyRules] = useState(false);
+  const [selectedRespawnId, setSelectedRespawnId] = useState<string | null>(null);
   const { isFullscreen, toggleFullscreen } = useFullscreen();
   const isGameOver = phase === 'gameover';
   const isPermadeathGameOver = isGameOver && gameMode === 'survival' && modularDifficulty.permadeath;
   const diffLabel = DIFFICULTY_SETTINGS[difficulty]?.label ?? 'Normal';
+
+  const activeRespawnId = (() => {
+    if (!respawnOptions || respawnOptions.options.length === 0) return undefined;
+    if (selectedRespawnId) {
+      const found = respawnOptions.options.find((o) => o.id === selectedRespawnId && o.available);
+      if (found) return found.id;
+    }
+    return respawnOptions.recommendedOptionId;
+  })();
+
+  const selectedRespawnOption: RespawnOption | undefined = respawnOptions?.options.find(
+    (o) => o.id === activeRespawnId,
+  );
+
+  const getRespawnStatusBadge = (opt: RespawnOption): { label: string; cls: string } => {
+    switch (opt.state) {
+      case 'bound_ready':
+        return { label: 'HOME ATIVO', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' };
+      case 'ready':
+        return { label: 'DISPONÍVEL', cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50' };
+      case 'fallback':
+        return { label: 'FALLBACK', cls: 'bg-amber-500/20 text-amber-300 border-amber-400/50' };
+      case 'unpowered':
+        return { label: 'SEM ENERGIA', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/50' };
+      case 'damaged':
+        return { label: 'DESTRUÍDA', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/50' };
+      case 'obstructed':
+        return { label: 'OBSTRUÍDA', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/50' };
+      case 'cooldown':
+        return {
+          label: `RECARGA ${opt.cooldownRemainingSec}s`,
+          cls: 'bg-amber-500/20 text-amber-300 border-amber-500/50',
+        };
+      case 'restricted':
+      default:
+        return { label: 'BLOQUEADA', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/50' };
+    }
+  };
 
   const gameOverTitle = isPermadeathGameOver
     ? 'Morte Permanente — Expedição Encerrada'
@@ -1082,7 +1128,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
     <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/75">
       <div
         className={`w-full ${
-          showDifficultyRules && !isGameOver ? 'max-w-md' : 'max-w-sm'
+          isGameOver && !isPermadeathGameOver
+            ? 'max-w-lg'
+            : showDifficultyRules && !isGameOver
+              ? 'max-w-md'
+              : 'max-w-sm'
         } max-h-[90vh] overflow-y-auto bg-[#080d1a] border ${
           isPermadeathGameOver ? 'border-rose-500/75' : 'border-slate-700'
         } rounded-xl p-6 shadow-2xl space-y-4`}
@@ -1267,14 +1317,98 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 Voltar ao Menu Principal
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={onRespawn}
-                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Retornar à Cápsula
-              </button>
+              <div className="space-y-3">
+                {respawnOptions?.homeLostNotice && (
+                  <div className="p-3 rounded-lg bg-amber-950/55 border border-amber-500/45 flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs leading-snug text-amber-100">
+                      <div className="font-display font-bold text-amber-300">Aviso de Home Spawn</div>
+                      <p className="text-amber-200/85 mt-0.5">{respawnOptions.homeLostNotice}</p>
+                    </div>
+                  </div>
+                )}
+
+                {respawnOptions && respawnOptions.options.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                      <span className="flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                        Escolha o Ponto de Respawn
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-normal normal-case">
+                        Somente Câmaras BA/CV energizadas
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                      {respawnOptions.options.map((opt) => {
+                        const badge = getRespawnStatusBadge(opt);
+                        const isSelected = activeRespawnId === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={!opt.available}
+                            onClick={() => opt.available && setSelectedRespawnId(opt.id)}
+                            className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                              !opt.available
+                                ? 'bg-[#0b1222]/70 border-slate-800/90 opacity-65 cursor-not-allowed'
+                                : isSelected
+                                  ? 'bg-cyan-950/60 border-cyan-400/80 shadow-[0_0_0_1px_rgba(34,211,238,0.35)] cursor-pointer'
+                                  : 'bg-[#0f172a] hover:bg-slate-800/90 border-slate-700/80 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-display font-bold text-xs text-slate-100 truncate">
+                                  {opt.title}
+                                </div>
+                                <div className="text-[11px] text-slate-400 mt-0.5">{opt.subtitle}</div>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-mono-num font-bold ${badge.cls}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                {opt.powerBurstKwh > 0 && (
+                                  <span className="text-[10px] font-mono-num text-amber-300/90 flex items-center gap-0.5">
+                                    <Zap className="w-2.5 h-2.5" />-{opt.powerBurstKwh} kWh
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {!opt.available && opt.unavailableReason && (
+                              <div className="mt-1.5 text-[11px] text-rose-300/90 leading-snug">
+                                Motivo: {opt.unavailableReason}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onRespawn(activeRespawnId)}
+                  className={`w-full py-3 px-4 rounded-lg font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer ${
+                    selectedRespawnOption?.kind === 'home_chamber' ||
+                    selectedRespawnOption?.kind === 'other_chamber'
+                      ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  }`}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {selectedRespawnOption
+                    ? selectedRespawnOption.kind === 'home_chamber' ||
+                      selectedRespawnOption.kind === 'other_chamber'
+                      ? `Clonar em ${selectedRespawnOption.title.replace('Câmara de Clonagem — ', '')}`
+                      : `Renascer: ${selectedRespawnOption.title}`
+                    : 'Retornar à Cápsula'}
+                </button>
+              </div>
             )
           ) : (
             <>

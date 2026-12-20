@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SpaceAudio } from './audio';
 import {
+  CloneChamberRecord,
+  CloneChamberVisualState,
+  computeRespawnVitals,
+  DEFAULT_CLONE_CHAMBER_DEF,
+  PlayerSpawnBinding,
+  RespawnEvaluationSnapshot,
+  RespawnManager,
+} from './cloneChamber';
+import {
   computeGridStats,
   DEFAULT_SIGNAL_GROUPS,
   getBlockEngineeringSpec,
@@ -365,6 +374,7 @@ interface AutoSavePayload {
   tutorialFlags?: TutorialFlags;
   tutorialClaimedIds?: string[];
   pinnedTutorialQuestId?: string | null;
+  homeSpawnBinding?: PlayerSpawnBinding | null;
 }
 
 let legacyMigrationChecked = false;
@@ -697,6 +707,12 @@ export class AstroVoxEngine {
   private shipThrustActivity = 0;
   private shipLiftWarningCooldown = 0;
   private shipCombatExtenderHitCooldown = 0;
+
+  // Empyrion-style Clone Chamber & Authoritative Respawn Manager
+  private readonly respawnManager = new RespawnManager(DEFAULT_CLONE_CHAMBER_DEF);
+  private homeSpawnBinding: PlayerSpawnBinding | null = null;
+  private chamberLastUsedMap = new Map<string, number>();
+  private cachedRespawnSnapshot: RespawnEvaluationSnapshot | null = null;
 
   // Multi-source Power & Water Grid simulation state (Solar, Wind, Hydro, Coal, Fission, Fusion)
   private coalFuelSec = 0;
@@ -1497,6 +1513,9 @@ export class AstroVoxEngine {
     this.gridBatteryKwh = 0;
     this.fissionTempC = 28;
     this.lastAutoSaveAt = null;
+    this.homeSpawnBinding = null;
+    this.chamberLastUsedMap.clear();
+    this.cachedRespawnSnapshot = null;
 
     this.playerLevel = 1;
     this.playerXp = 0;
@@ -1774,6 +1793,7 @@ export class AstroVoxEngine {
         tutorialFlags: { ...this.tutorialFlags },
         tutorialClaimedIds: Array.from(this.tutorialClaimedIds),
         pinnedTutorialQuestId: this.pinnedTutorialQuestId,
+        homeSpawnBinding: this.homeSpawnBinding ? { ...this.homeSpawnBinding } : null,
       };
 
       const planetEdits: Record<string, Array<[string, number]>> = {};
@@ -2098,6 +2118,14 @@ export class AstroVoxEngine {
       );
       this.pinnedTutorialQuestId =
         typeof saved.pinnedTutorialQuestId === 'string' ? saved.pinnedTutorialQuestId : null;
+      this.homeSpawnBinding =
+        saved.homeSpawnBinding &&
+        typeof saved.homeSpawnBinding === 'object' &&
+        typeof saved.homeSpawnBinding.chamberId === 'string'
+          ? { ...saved.homeSpawnBinding }
+          : null;
+      this.chamberLastUsedMap.clear();
+      this.cachedRespawnSnapshot = null;
 
       this.clearDrones();
       this.clearProjectiles();
@@ -2385,33 +2413,322 @@ export class AstroVoxEngine {
     }
   }
 
-  public respawnPlayer() {
+  /** Build authoritative live records of all Clone Chambers on the current planet (BA) and active CV */
+  private collectCloneChamberRecords(): CloneChamberRecord[] {
+    const records: CloneChamberRecord[] = [];
+    const ownerId = this.coop.getSelfId() || 'local_player';
+    const planet = PLANETS[this.planetId];
+    const basePowered =
+      this.gameMode === 'creative' ||
+      (this.baseSignalGroups.lifeSupport &&
+        this.cachedBaseGridStats?.powerState !== 'blackout' &&
+        (this.gridBatteryKwh >= DEFAULT_CLONE_CHAMBER_DEF.respawnPowerCostKwh ||
+          this.powerGridSnapshot.totalGenerationKw >= DEFAULT_CLONE_CHAMBER_DEF.powerDrawKw * 2));
+
+    // 1. Planetary Base (BA) Clone Chambers
+    for (const key of this.world.cloneChambers) {
+      const [bx, by, bz] = key.split(',').map(Number);
+      if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)) continue;
+      const intact = this.world.getBlock(bx, by, bz) === BlockId.CLONE_CHAMBER;
+      const chamberId = `ba:${this.planetId}:${bx},${by},${bz}`;
+      const hasLocalPowerSource =
+        this.gameMode === 'creative' ||
+        this.world.isNearBlockSet(this.world.solarPanels, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.windTurbines, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.waterPumps, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.coalGenerators, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.fissionReactors, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.fusionReactors, bx, by, bz, 38) ||
+        this.world.isNearBlockSet(this.world.powerCapacitors, bx, by, bz, 38);
+
+      records.push({
+        chamberId,
+        structureId: `base:${this.planetId}`,
+        structureClass: 'BA',
+        label: `Base ${planet.name} (X ${bx}, Z ${bz})`,
+        planetId: this.planetId,
+        playfield: 'planet',
+        structureExists: true,
+        coreIntact: true,
+        blockIntact: intact,
+        isPowered: hasLocalPowerSource && basePowered,
+        batteryKwh: this.gridBatteryKwh,
+        powerCapacityKw: this.cachedBaseGridStats?.powerCapacityKw ?? this.powerGridSnapshot.totalGenerationKw,
+        ownerId,
+        factionId: 'player_squad',
+        accessMode: 'faction',
+        localCoords: { x: bx, y: by, z: bz },
+        isCellSolid: (x, y, z) => this.world.isSolidAt(x, y, z),
+        lastUsedAtMs: this.chamberLastUsedMap.get(chamberId) ?? 0,
+      });
+    }
+
+    // 2. Active Modular Ship (CV — or HV/SV so validation explains restriction clearly)
+    if (this.activeShip && this.modularShipMesh) {
+      const sClass = shipClassToStructureClass(this.activeShip.shipClass);
+      const spec = SHIP_CLASS_SPECS[this.activeShip.shipClass];
+      const shipStats = this.getActiveShipGridStats();
+      const shipSignals = this.getShipSignalGroups();
+      const shipBattery = this.activeShip.batteryKwh ?? this.gridBatteryKwh;
+      const shipPowered =
+        this.gameMode === 'creative' ||
+        (shipSignals.lifeSupport &&
+          shipStats?.powerState !== 'blackout' &&
+          (shipBattery >= DEFAULT_CLONE_CHAMBER_DEF.respawnPowerCostKwh ||
+            (shipStats?.powerCapacityKw ?? 0) >= DEFAULT_CLONE_CHAMBER_DEF.powerDrawKw * 2));
+      const bounds = this.modularShipMesh.bounds;
+
+      for (const v of this.activeShip.blocks) {
+        if (v.block !== BlockId.CLONE_CHAMBER) continue;
+        const chamberId = `ship:own:${v.dx},${v.dy},${v.dz}`;
+        records.push({
+          chamberId,
+          structureId: 'ship:own',
+          structureClass: sClass,
+          label: `${spec.shortName} (${this.playfield === 'orbit' ? 'Órbita' : planet.name})`,
+          planetId: this.planetId,
+          playfield: this.playfield,
+          structureExists: true,
+          coreIntact: true,
+          blockIntact: true,
+          isPowered: shipPowered,
+          batteryKwh: shipBattery,
+          powerCapacityKw: shipStats?.powerCapacityKw ?? 0,
+          ownerId,
+          factionId: 'player_squad',
+          accessMode: 'faction',
+          localCoords: { x: v.dx, y: v.dy, z: v.dz },
+          structureTransform: {
+            pos: { x: this.shipPos.x, y: this.shipPos.y, z: this.shipPos.z },
+            yaw: this.shipYaw,
+            boundsOffset: { x: bounds.offsetX, y: bounds.offsetY, z: bounds.offsetZ },
+          },
+          isCellSolid: (dx, dy, dz) => {
+            const b = this.shipSolidLookup.get(`${dx},${dy},${dz}`);
+            return b !== undefined && (BLOCK_DEFS[b]?.solid ?? false);
+          },
+          lastUsedAtMs: this.chamberLastUsedMap.get(chamberId) ?? 0,
+        });
+      }
+    }
+
+    return records;
+  }
+
+  private evaluateCurrentRespawnOptions(): RespawnEvaluationSnapshot {
+    const capsuleY = this.world.getTerrainHeight(8, 6) + 2.2;
+    const orbitalFallbackPos = this.orbitalStation
+      ? {
+          x: this.orbitalStation.dockPos.x,
+          y: this.orbitalStation.deckY + 0.4,
+          z: this.orbitalStation.dockPos.z,
+        }
+      : { x: ORBITAL_STATION_POS.x, y: ORBITAL_STATION_POS.y + 1.2, z: ORBITAL_STATION_POS.z };
+
+    const snapshot = this.respawnManager.evaluateRespawnOptions({
+      requester: {
+        playerId: this.coop.getSelfId() || 'local_player',
+        factionId: 'player_squad',
+        currentPlanetId: this.planetId,
+        currentPlayfield: this.playfield,
+        lastDeathPos: { x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z },
+      },
+      binding: this.homeSpawnBinding,
+      chambers: this.collectCloneChamberRecords(),
+      capsuleFallbackPos: { x: 8.2, y: capsuleY, z: 6.2 },
+      orbitalFallbackPos,
+      nowMs: Date.now(),
+      rules: {
+        difficulty: this.difficulty,
+        isCreative: this.gameMode === 'creative',
+      },
+    });
+    this.cachedRespawnSnapshot = snapshot;
+    return snapshot;
+  }
+
+  /** Bind a planetary Base (BA) Clone Chamber as the player's active Home Spawn */
+  private bindBaseCloneChamber(bx: number, by: number, bz: number): boolean {
+    const chamberId = `ba:${this.planetId}:${bx},${by},${bz}`;
+    const records = this.collectCloneChamberRecords();
+    const rec = records.find((r) => r.chamberId === chamberId);
+    if (!rec) return false;
+    const res = this.respawnManager.validateChamberForPlayer(
+      rec,
+      {
+        playerId: this.coop.getSelfId() || 'local_player',
+        factionId: 'player_squad',
+        currentPlanetId: this.planetId,
+        currentPlayfield: this.playfield,
+      },
+      Date.now(),
+      true,
+      { difficulty: this.difficulty, isCreative: this.gameMode === 'creative' },
+    );
+
+    if (!res.available) {
+      this.audio.playTierDeny();
+      this.showBanner(`Câmara de Clonagem offline: ${res.reason}`);
+      return true;
+    }
+
+    this.homeSpawnBinding = {
+      playerId: this.coop.getSelfId() || 'local_player',
+      chamberId: rec.chamberId,
+      structureId: rec.structureId,
+      structureClass: rec.structureClass,
+      label: rec.label,
+      planetId: rec.planetId,
+      localCoords: { ...rec.localCoords },
+      boundAtMs: Date.now(),
+      lastUsedAtMs: this.chamberLastUsedMap.get(rec.chamberId) ?? 0,
+    };
+    this.particles.burst(bx + 0.5, by + 1.0, bz + 0.5, '#22d3ee', 24);
+    this.audio.playShipComplete();
+    this.showBanner(`Home Spawn vinculado: ${rec.label}! Você renascerá aqui ao morrer.`);
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  /** Bind an onboard Capital Vessel (CV) Clone Chamber as the player's active Home Spawn */
+  private bindShipCloneChamber(): boolean {
+    if (!this.activeShip) return false;
+    const records = this.collectCloneChamberRecords().filter((r) => r.structureId === 'ship:own');
+    if (records.length === 0) return false;
+    const rec = records[0];
+    const res = this.respawnManager.validateChamberForPlayer(
+      rec,
+      {
+        playerId: this.coop.getSelfId() || 'local_player',
+        factionId: 'player_squad',
+        currentPlanetId: this.planetId,
+        currentPlayfield: this.playfield,
+      },
+      Date.now(),
+      true,
+      { difficulty: this.difficulty, isCreative: this.gameMode === 'creative' },
+    );
+
+    if (!res.available) {
+      this.audio.playTierDeny();
+      this.showBanner(`Câmara de Clonagem indisponível: ${res.reason}`);
+      return true;
+    }
+
+    this.homeSpawnBinding = {
+      playerId: this.coop.getSelfId() || 'local_player',
+      chamberId: rec.chamberId,
+      structureId: rec.structureId,
+      structureClass: rec.structureClass,
+      label: rec.label,
+      planetId: rec.planetId,
+      localCoords: { ...rec.localCoords },
+      boundAtMs: Date.now(),
+      lastUsedAtMs: this.chamberLastUsedMap.get(rec.chamberId) ?? 0,
+    };
+    this.particles.burst(this.playerPos.x, this.playerPos.y + 1.1, this.playerPos.z, '#22d3ee', 26);
+    this.audio.playShipComplete();
+    this.showBanner(`Home Spawn vinculado à Nave Capital: ${rec.label}!`);
+    this.saveFullAutoSave(true);
+    this.emitHud();
+    return true;
+  }
+
+  public respawnPlayer(preferredOptionId?: string) {
     if (this.phase !== 'gameover' || this.modularDifficulty.permadeath) return;
-    this.health = this.getMaxHealth();
+
+    // Authoritative re-validation at respawn moment (blocks stale/destroyed/unpowered exploits)
+    const evalSnap = this.evaluateCurrentRespawnOptions();
+    const chosen =
+      (preferredOptionId ? evalSnap.options.find((o) => o.id === preferredOptionId && o.available) : null) ??
+      evalSnap.options.find((o) => o.id === evalSnap.recommendedOptionId && o.available) ??
+      evalSnap.options.find((o) => o.available) ??
+      null;
+
+    const vitals = computeRespawnVitals(this.difficulty);
+    this.health = Math.max(20, Math.round(this.getMaxHealth() * vitals.healthRatio));
     this.damageFlash = 0;
     this.damageIndicators = [];
-    this.oxygen = this.getMaxOxygen();
-    this.thirst = 85;
-    this.hunger = 85;
-    this.energy = 100;
+    this.oxygen = Math.max(20, Math.round(this.getMaxOxygen() * vitals.oxygenRatio));
+    this.thirst = vitals.thirst;
+    this.hunger = vitals.hunger;
+    this.energy = vitals.energy;
     this.inShip = false;
-    this.playfield = 'planet';
+    this.inShipInterior = false;
+    this.boardedRemoteShipId = null;
+    this.pilotingRemoteShipId = null;
     this.clearDrones();
     this.resetWantedLevel();
-    this.applyPlayfieldVisibility();
-    const spawnY = this.world.getTerrainHeight(8, 6) + 2.2;
-    this.playerPos.set(8.2, spawnY, 6.2);
-    this.playerVel.set(0, 0, 0);
+
+    let bannerText = 'Traje restaurado próximo à cápsula de emergência.';
+    const nowMs = Date.now();
+
+    if (chosen && (chosen.kind === 'home_chamber' || chosen.kind === 'other_chamber') && chosen.worldSpawn) {
+      // Deduct power burst cost & apply cooldown
+      if (chosen.chamberId) {
+        this.chamberLastUsedMap.set(chosen.chamberId, nowMs);
+        if (this.homeSpawnBinding && this.homeSpawnBinding.chamberId === chosen.chamberId) {
+          this.homeSpawnBinding.lastUsedAtMs = nowMs;
+        }
+      }
+      if (chosen.structureClass === 'CV' && this.activeShip && this.modularShipMesh && chosen.localSpawn) {
+        if (this.gameMode !== 'creative' && chosen.powerBurstKwh > 0) {
+          this.activeShip.batteryKwh = Math.max(0, (this.activeShip.batteryKwh ?? this.gridBatteryKwh) - chosen.powerBurstKwh);
+        }
+        this.playfield = chosen.playfield;
+        this.applyPlayfieldVisibility();
+        this.inShipInterior = true;
+        this.shipLocalPos.set(chosen.localSpawn.x, chosen.localSpawn.y, chosen.localSpawn.z);
+        this.shipLocalVel.set(0, 0, 0);
+        this.shipOnGround = true;
+        this.lastShipYawForInterior = chosen.spawnYaw;
+        this.yaw = chosen.spawnYaw;
+        this.pitch = -0.04;
+        this.playerPos.set(chosen.worldSpawn.x, chosen.worldSpawn.y, chosen.worldSpawn.z);
+        this.playerVel.set(0, 0, 0);
+        this.particles.burst(chosen.worldSpawn.x, chosen.worldSpawn.y + 1.0, chosen.worldSpawn.z, '#22d3ee', 32);
+        this.audio.playShipComplete();
+        bannerText = `Clone materializado a bordo: ${chosen.title}${chosen.powerBurstKwh > 0 ? ` (-${chosen.powerBurstKwh} kWh)` : ''}!`;
+      } else {
+        if (this.gameMode !== 'creative' && chosen.powerBurstKwh > 0) {
+          this.gridBatteryKwh = Math.max(0, this.gridBatteryKwh - chosen.powerBurstKwh);
+        }
+        this.playfield = 'planet';
+        this.applyPlayfieldVisibility();
+        this.playerPos.set(chosen.worldSpawn.x, chosen.worldSpawn.y, chosen.worldSpawn.z);
+        this.playerVel.set(0, 0, 0);
+        this.particles.burst(chosen.worldSpawn.x, chosen.worldSpawn.y + 1.0, chosen.worldSpawn.z, '#22d3ee', 32);
+        this.audio.playShipComplete();
+        bannerText = `Clone materializado na ${chosen.title}${chosen.powerBurstKwh > 0 ? ` (-${chosen.powerBurstKwh} kWh)` : ''}!`;
+      }
+    } else if (chosen && chosen.kind === 'orbital_fallback' && chosen.worldSpawn) {
+      this.playfield = 'orbit';
+      this.applyPlayfieldVisibility();
+      this.playerPos.set(chosen.worldSpawn.x, chosen.worldSpawn.y, chosen.worldSpawn.z);
+      this.playerVel.set(0, 0, 0);
+      this.audio.playCraft();
+      bannerText = 'Traje restaurado no deck da Estação Orbital Polaris (Fallback Orbital).';
+    } else {
+      this.playfield = 'planet';
+      this.applyPlayfieldVisibility();
+      const spawnY = this.world.getTerrainHeight(8, 6) + 2.2;
+      this.playerPos.set(8.2, spawnY, 6.2);
+      this.playerVel.set(0, 0, 0);
+      const activeTombCount = this.techTombs.filter((t) => t.planetId === this.planetId).length;
+      bannerText = evalSnap.homeLostNotice
+        ? `${evalSnap.homeLostNotice} Retornando à Cápsula.`
+        : activeTombCount > 0
+          ? 'Traje restaurado! Seu Túmulo Tecnológico está marcado no Mapa (M) para recuperar seus itens.'
+          : 'Traje restaurado próximo à cápsula de emergência.';
+    }
+
     this.lastDeathLevelLoss = null;
+    this.cachedRespawnSnapshot = null;
     this.phase = 'playing';
     this.callbacks.onPhaseChange('playing');
     this.requestPointerLock();
-    const activeTombCount = this.techTombs.filter((t) => t.planetId === this.planetId).length;
-    this.showBanner(
-      activeTombCount > 0
-        ? 'Traje restaurado! Seu Túmulo Tecnológico está marcado no Mapa (M) para recuperar seus itens.'
-        : 'Traje restaurado próximo à cápsula de emergência.',
-    );
+    this.showBanner(bannerText);
     this.saveFullAutoSave(true);
     this.emitHud();
   }
@@ -6139,6 +6456,9 @@ export class AstroVoxEngine {
       this.callbacks.onOpenPowerGrid();
       return true;
     }
+    if (kind === 'clone_chamber') {
+      return this.bindShipCloneChamber();
+    }
     if (kind === 'exit') {
       return this.exitShipInteriorToWorld();
     }
@@ -6444,6 +6764,9 @@ export class AstroVoxEngine {
       this.exitPointerLock();
       this.callbacks.onOpenFarm('artisan');
       return true;
+    }
+    if (this.currentTarget.blockId === BlockId.CLONE_CHAMBER) {
+      return this.bindBaseCloneChamber(this.currentTarget.x, this.currentTarget.y, this.currentTarget.z);
     }
     return false;
   }
@@ -10417,6 +10740,14 @@ export class AstroVoxEngine {
         prompt = { kind: 'power', label: 'Gerenciar Energia & Reator (E / P)' };
       } else if (v.block === BlockId.SHIP_DOOR) {
         prompt = { kind: 'exit', label: 'Sair pela Escotilha (E / X)' };
+      } else if (v.block === BlockId.CLONE_CHAMBER) {
+        const isBound = this.homeSpawnBinding?.chamberId === `ship:own:${v.dx},${v.dy},${v.dz}`;
+        prompt = {
+          kind: 'clone_chamber',
+          label: isBound
+            ? 'Câmara de Clonagem · Home Spawn Ativo (E reconfirmar)'
+            : 'Vincular Câmara de Clonagem como Home Spawn (E)',
+        };
       }
       if (!prompt) continue;
 
@@ -11357,6 +11688,7 @@ export class AstroVoxEngine {
       }
       this.resetWantedLevel();
       this.phase = 'gameover';
+      this.evaluateCurrentRespawnOptions();
       this.keys.clear();
       this.mouseMiningHeld = false;
       this.touchMiningHeld = false;
@@ -12710,6 +13042,9 @@ export class AstroVoxEngine {
       for (const k of this.world.iridiumSprinklers) {
         if (inRange(k)) addBaseCount(BlockId.IRIDIUM_SPRINKLER);
       }
+      for (const k of this.world.cloneChambers) {
+        if (inRange(k)) addBaseCount(BlockId.CLONE_CHAMBER);
+      }
     }
 
     const waterSupplyActive =
@@ -13037,6 +13372,7 @@ export class AstroVoxEngine {
       | 'power_block'
       | 'shipping_bin'
       | 'artisan_keg'
+      | 'clone_chamber'
       | null =
       !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.CRAFTING_BENCH
         ? 'crafting_bench'
@@ -13046,9 +13382,46 @@ export class AstroVoxEngine {
             ? 'shipping_bin'
             : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.ARTISAN_KEG
               ? 'artisan_keg'
-              : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget && this.isPowerBlock(this.currentTarget.blockId)
-                ? 'power_block'
-                : null;
+              : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget?.blockId === BlockId.CLONE_CHAMBER
+                ? 'clone_chamber'
+                : !isOrbit && !this.inShip && !this.inShipInterior && this.currentTarget && this.isPowerBlock(this.currentTarget.blockId)
+                  ? 'power_block'
+                  : null;
+
+    let targetCloneChamberStatus: {
+      state: CloneChamberVisualState;
+      label: string;
+      isHome: boolean;
+    } | null = null;
+    if (targetInteractable === 'clone_chamber' && this.currentTarget) {
+      const cid = `ba:${this.planetId}:${this.currentTarget.x},${this.currentTarget.y},${this.currentTarget.z}`;
+      const rec = this.collectCloneChamberRecords().find((r) => r.chamberId === cid);
+      const isHome = this.homeSpawnBinding?.chamberId === cid;
+      if (rec) {
+        const v = this.respawnManager.validateChamberForPlayer(
+          rec,
+          {
+            playerId: this.coop.getSelfId() || 'local_player',
+            factionId: 'player_squad',
+            currentPlanetId: this.planetId,
+            currentPlayfield: this.playfield,
+          },
+          Date.now(),
+          isHome,
+          { difficulty: this.difficulty, isCreative: this.gameMode === 'creative' },
+        );
+        targetCloneChamberStatus = {
+          state: v.state,
+          isHome,
+          label:
+            v.state === 'bound_ready'
+              ? 'Vinculada (Home Spawn Ativo)'
+              : v.state === 'ready'
+                ? 'Energizada · Pressione E p/ Vincular'
+                : v.reason || 'Offline',
+        };
+      }
+    }
 
     const openStorageRaw = this.openStorageKey ? this.storages.get(this.openStorageKey) || null : null;
     const openStorage: StorageContainerData | null = openStorageRaw
@@ -13350,6 +13723,12 @@ export class AstroVoxEngine {
       nearLevelBench: this.nearLevelBench,
       nearCraftingBench: this.isNearCraftingBench(),
       targetInteractable,
+      targetCloneChamberStatus,
+      homeSpawnBinding: this.homeSpawnBinding,
+      respawnOptions:
+        this.phase === 'gameover'
+          ? this.cachedRespawnSnapshot ?? this.evaluateCurrentRespawnOptions()
+          : undefined,
       openStorage,
       storageCountOnPlanet,
       villageCoords: [nearestVillage.x, nearestVillage.z],

@@ -822,6 +822,34 @@ function drawTile(ctx: CanvasRenderingContext2D, tileIndex: number) {
       ctx.fillRect(ox + 7, oy + 7, 2, 2);
       break;
     }
+    case 43: {
+      // Clone Chamber: reinforced white-slate medical pod with glowing cyan bio-cylinder & DNA rings
+      fill('#1e293b');
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(ox + 1, oy, 14, 2);
+      ctx.fillRect(ox + 1, oy + 14, 14, 2);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(ox, oy + 2, 3, 12);
+      ctx.fillRect(ox + 13, oy + 2, 3, 12);
+      // Glowing cyan bio-regeneration glass tube
+      ctx.fillStyle = '#083344';
+      ctx.fillRect(ox + 3, oy + 2, 10, 12);
+      ctx.fillStyle = '#06b6d4';
+      ctx.fillRect(ox + 4, oy + 3, 8, 10);
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillRect(ox + 6, oy + 3, 4, 10);
+      // Horizontal scan rings & bright bio-core
+      ctx.fillStyle = '#ecfeff';
+      ctx.fillRect(ox + 5, oy + 5, 6, 1);
+      ctx.fillRect(ox + 5, oy + 8, 6, 2);
+      ctx.fillRect(ox + 5, oy + 11, 6, 1);
+      // Medical status LEDs on frame
+      px(1, 4, '#22c55e');
+      px(14, 4, '#22c55e');
+      px(1, 11, '#38bdf8');
+      px(14, 11, '#38bdf8');
+      break;
+    }
     default: {
       fill('#334155');
       break;

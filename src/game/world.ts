@@ -294,6 +294,7 @@ export class VoxelWorld {
   public cpuExtendersT4 = new Set<string>();
   public powerCapacitors = new Set<string>();
   public cargoExtenders = new Set<string>();
+  public cloneChambers = new Set<string>();
 
   constructor(
     planetId: PlanetId,
@@ -1044,6 +1045,7 @@ export class VoxelWorld {
     this.cpuExtendersT4.delete(key);
     this.powerCapacitors.delete(key);
     this.cargoExtenders.delete(key);
+    this.cloneChambers.delete(key);
 
     if (blockId === BlockId.O2_GENERATOR) this.o2Generators.add(key);
     else if (blockId === BlockId.SOLAR_PANEL) this.solarPanels.add(key);
@@ -1073,6 +1075,7 @@ export class VoxelWorld {
     else if (blockId === BlockId.CPU_EXTENDER_T4) this.cpuExtendersT4.add(key);
     else if (blockId === BlockId.POWER_CAPACITOR) this.powerCapacitors.add(key);
     else if (blockId === BlockId.CARGO_EXTENDER) this.cargoExtenders.add(key);
+    else if (blockId === BlockId.CLONE_CHAMBER) this.cloneChambers.add(key);
   }
 
   /** Flood-fill connected ship-compatible blocks starting from an HV Core, SV Cockpit, or CV Bridge Core */

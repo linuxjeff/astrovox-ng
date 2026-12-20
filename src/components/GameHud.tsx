@@ -1986,6 +1986,48 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             )}
 
+            {!hud.nearTomb && !hud.nearDungeonVault && hud.targetInteractable === 'clone_chamber' && (() => {
+              const st = hud.targetCloneChamberStatus;
+              const state = st?.state ?? 'ready';
+              const toneClass =
+                state === 'bound_ready'
+                  ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                  : state === 'ready'
+                    ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                    : state === 'unpowered' || state === 'damaged' || state === 'restricted'
+                      ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950';
+              const headline =
+                state === 'bound_ready'
+                  ? 'Câmara de Clonagem — Home Spawn Ativo (E)'
+                  : state === 'ready'
+                    ? 'Vincular Câmara de Clonagem como Home Spawn (E)'
+                    : state === 'unpowered'
+                      ? 'Câmara de Clonagem — Sem Energia / Offline (E)'
+                      : state === 'obstructed'
+                        ? 'Câmara de Clonagem — Saída Obstruída (E)'
+                        : state === 'cooldown'
+                          ? 'Câmara de Clonagem — Em Recarga (E)'
+                          : 'Câmara de Clonagem — Indisponível (E)';
+              return (
+                <button
+                  type="button"
+                  onClick={onInteractTarget}
+                  className={`pointer-events-auto mt-3 px-3.5 py-1.5 rounded-lg font-display font-bold text-xs flex flex-col items-center gap-0.5 shadow-lg cursor-pointer ${toneClass}`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Heart className="w-4 h-4" />
+                    {headline}
+                  </span>
+                  {st?.label && (
+                    <span className="text-[10px] font-sans font-medium opacity-90">
+                      {st.label}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
+
             {!hud.nearTomb && !hud.nearDungeonVault && !hud.targetInteractable && hud.nearVendor && (
               <button
                 type="button"
@@ -2061,6 +2103,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <Boxes className="w-4 h-4" />
                 ) : hud.shipInteriorPrompt.kind === 'power' ? (
                   <Zap className="w-4 h-4" />
+                ) : hud.shipInteriorPrompt.kind === 'clone_chamber' ? (
+                  <Heart className="w-4 h-4" />
                 ) : (
                   <DoorOpen className="w-4 h-4" />
                 )}
@@ -2235,6 +2279,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <>
                     <Wine className="w-5 h-5 mb-0.5" />
                     Barril
+                  </>
+                ) : hud.targetInteractable === 'clone_chamber' ? (
+                  <>
+                    <Heart className="w-5 h-5 mb-0.5" />
+                    Clonagem
                   </>
                 ) : hud.nearTomb ? (
                   <>

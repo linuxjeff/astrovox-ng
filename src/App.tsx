@@ -970,8 +970,9 @@ export default function App() {
           onManualSave={() => engineRef.current?.saveFullAutoSave(false)}
           onSaveAsNewSlot={() => engineRef.current?.saveAsNewSlot()}
           onResume={() => engineRef.current?.resumeGame()}
-          onRespawn={() => engineRef.current?.respawnPlayer()}
+          onRespawn={(optionId) => engineRef.current?.respawnPlayer(optionId)}
           onReturnToTitle={() => engineRef.current?.returnToTitle()}
+          respawnOptions={hud.respawnOptions}
         />
       )}
     </div>

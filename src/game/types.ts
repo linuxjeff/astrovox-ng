@@ -1,5 +1,20 @@
 import type { GridStats, SignalGroupState } from './gridSystems';
+import type {
+  CloneChamberVisualState,
+  PlayerSpawnBinding,
+  RespawnEvaluationSnapshot,
+} from './cloneChamber';
 export type { GridStats, SignalGroupId, SignalGroupState, PowerLoadState, CpuTier, StructureClass } from './gridSystems';
+export type {
+  CloneChamberAccessMode,
+  CloneChamberDef,
+  CloneChamberRecord,
+  CloneChamberVisualState,
+  PlayerSpawnBinding,
+  RespawnEvaluationSnapshot,
+  RespawnOption,
+  RespawnOptionKind,
+} from './cloneChamber';
 import {
   buildProceduralPlanetConfig,
   buildProceduralPlanetVillage,
@@ -833,6 +848,7 @@ export const BlockId = {
   CPU_EXTENDER_T4: 41, // Extensor de CPU Tier 4 (4x necessários para desbloquear CPU T4)
   POWER_CAPACITOR: 42, // Capacitor de Energia (+65 kWh de reserva e proteção contra Redline)
   CARGO_EXTENDER: 43, // Extensor de Carga (+4.500 L de volume de carga + 35 slots)
+  CLONE_CHAMBER: 44, // Câmara de Clonagem (Ponto de Respawn vinculável para BA e CV)
 } as const;
 
 export type BlockIdValue = (typeof BlockId)[keyof typeof BlockId];
@@ -1254,6 +1270,7 @@ export const SHIP_PART_BLOCKS = new Set<number>([
   BlockId.CPU_EXTENDER_T4,
   BlockId.POWER_CAPACITOR,
   BlockId.CARGO_EXTENDER,
+  BlockId.CLONE_CHAMBER,
 ]);
 
 export interface ShipClassSpec {
@@ -1415,7 +1432,7 @@ export interface NearbyBuildableShip {
 }
 
 export interface ShipInteriorPrompt {
-  kind: 'pilot' | 'craft' | 'cargo' | 'power' | 'exit';
+  kind: 'pilot' | 'craft' | 'cargo' | 'power' | 'exit' | 'clone_chamber';
   label: string;
 }
 
@@ -2233,6 +2250,22 @@ export const BLOCK_DEFS: Record<number, BlockDefinition> = {
     tiles: [42, 42, 42],
     accentColor: '#fb923c',
     description: 'Expande o porão em +4.500 L de volume e +35 unidades de capacidade com baixo custo de CPU.',
+  },
+  [BlockId.CLONE_CHAMBER]: {
+    id: BlockId.CLONE_CHAMBER,
+    name: 'Câmara de Clonagem',
+    shortName: 'Clonagem',
+    solid: true,
+    transparent: false,
+    emissive: true,
+    hardness: 0.85,
+    minMiningTier: 1,
+    dropId: BlockId.CLONE_CHAMBER,
+    dropCount: 1,
+    category: 'base',
+    tiles: [43, 43, 43],
+    accentColor: '#22d3ee',
+    description: 'Interaja (E) em Bases (BA) ou Naves Capitais (CV) energizadas para definir seu Home Spawn ao morrer.',
   },
 };
 
@@ -4845,6 +4878,21 @@ export const RECIPES: CraftingRecipe[] = [
     requiresBench: true,
     description: 'Instale 4 unidades intactas em BA/HV/SV/CV para liberar o teto máximo de CPU Tier 4.',
   },
+  {
+    id: 'clone_chamber_craft',
+    name: 'Câmara de Clonagem (Home Spawn)',
+    outputBlock: BlockId.CLONE_CHAMBER,
+    outputCount: 1,
+    ingredients: [
+      { block: BlockId.TITANIUM_ORE, count: 6 },
+      { block: BlockId.ENERGY_CRYSTAL, count: 4 },
+      { block: BlockId.OXYGEN_ICE, count: 4 },
+      { block: BlockId.SPACE_GLASS, count: 2 },
+    ],
+    category: 'base',
+    requiresBench: true,
+    description: 'Instale em Bases (BA) ou Naves Capitais (CV) energizadas e aperte E para vincular como ponto de respawn.',
+  },
 
   // === EXIGE BANCADA DE FABRICAÇÃO: FERRAMENTAS E MELHORIAS ===
   {
@@ -5597,6 +5645,7 @@ export const PRODUCIBLE_BLOCK_IDS = new Set<number>([
   BlockId.CPU_EXTENDER_T4,
   BlockId.POWER_CAPACITOR,
   BlockId.CARGO_EXTENDER,
+  BlockId.CLONE_CHAMBER,
 ]);
 
 export interface ShopOffer {
@@ -6067,7 +6116,15 @@ export interface HudSnapshot {
     | 'power_block'
     | 'shipping_bin'
     | 'artisan_keg'
+    | 'clone_chamber'
     | null;
+  targetCloneChamberStatus?: {
+    state: CloneChamberVisualState;
+    label: string;
+    isHome: boolean;
+  } | null;
+  homeSpawnBinding?: PlayerSpawnBinding | null;
+  respawnOptions?: RespawnEvaluationSnapshot;
   openStorage: StorageContainerData | null;
   storageCountOnPlanet: number;
   villageCoords: [number, number];

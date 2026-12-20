@@ -244,6 +244,9 @@ export const BLOCK_ENGINEERING_SPECS: Record<number, Partial<BlockEngineeringSpe
   39: { massKg: 260, cargoItemMassKg: 40, cargoItemVolumeL: 32, cpuCost: 0, cpuTier: 2, powerDrawKw: 4 }, // CPU_EXTENDER_T2
   40: { massKg: 420, cargoItemMassKg: 62, cargoItemVolumeL: 42, cpuCost: 0, cpuTier: 3, powerDrawKw: 10 }, // CPU_EXTENDER_T3
   41: { massKg: 680, cargoItemMassKg: 90, cargoItemVolumeL: 56, cpuCost: 0, cpuTier: 4, powerDrawKw: 22 }, // CPU_EXTENDER_T4
+
+  // Clone Chamber (BA & CV Respawn Point)
+  44: { massKg: 320, cargoItemMassKg: 48, cargoItemVolumeL: 42, cpuCost: 260, powerDrawKw: 10, signalGroup: 'lifeSupport' }, // CLONE_CHAMBER
 };
 
 export function getBlockEngineeringSpec(blockId: number): BlockEngineeringSpec {
