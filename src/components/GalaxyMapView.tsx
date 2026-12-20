@@ -85,6 +85,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   const [zoom, setZoom] = useState<number>(1.15);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const camRef = useRef({ camX, camY, zoom });
   camRef.current = { camX, camY, zoom };
   const dragRef = useRef<{
@@ -205,6 +207,28 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     [camX, camY, zoom],
   );
 
+  // Track container resize (including fullscreen F11 toggles) so canvas always fills its box crisply
+  useEffect(() => {
+    const wrap = canvasWrapRef.current;
+    if (!wrap) return;
+    const syncSize = () => {
+      const r = wrap.getBoundingClientRect();
+      const w = Math.max(300, Math.floor(r.width));
+      const h = Math.max(300, Math.floor(r.height));
+      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(wrap);
+    window.addEventListener('resize', syncSize);
+    document.addEventListener('fullscreenchange', syncSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncSize);
+      document.removeEventListener('fullscreenchange', syncSize);
+    };
+  }, []);
+
   // Render the 1,024-star spiral galaxy canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -213,8 +237,8 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
     if (!ctx) return;
 
     const rect = canvas.getBoundingClientRect();
-    const cssW = Math.max(300, Math.floor(rect.width));
-    const cssH = Math.max(260, Math.floor(rect.height));
+    const cssW = Math.max(300, Math.floor(rect.width || canvasSize.w));
+    const cssH = Math.max(300, Math.floor(rect.height || canvasSize.h));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     if (canvas.width !== Math.floor(cssW * dpr) || canvas.height !== Math.floor(cssH * dpr)) {
@@ -538,6 +562,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
   }, [
     camX,
     camY,
+    canvasSize,
     currentSystem,
     hoveredSystemId,
     isFiltered,
@@ -877,9 +902,12 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
       </div>
 
       {/* Main Split: Interactive 1,024-Star Spiral Canvas + Selected System Telemetry */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Interactive Canvas Starmap */}
-        <div className="lg:col-span-8 relative rounded-xl overflow-hidden border border-slate-700/80 bg-[#02040a]">
+        <div
+          ref={canvasWrapRef}
+          className="lg:col-span-8 relative min-h-[420px] sm:min-h-[500px] lg:min-h-[560px] rounded-xl overflow-hidden border border-slate-700/80 bg-[#02040a]"
+        >
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -891,7 +919,7 @@ export const GalaxyMapView: React.FC<GalaxyMapViewProps> = ({
               }
             }}
             onDoubleClick={handleDoubleClick}
-            className="w-full h-[360px] sm:h-[420px] block cursor-grab active:cursor-grabbing touch-none select-none"
+            className="absolute inset-0 w-full h-full block cursor-grab active:cursor-grabbing touch-none select-none"
           />
 
           {/* Top HUD Row (flex-wrap prevents any left/right collision across all widths) */}

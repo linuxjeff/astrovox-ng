@@ -87,7 +87,7 @@ function formatRemainingMs(ms: number): string {
   return `${mins}:${secs}`;
 }
 
-const MAP_SIZE = 380;
+const MAP_SIZE = 600;
 const MIN_HALF_EXTENT = 50;
 const MAX_HALF_EXTENT = 1200;
 const ZOOM_SCALES = [
@@ -343,7 +343,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     const ctx = off.getContext('2d');
     if (!ctx) return off;
 
-    const step = 4;
+    const step = 5;
     const cX = mapCenter[0];
     const cZ = mapCenter[1];
 
@@ -425,9 +425,9 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       // Radar rings
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
       ctx.lineWidth = 1;
-      for (const r of [55, 110, 165]) {
+      for (const r of [50, 100, 150]) {
         ctx.beginPath();
-        ctx.arc(cx0, cy0, r * orbitZoom, 0, Math.PI * 2);
+        ctx.arc(cx0, cy0, r * orbScale, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.beginPath();
@@ -438,7 +438,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.stroke();
 
       // Planet silhouette below center
-      const pR = 38 * orbitZoom;
+      const pR = 34 * orbScale;
       const pGrad = ctx.createRadialGradient(cx0 - pR * 0.2, cy0 - pR * 0.2, pR * 0.15, cx0, cy0, pR);
       pGrad.addColorStop(0, `#${planet.ringColor.toString(16).padStart(6, '0')}`);
       pGrad.addColorStop(1, `#${planet.ringPlanetColor.toString(16).padStart(6, '0')}`);
@@ -521,23 +521,32 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
     ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
     ctx.drawImage(terrainImage, dragOffsetPx[0], dragOffsetPx[1]);
 
+    // Helper for crisp readable labels over terrain & water
+    const drawMapLabel = (text: string, x: number, y: number, fillStyle: string, font: string) => {
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3.2;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.88)';
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = fillStyle;
+      ctx.fillText(text, x, y);
+    };
+
     const [px, py] = worldToCanvas(playerCoords[0], playerCoords[2]);
 
     // Crash site wreckage indicator on Akua-442 (Kepler)
     if (currentPlanet === 'kepler') {
       const [wx, wy] = worldToCanvas(4, 4);
       ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(wx - 5, wy - 5);
-      ctx.lineTo(wx + 5, wy + 5);
-      ctx.moveTo(wx + 5, wy - 5);
-      ctx.lineTo(wx - 5, wy + 5);
+      ctx.moveTo(wx - 6, wy - 6);
+      ctx.lineTo(wx + 6, wy + 6);
+      ctx.moveTo(wx + 6, wy - 6);
+      ctx.lineTo(wx - 6, wy + 6);
       ctx.stroke();
-      ctx.font = '10px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#fde68a';
-      ctx.textAlign = 'center';
-      ctx.fillText('Queda', wx, wy + 15);
+      drawMapLabel('Queda', wx, wy + 17, '#fde68a', 'bold 11px "Plus Jakarta Sans", sans-serif');
     }
 
     // Built Spaceship / HV marker
@@ -550,22 +559,21 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
             ? '#10b981'
             : '#38bdf8';
       ctx.beginPath();
-      ctx.moveTo(sx, sy - 6);
-      ctx.lineTo(sx + 5, sy + 5);
-      ctx.lineTo(sx - 5, sy + 5);
+      ctx.moveTo(sx, sy - 7);
+      ctx.lineTo(sx + 6, sy + 6);
+      ctx.lineTo(sx - 6, sy + 6);
       ctx.closePath();
       ctx.fill();
-      ctx.font = '10px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#fef08a';
-      ctx.textAlign = 'center';
-      ctx.fillText(
+      drawMapLabel(
         activeShip?.shipClass === 'large'
           ? 'Nave CV'
           : activeShip?.shipClass === 'hover'
             ? 'Planador HV'
             : 'Nave SV',
         sx,
-        sy - 9,
+        sy - 10,
+        '#fef08a',
+        'bold 11px "Plus Jakarta Sans", sans-serif',
       );
     }
 
@@ -575,14 +583,11 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       if (vx < -20 || vx > MAP_SIZE + 20 || vy < -20 || vy > MAP_SIZE + 20) continue;
       ctx.fillStyle = '#10b981';
       ctx.strokeStyle = '#ecfdf5';
-      ctx.lineWidth = 1.6;
-      ctx.fillRect(vx - 6, vy - 6, 12, 12);
-      ctx.strokeRect(vx - 6, vy - 6, 12, 12);
-      ctx.font = 'bold 9.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#6ee7b7';
-      ctx.textAlign = 'center';
+      ctx.lineWidth = 1.8;
+      ctx.fillRect(vx - 6.5, vy - 6.5, 13, 13);
+      ctx.strokeRect(vx - 6.5, vy - 6.5, 13, 13);
       const shortCity = v.name.split(' ').slice(0, 2).join(' ');
-      ctx.fillText(shortCity, vx, vy - 10);
+      drawMapLabel(shortCity, vx, vy - 11, '#6ee7b7', 'bold 11px "Plus Jakarta Sans", sans-serif');
     }
 
     // Exploration POIs (diamond beacons)
@@ -594,16 +599,19 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.rotate(Math.PI / 4);
       ctx.fillStyle = poi.looted ? '#475569' : poi.accentColor;
       ctx.strokeStyle = poi.looted ? '#94a3b8' : '#ffffff';
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(-5, -5, 10, 10);
-      ctx.strokeRect(-5, -5, 10, 10);
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(-5.5, -5.5, 11, 11);
+      ctx.strokeRect(-5.5, -5.5, 11, 11);
       ctx.restore();
 
-      ctx.font = '10px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = poi.looted ? '#94a3b8' : '#f8fafc';
-      ctx.textAlign = 'center';
       const shortName = poi.name.split(' ').slice(0, 2).join(' ');
-      ctx.fillText(shortName, ox, oy + 16);
+      drawMapLabel(
+        shortName,
+        ox,
+        oy + 18,
+        poi.looted ? '#94a3b8' : '#f8fafc',
+        '10.5px "Plus Jakarta Sans", sans-serif',
+      );
     }
 
     // Procedural Underground Dungeons (Unlimited across sectors)
@@ -615,8 +623,8 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.beginPath();
       for (let i = 0; i < 6; i++) {
         const ang = (Math.PI / 3) * i - Math.PI / 6;
-        const rx = Math.cos(ang) * 7.5;
-        const ry = Math.sin(ang) * 7.5;
+        const rx = Math.cos(ang) * 8;
+        const ry = Math.sin(ang) * 8;
         if (i === 0) ctx.moveTo(rx, ry);
         else ctx.lineTo(rx, ry);
       }
@@ -629,14 +637,17 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
 
       ctx.fillStyle = d.cleared ? '#94a3b8' : d.accentColor;
       ctx.beginPath();
-      ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+      ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      ctx.font = 'bold 9.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = d.cleared ? '#94a3b8' : '#e9d5ff';
-      ctx.textAlign = 'center';
-      ctx.fillText(`Masmorra Nv.${d.tier}`, dx, dy - 11);
+      drawMapLabel(
+        `Masmorra Nv.${d.tier}`,
+        dx,
+        dy - 12,
+        d.cleared ? '#94a3b8' : '#e9d5ff',
+        'bold 10.5px "Plus Jakarta Sans", sans-serif',
+      );
     }
 
     // Tech Tombs (recovery beacons)
@@ -648,7 +659,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.save();
       ctx.setLineDash([4, 3]);
       ctx.strokeStyle = tombColor;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.lineTo(tx, ty);
@@ -659,22 +670,25 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       ctx.translate(tx, ty);
       ctx.fillStyle = tombColor;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(0, -8);
-      ctx.lineTo(7, 0);
-      ctx.lineTo(0, 8);
-      ctx.lineTo(-7, 0);
+      ctx.moveTo(0, -9);
+      ctx.lineTo(7.5, 0);
+      ctx.lineTo(0, 9);
+      ctx.lineTo(-7.5, 0);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
 
-      ctx.font = 'bold 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = isTimed ? '#fda4af' : '#bae6fd';
-      ctx.textAlign = 'center';
       const timerLabel = isTimed ? formatRemainingMs(tomb.remainingMs!) : '∞';
-      ctx.fillText(`Túmulo (${timerLabel})`, tx, ty - 11);
+      drawMapLabel(
+        `Túmulo (${timerLabel})`,
+        tx,
+        ty - 12,
+        isTimed ? '#fda4af' : '#bae6fd',
+        'bold 11px "JetBrains Mono", monospace',
+      );
     }
 
     // Custom User Markers
@@ -686,7 +700,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
         ctx.save();
         ctx.setLineDash([4, 4]);
         ctx.strokeStyle = m.color;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.lineTo(mx, my);
@@ -695,17 +709,14 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
       }
 
       ctx.beginPath();
-      ctx.arc(mx, my, isTracked ? 7 : 5.5, 0, Math.PI * 2);
+      ctx.arc(mx, my, isTracked ? 7.5 : 6, 0, Math.PI * 2);
       ctx.fillStyle = m.color;
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = isTracked ? 2 : 1.3;
+      ctx.lineWidth = isTracked ? 2 : 1.4;
       ctx.stroke();
 
-      ctx.font = 'bold 10px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#f8fafc';
-      ctx.textAlign = 'center';
-      ctx.fillText(m.label, mx, my - 10);
+      drawMapLabel(m.label, mx, my - 11, '#f8fafc', 'bold 11px "Plus Jakarta Sans", sans-serif');
     }
 
     // Selected map click target reticle
@@ -861,8 +872,8 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/75">
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-2.5 sm:p-4 bg-black/75">
+      <div className="w-full max-w-6xl xl:max-w-[1320px] max-h-[92vh] flex flex-col bg-[#080d1a] border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -928,10 +939,10 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
         </div>
 
         {tab === 'surface' ? (
-          <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-5">
+          <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 lg:grid-cols-[minmax(440px,1.2fr)_minmax(340px,0.85fr)] gap-5 items-start">
             {/* Left: Infinite Pan/Zoom Topographic Planetary Map */}
-            <div className="flex flex-col items-center">
-              <div className="mb-2 w-full max-w-[380px] flex items-center justify-between gap-1.5">
+            <div className="flex flex-col items-center w-full">
+              <div className="mb-2 w-full max-w-[640px] flex flex-wrap items-center justify-between gap-1.5">
                 {isOrbit ? (
                   <div className="flex items-center gap-1">
                     <button
@@ -1058,7 +1069,7 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                 </div>
               </div>
 
-              <div className="relative w-full max-w-[380px] aspect-square rounded-xl overflow-hidden border border-slate-700 bg-[#050811]">
+              <div className="relative w-full max-w-[640px] aspect-square rounded-xl overflow-hidden border border-slate-700 bg-[#050811]">
                 <canvas
                   ref={canvasRef}
                   width={MAP_SIZE}
@@ -1071,12 +1082,12 @@ export const PlanetaryMapModal: React.FC<PlanetaryMapModalProps> = ({
                   }`}
                 />
                 {!isOrbit && (
-                  <div className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-950/85 border border-slate-700/80 text-[10px] font-mono-num text-slate-300">
+                  <div className="pointer-events-none absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded bg-slate-950/88 border border-slate-700/80 text-[11px] font-mono-num text-slate-300">
                     Área: {formatMapSpan(halfExtent)}
                   </div>
                 )}
               </div>
-              <div className="mt-2.5 w-full max-w-[380px] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <div className="mt-2.5 w-full max-w-[640px] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                 <span>
                   {isOrbit
                     ? 'Arraste para mover · Scroll para zoom'

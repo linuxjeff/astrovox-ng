@@ -811,9 +811,9 @@ export const StarSystemMapView: React.FC<StarSystemMapViewProps> = ({
       </div>
 
       {/* Main Split: Interactive Orbital System Map + Planet Telemetry */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Left: Interactive Star System Canvas */}
-        <div className="lg:col-span-7 xl:col-span-8 relative rounded-xl overflow-hidden border border-slate-700/80 bg-[#02040a]">
+        <div className="lg:col-span-7 xl:col-span-8 relative min-h-[420px] sm:min-h-[500px] lg:min-h-[560px] rounded-xl overflow-hidden border border-slate-700/80 bg-[#02040a]">
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -825,7 +825,7 @@ export const StarSystemMapView: React.FC<StarSystemMapViewProps> = ({
               }
             }}
             onDoubleClick={handleDoubleClick}
-            className="w-full h-[380px] sm:h-[440px] block cursor-grab active:cursor-grabbing touch-none select-none"
+            className="absolute inset-0 w-full h-full block cursor-grab active:cursor-grabbing touch-none select-none"
           />
 
           {/* Top-Left Compact HUD */}
@@ -997,9 +997,9 @@ export const StarSystemMapView: React.FC<StarSystemMapViewProps> = ({
             <p className="text-[11px] text-slate-400 leading-relaxed">{selectedPlanet.hazardNote}</p>
 
             {isSelectedHere && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-sky-950/40 border border-sky-500/40 text-[11px] text-sky-200 flex items-center justify-between">
-                <span>Estação em órbita:</span>
-                <span className="font-semibold text-sky-300">{ORBITAL_STATION_POS.name}</span>
+              <div className="px-2.5 py-1.5 rounded-lg bg-sky-950/40 border border-sky-500/40 text-[11px] text-sky-200 flex items-center justify-between gap-2 min-w-0">
+                <span className="shrink-0">Estação em órbita:</span>
+                <span className="font-semibold text-sky-300 truncate">{ORBITAL_STATION_POS.name}</span>
               </div>
             )}
 
